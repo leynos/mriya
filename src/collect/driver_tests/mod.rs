@@ -1,4 +1,5 @@
-//! Unit tests for the collection driver's retry and failure isolation policy.
+//! Unit tests for the collection driver's retry, guest-directory and timeout
+//! policy.
 //!
 //! These tests use the scripted runner, so they exercise the driver's command
 //! sequence, retry counts and report classification without spawning rsync or
@@ -7,79 +8,13 @@
 
 use std::time::Duration;
 
-use camino::Utf8PathBuf;
+use fixture::{fast_policy, fixture};
 use rstest::rstest;
-use tempfile::TempDir;
 
-use super::{
-    CollectPath,
-    CollectStatus,
-    CollectionPolicy,
-    CollectionRequest,
-    Collector,
-    VerificationStatus,
-};
-use crate::{
-    backend::InstanceNetworking,
-    sync::{SyncConfig, Syncer},
-    test_support::ScriptedRunner,
-};
+use super::{CollectStatus, CollectionPolicy, Collector, VerificationStatus};
 
-/// A syncer and prepared request for one or more paths under a temporary
-/// directory.
-struct Fixture {
-    request: CollectionRequest,
-    syncer: Syncer<ScriptedRunner>,
-    runner: ScriptedRunner,
-    networking: InstanceNetworking,
-    _temp: TempDir,
-}
-
-/// Builds the fixture, creating the destination inside a temporary directory.
-fn fixture(paths: &[&str]) -> Fixture {
-    let temp = TempDir::new().expect("temp dir");
-    let destination = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
-        .expect("UTF-8 path")
-        .join("artefacts");
-    let parsed = paths
-        .iter()
-        .map(|raw| CollectPath::parse(raw).expect("valid path"))
-        .collect::<Vec<_>>();
-    let request = CollectionRequest::new(parsed, &destination).expect("destination prepares");
-    let runner = ScriptedRunner::new();
-    let config = SyncConfig {
-        rsync_bin: String::from("rsync"),
-        ssh_bin: String::from("ssh"),
-        ssh_user: String::from("ubuntu"),
-        remote_path: String::from("/remote"),
-        ssh_batch_mode: true,
-        ssh_strict_host_key_checking: false,
-        ssh_known_hosts_file: String::from("/dev/null"),
-        ssh_identity_file: None,
-        volume_mount_path: String::from("/mriya"),
-        route_build_caches: false,
-        create_cache_directories: false,
-    };
-    let syncer = Syncer::new(config, runner.clone()).expect("config validates");
-    Fixture {
-        request,
-        syncer,
-        runner,
-        networking: InstanceNetworking {
-            public_ip: "127.0.0.1".parse().expect("loopback"),
-            ssh_port: 22,
-        },
-        _temp: temp,
-    }
-}
-
-/// A policy with no delay, so retry tests complete immediately.
-fn fast_policy(attempts: u32) -> CollectionPolicy {
-    CollectionPolicy {
-        max_attempts: attempts,
-        retry_delay: Duration::ZERO,
-    }
-}
+mod fixture;
+mod guest;
 
 #[test]
 fn no_declared_paths_produce_an_empty_report() {
@@ -96,8 +31,10 @@ fn no_declared_paths_produce_an_empty_report() {
 #[test]
 fn a_digest_command_failure_marks_verification_unavailable_but_keeps_the_transfer() {
     let fx = fixture(&["results"]);
-    // Digest command exits 1; transfer succeeds.
+    // Guest directory setup, digest command exiting 1, transfer and cleanup.
+    fx.runner.push_success();
     fx.runner.push_exit_code(1);
+    fx.runner.push_success();
     fx.runner.push_success();
 
     let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
@@ -121,9 +58,11 @@ fn a_digest_command_failure_marks_verification_unavailable_but_keeps_the_transfe
 #[test]
 fn a_digest_retry_succeeds_within_the_attempt_budget() {
     let fx = fixture(&["results"]);
-    // First digest command fails, second succeeds and is followed by the
-    // digest fetch and the transfer.
+    // Setup, a failed digest command, then a successful attempt followed by
+    // its digest fetch, the transfer and the cleanup.
+    fx.runner.push_success();
     fx.runner.push_exit_code(1);
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
@@ -143,8 +82,8 @@ fn a_digest_retry_succeeds_within_the_attempt_budget() {
     );
     assert_eq!(
         fx.runner.invocations().len(),
-        4,
-        "two digest commands, one digest fetch and one transfer: {:?}",
+        6,
+        "setup, two digest commands, one digest fetch, one transfer and cleanup: {:?}",
         fx.runner.invocations()
     );
 }
@@ -152,28 +91,51 @@ fn a_digest_retry_succeeds_within_the_attempt_budget() {
 #[test]
 fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
     let fx = fixture(&["results dir", "other"]);
+    // Setup, path 0 digest and transfer, path 1 digest and transfer, cleanup.
+    fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_failure(23);
     fx.runner.push_exit_code(1);
     fx.runner.push_success();
+    fx.runner.push_success();
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(1))
-        .run(&mockable::DefaultEnv);
+    let collector =
+        Collector::new(&fx.syncer, &fx.networking, &fx.request).with_policy(fast_policy(1));
+    let guest_directory = collector.guest_directory().to_owned();
+    assert!(
+        guest_directory.starts_with("/tmp/mriya-collect-"),
+        "the guest directory must be unique per run: {guest_directory}"
+    );
+    let report = collector.run(&mockable::DefaultEnv);
     assert_eq!(report.paths.len(), 2);
 
     let invocations = fx.runner.invocations();
-    let first_ssh = invocations.first().expect("first digest command");
+    let first_ssh = invocations
+        .iter()
+        .find(|invocation| {
+            invocation
+                .args
+                .last()
+                .and_then(|arg| arg.to_str())
+                .is_some_and(|last| last.contains("find './results dir'"))
+        })
+        .expect("first digest command");
     assert_eq!(first_ssh.program, "ssh");
     let command = first_ssh
         .args
         .last()
         .and_then(|arg| arg.to_str())
         .expect("the remote command is the last argument");
+    let expected_redirect = format!("> {guest_directory}/0.sha256");
     assert!(
-        command.contains("find './results dir' -type f -exec sha256sum --zero -- {} + > /tmp/mriya-collect-0.sha256"),
-        "the digest command must quote the path and name the index: {command}"
+        command.contains("find './results dir' -type f -exec sha256sum --zero -- {} +"),
+        "the digest command must quote the path: {command}"
     );
+    assert!(
+        command.contains(&expected_redirect),
+        "the digest listing must land in the run directory: {command}"
+    );
+    let second_digest = format!("> {guest_directory}/1.sha256");
     let second_ssh = invocations
         .iter()
         .find(|invocation| {
@@ -181,7 +143,7 @@ fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
                 .args
                 .last()
                 .and_then(|arg| arg.to_str())
-                .is_some_and(|last| last.contains("/tmp/mriya-collect-1.sha256"))
+                .is_some_and(|last| last.contains(&second_digest))
         })
         .expect("second path has its own listing index");
     assert_eq!(second_ssh.program, "ssh");
@@ -192,10 +154,12 @@ fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
 #[case(None, "unknown")]
 fn a_failed_transfer_is_retried_then_reported(#[case] code: Option<i32>, #[case] expected: &str) {
     let fx = fixture(&["results"]);
+    fx.runner.push_success();
     for _ in 0..3 {
         fx.runner.push_exit_code(1);
         fx.runner.push_output(code, "", "rsync: connection reset");
     }
+    fx.runner.push_success();
 
     let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
         .with_policy(fast_policy(3))
@@ -214,14 +178,15 @@ fn a_failed_transfer_is_retried_then_reported(#[case] code: Option<i32>, #[case]
     );
     assert_eq!(
         fx.runner.invocations().len(),
-        6,
-        "three digest commands and three transfers"
+        8,
+        "setup, three digest commands, three transfers and cleanup"
     );
 }
 
 #[test]
 fn a_transfer_retry_recovers_after_a_non_zero_status() {
     let fx = fixture(&["results"]);
+    fx.runner.push_success();
     // Digest attempts each run a command and a fetch; the scripted fetch
     // cannot read a listing file, so both digest attempts are consumed before
     // the transfer starts.
@@ -231,6 +196,7 @@ fn a_transfer_retry_recovers_after_a_non_zero_status() {
     }
     // Transfer fails once, then succeeds on the second attempt.
     fx.runner.push_failure(12);
+    fx.runner.push_success();
     fx.runner.push_success();
 
     let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
@@ -261,11 +227,13 @@ fn a_transfer_retry_recovers_after_a_non_zero_status() {
 #[test]
 fn a_failure_for_one_path_does_not_stop_later_paths() {
     let fx = fixture(&["first", "second"]);
+    fx.runner.push_success();
     // first: digest command fails, transfer fails.
     fx.runner.push_exit_code(1);
     fx.runner.push_failure(23);
     // second: digest command fails, transfer succeeds.
     fx.runner.push_exit_code(1);
+    fx.runner.push_success();
     fx.runner.push_success();
 
     let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
@@ -279,53 +247,4 @@ fn a_failure_for_one_path_does_not_stop_later_paths() {
     assert_eq!(first.status, CollectStatus::Failed);
     assert_eq!(second.path, "second");
     assert_eq!(second.status, CollectStatus::Unverified);
-}
-
-/// Stages a pre-written digest listing so the scripted fetch reads it back.
-fn stage_listing(request: &CollectionRequest, listing: &[u8]) -> Result<(), std::io::Error> {
-    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(
-        request.destination(),
-        cap_std::ambient_authority(),
-    )?;
-    dir.create_dir_all(".mriya-collect/tmp")?;
-    dir.write(".mriya-collect/tmp/mriya-collect-0.sha256", listing)
-}
-
-#[rstest]
-#[case::fetch_read_failure(None)]
-#[case::successful_listing_read(Some(&b""[..]))]
-fn the_staging_directory_is_removed_after_the_digest_step(
-    #[case] staged_listing: Option<&[u8]>,
-) -> Result<(), std::io::Error> {
-    let fx = fixture(&["results"]);
-    if let Some(listing) = staged_listing {
-        stage_listing(&fx.request, listing)?;
-    }
-    assert_staging_cleaned(&fx, staged_listing.is_some());
-    Ok(())
-}
-
-/// Runs the collector with a staged listing and asserts cleanup and status.
-fn assert_staging_cleaned(fx: &Fixture, has_listing: bool) {
-    // Digest command, digest fetch, then the transfer.
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(1))
-        .run(&mockable::DefaultEnv);
-    assert_eq!(report.paths.len(), 1);
-
-    let path = report.paths.first().expect("one path report");
-    let expected = if has_listing {
-        CollectStatus::Collected
-    } else {
-        CollectStatus::Unverified
-    };
-    assert_eq!(path.status, expected, "staged={has_listing}: {path:?}");
-    assert!(
-        !fx.request.staging_directory().exists(),
-        "the staging directory must not remain in the destination"
-    );
 }

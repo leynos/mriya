@@ -5,18 +5,24 @@ use cap_std::{ambient_authority, fs_utf8::Dir};
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::super::spec::{
-    CollectPath,
-    CollectSpecError,
-    CollectionRequest,
-    MANIFEST_FILE_NAME,
-    STAGING_DIRECTORY_NAME,
-    absolute_destination,
+use super::super::{
+    destination::{absolute_destination, canonical_destination},
+    spec::{
+        CollectPath,
+        CollectSpecError,
+        CollectionRequest,
+        MANIFEST_FILE_NAME,
+        STAGING_DIRECTORY_NAME,
+    },
 };
 
-/// Builds a UTF-8 path for `temp`.
+/// Builds a canonical UTF-8 path for `temp`.
+///
+/// `CollectionRequest::new` stores the canonical destination, so expectations
+/// built from a symlinked temporary root must be canonical too.
 fn temp_path(temp: &TempDir) -> Utf8PathBuf {
-    Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).expect("temp path is UTF-8")
+    let raw = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).expect("temp path is UTF-8");
+    canonical_destination(&raw, &raw).expect("the temp directory canonicalizes")
 }
 
 /// A non-empty destination is rejected with the specific error.
@@ -245,4 +251,37 @@ fn manifest_and_staging_paths_live_under_the_destination() {
         request.staging_directory(),
         destination.join(STAGING_DIRECTORY_NAME)
     );
+}
+
+#[rstest]
+#[case::staging_upper(".MRIYA-COLLECT", STAGING_DIRECTORY_NAME)]
+#[case::staging_mixed(".Mriya-Collect", STAGING_DIRECTORY_NAME)]
+#[case::manifest_upper("MRIYA-MANIFEST.JSON", MANIFEST_FILE_NAME)]
+#[case::manifest_mixed_child("Mriya-Manifest.json/nested", MANIFEST_FILE_NAME)]
+fn reserved_names_are_matched_case_insensitively(#[case] raw: &str, #[case] reserved: &str) {
+    let error = CollectPath::parse(raw).expect_err("an alias of a reserved name is rejected");
+
+    assert_eq!(
+        error,
+        CollectSpecError::ReservedName {
+            path: String::from(raw),
+            name: String::from(reserved),
+        }
+    );
+}
+
+#[rstest]
+#[case::same_path(&["Results", "results"], CollectSpecError::Duplicate { path: String::from("Results") })]
+#[case::nested(&["Results", "results/raw"], CollectSpecError::Nested { outer: String::from("Results"), inner: String::from("results/raw") })]
+#[case::nested_reverse(&["results/raw", "Results"], CollectSpecError::Nested { outer: String::from("Results"), inner: String::from("results/raw") })]
+fn declarations_are_compared_case_insensitively(
+    #[case] paths: &[&str],
+    #[case] expected: CollectSpecError,
+) {
+    let temp = TempDir::new().expect("temp dir");
+    let destination = temp_path(&temp);
+
+    let error = request_error(paths, &destination);
+
+    assert_eq!(error, expected);
 }

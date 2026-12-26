@@ -4,7 +4,7 @@
 //! construction, identity expansion and the optional deadline. The readiness
 //! probe injects its environment; the public entry points use `DefaultEnv`.
 
-use std::time::Instant;
+use std::{ffi::OsString, time::Instant};
 
 use mockable::{DefaultEnv, Env};
 
@@ -15,8 +15,15 @@ use super::{
     SyncError,
     Syncer,
     mount_cache_command,
+    util::{expand_tilde_with_home, home_from_env},
 };
 use crate::backend::InstanceNetworking;
+
+/// Seconds SSH waits between keepalive probes.
+pub const SSH_KEEPALIVE_INTERVAL_SECONDS: u32 = 15;
+
+/// Missed keepalive probes before SSH reports the connection dropped.
+pub const SSH_KEEPALIVE_COUNT_MAX: u32 = 4;
 
 /// A remote command and the absolute deadline that bounds it.
 ///
@@ -37,6 +44,8 @@ pub(super) struct SshCall<'a> {
     pub(super) command: &'a str,
     /// Absolute deadline for the child; `None` lets it finish on its own.
     pub(super) deadline: Option<Instant>,
+    /// Additional SSH options appended after the shared option set.
+    pub(super) extra_options: &'a [String],
 }
 
 impl<R: CommandRunner> Syncer<R> {
@@ -85,6 +94,7 @@ impl<R: CommandRunner> Syncer<R> {
                 networking,
                 command: remote_command,
                 deadline: None,
+                extra_options: &[],
             },
             env,
         )
@@ -144,6 +154,7 @@ impl<R: CommandRunner> Syncer<R> {
                 networking,
                 command: call.command,
                 deadline: Some(call.deadline),
+                extra_options: &[],
             },
             env,
         )
@@ -168,6 +179,7 @@ impl<R: CommandRunner> Syncer<R> {
                 networking,
                 command: &command,
                 deadline: None,
+                extra_options: &[],
             },
             env,
         )?;
@@ -191,13 +203,122 @@ impl<R: CommandRunner> Syncer<R> {
         call: &SshCall<'_>,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(call.networking, call.command, env)?;
+        let args = self.build_ssh_args_for_call(call, env)?;
         let output = call.deadline.map_or_else(
             || self.runner.run(&self.config.ssh_bin, &args),
             |deadline| self.runner.run_until(&self.config.ssh_bin, &args, deadline),
         )?;
 
         Ok(RemoteCommandOutput::from(output))
+    }
+
+    /// Builds the `ssh` argument list for one remote command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::HomeUnavailable`] when the configured identity
+    /// file starts with `~/` and `HOME` cannot be decoded, because
+    /// `ssh` would otherwise be handed the literal path `~/…` and fail for a
+    /// reason the user cannot act on.
+    #[cfg(test)]
+    pub(super) fn build_ssh_args(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<OsString>, SyncError> {
+        self.build_ssh_args_for_call(
+            &SshCall {
+                networking,
+                command: remote_command,
+                deadline: None,
+                extra_options: &[],
+            },
+            env,
+        )
+    }
+
+    /// Builds the `ssh` argument list for `call`, including any extra options.
+    ///
+    /// Extra options follow the shared options so collection can add a
+    /// connection timeout without changing the direct `ssh` paths.
+    fn build_ssh_args_for_call(
+        &self,
+        call: &SshCall<'_>,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<OsString>, SyncError> {
+        let mut args = self.common_ssh_options(call.networking.ssh_port, env)?;
+        args.extend(call.extra_options.iter().cloned().map(OsString::from));
+        args.push(OsString::from(format!(
+            "{}@{}",
+            self.config.ssh_user, call.networking.public_ip
+        )));
+        args.push(OsString::from(call.command));
+        Ok(args)
+    }
+
+    /// Builds the SSH options shared by `ssh` and the rsync remote shell.
+    ///
+    /// Reading `HOME` here, rather than inside the expansion, is what keeps
+    /// [`expand_tilde_with_home`] free of I/O: this is the boundary that owns
+    /// the process-environment lookup, and it reports the failure at the
+    /// boundary instead of passing an unexpanded path down to `ssh`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::HomeUnavailable`] when the identity file needs a
+    /// `HOME` that `env` cannot decode; the error names the configured file
+    /// so an undecodable environment is not mistaken for a missing key.
+    pub(super) fn common_ssh_options(
+        &self,
+        port: u16,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<OsString>, SyncError> {
+        let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
+
+        if let Some(ref identity_file) = self.config.ssh_identity_file {
+            let home =
+                home_from_env(env, identity_file).map_err(|source| SyncError::HomeUnavailable {
+                    path: identity_file.clone(),
+                    source,
+                })?;
+            let expanded = expand_tilde_with_home(identity_file, home.as_deref());
+            args.push(OsString::from("-i"));
+            args.push(OsString::from(expanded));
+        }
+
+        if self.config.ssh_batch_mode {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from("BatchMode=yes"));
+        }
+
+        if !self.config.ssh_strict_host_key_checking {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from("StrictHostKeyChecking=no"));
+        }
+
+        if !self.config.ssh_known_hosts_file.trim().is_empty() {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from(format!(
+                "UserKnownHostsFile={}",
+                self.config.ssh_known_hosts_file
+            )));
+        }
+
+        // Keepalive defaults follow the configured options: SSH uses the first
+        // value it sees for an option, so a user setting passed by `-o`
+        // through the environment takes precedence, while a dropped
+        // connection still ends this SSH process with status 255 so
+        // collection can start.
+        for keepalive in [
+            format!("ServerAliveInterval={SSH_KEEPALIVE_INTERVAL_SECONDS}"),
+            format!("ServerAliveCountMax={SSH_KEEPALIVE_COUNT_MAX}"),
+        ] {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from(keepalive));
+        }
+
+        Ok(args)
     }
 }
 

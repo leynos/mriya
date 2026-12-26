@@ -109,6 +109,48 @@ fn volume_mount_path_uses_default_when_unset() {
 }
 
 #[rstest]
+#[case::dot_inside("/tmp/./workspace")]
+#[case::leading_dot("/./workspace")]
+#[case::trailing_dot("/tmp/workspace/.")]
+#[case::only_dot(".")]
+fn sync_config_validate_rejects_dot_components_in_remote_path(
+    base_config: SyncConfig,
+    #[case] remote_path: &str,
+) {
+    let cfg = SyncConfig {
+        remote_path: String::from(remote_path),
+        ..base_config
+    };
+
+    let error = cfg
+        .validate()
+        .expect_err("a remote_path with a dot component must be rejected");
+
+    assert_eq!(
+        error,
+        SyncError::InvalidConfig {
+            field: String::from("remote_path")
+        }
+    );
+}
+
+#[rstest]
+#[case::double_dot_name("/tmp/..hidden/workspace")]
+#[case::dot_inside_name("/tmp/work.space")]
+fn sync_config_validate_accepts_remote_paths_with_dots_inside_names(
+    base_config: SyncConfig,
+    #[case] remote_path: &str,
+) {
+    let cfg = SyncConfig {
+        remote_path: String::from(remote_path),
+        ..base_config
+    };
+
+    cfg.validate()
+        .expect("dots inside a name are not components");
+}
+
+#[rstest]
 #[case("rsync_bin", set_rsync_bin)]
 #[case("ssh_bin", set_ssh_bin)]
 #[case("ssh_user", set_ssh_user)]

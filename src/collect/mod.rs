@@ -9,8 +9,10 @@
 //! reported through [`CollectionReport`] and never becomes a run error.
 
 mod compare;
+mod destination;
 mod digest;
 mod driver;
+mod guest;
 mod local;
 mod report;
 mod spec;
@@ -18,7 +20,6 @@ mod spec_error;
 mod verify;
 
 #[cfg(test)]
-#[path = "driver_tests.rs"]
 mod driver_tests;
 
 pub use driver::{Collector, collected_file_count, collected_files};

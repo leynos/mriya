@@ -53,10 +53,20 @@ impl Comparison {
 
     /// Records any local file the guest listing did not name.
     fn record_unexpected(&mut self, name: &[u8]) {
-        if let Err(reason) = display_path(name) {
-            push_unique(&mut self.reasons, reason);
-        } else if let Ok(path) = display_path(name) {
-            self.unexpected.push(path);
+        match display_path(name) {
+            Ok(path) => self.unexpected.push(path),
+            Err(reason) => push_unique(&mut self.reasons, reason),
+        }
+    }
+
+    /// Records a guest listing that gives one file conflicting digests.
+    fn record_conflict(&mut self, name: &[u8]) {
+        match display_path(name) {
+            Ok(path) => push_unique(
+                &mut self.reasons,
+                format!("the guest digest listing gives `{path}` conflicting digests"),
+            ),
+            Err(reason) => push_unique(&mut self.reasons, reason),
         }
     }
 
@@ -124,30 +134,72 @@ pub(super) fn compare(
     actual: &BTreeMap<Vec<u8>, LocalFile>,
 ) -> VerificationResult {
     let mut comparison = Comparison::new();
+    let expected = index_expected(expected_entries, &mut comparison);
+    compare_expected(&expected, actual, &mut comparison);
+    compare_actual(&expected, actual, &mut comparison);
+    comparison.into_result()
+}
+
+/// Indexes the guest listing by file name, recording conflicts and unnameable
+/// entries.
+fn index_expected(
+    entries: Vec<DigestEntry>,
+    comparison: &mut Comparison,
+) -> BTreeMap<Vec<u8>, String> {
     let mut expected: BTreeMap<Vec<u8>, String> = BTreeMap::new();
-    for entry in expected_entries {
+    for entry in entries {
         if let Err(reason) = display_path(&entry.name) {
             push_unique(&mut comparison.reasons, reason);
         }
+        insert_expected(&mut expected, entry, comparison);
+    }
+    expected
+}
+
+/// Adds one listing record, flagging a repeat that disagrees with the first.
+fn insert_expected(
+    expected: &mut BTreeMap<Vec<u8>, String>,
+    entry: DigestEntry,
+    comparison: &mut Comparison,
+) {
+    if let Some(existing) = expected.get(&entry.name) {
+        // A listing that repeats a name with the same digest adds nothing; a
+        // conflicting repeat must not let a later record decide the verdict.
+        if existing != &entry.sha256 {
+            comparison.record_conflict(&entry.name);
+        }
+    } else {
         expected.insert(entry.name, entry.sha256);
     }
+}
 
-    for (name, expected_sha) in &expected {
+/// Records each expected file as matching, differing or missing locally.
+fn compare_expected(
+    expected: &BTreeMap<Vec<u8>, String>,
+    actual: &BTreeMap<Vec<u8>, LocalFile>,
+    comparison: &mut Comparison,
+) {
+    for (name, expected_sha) in expected {
         match actual.get(name) {
             Some(local) if local.sha256 == *expected_sha => {}
             Some(_) => comparison.record_differing(name),
             None => comparison.record_missing(name),
         }
     }
+}
 
+/// Records each received file and flags any the listing did not name.
+fn compare_actual(
+    expected: &BTreeMap<Vec<u8>, String>,
+    actual: &BTreeMap<Vec<u8>, LocalFile>,
+    comparison: &mut Comparison,
+) {
     for (name, local) in actual {
         if !expected.contains_key(name) {
             comparison.record_unexpected(name);
         }
         comparison.record_file(name, local);
     }
-
-    comparison.into_result()
 }
 
 /// Turns a raw path into UTF-8, or returns a reason when it is not valid UTF-8.

@@ -14,7 +14,14 @@ use std::ffi::OsString;
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
-use super::{CommandRunner, SyncError, Syncer};
+use super::{
+    BoundedRemoteCommand,
+    CommandRunner,
+    RemoteCommandOutput,
+    SyncError,
+    Syncer,
+    ssh::SshCall,
+};
 use crate::backend::InstanceNetworking;
 
 /// Seconds rsync waits on an I/O timeout during collection.
@@ -22,6 +29,24 @@ pub const COLLECTION_IO_TIMEOUT_SECONDS: u32 = 60;
 
 /// Seconds SSH waits for a collection connection to establish.
 pub const COLLECTION_CONNECT_TIMEOUT_SECONDS: u32 = 15;
+
+/// Seconds a single bounded collection SSH command may run before it is
+/// stopped.
+///
+/// The digest step and its directory setup and cleanup use this absolute
+/// deadline so a stalled connection cannot block collection forever.
+pub const COLLECTION_COMMAND_TIMEOUT_SECONDS: u32 = 60;
+
+/// Builds the SSH options used by every collection connection.
+///
+/// The `ConnectTimeout` applies only to collection, so the forward workspace
+/// sync keeps its existing remote-shell option set.
+fn collection_ssh_options() -> [String; 2] {
+    [
+        String::from("-o"),
+        format!("ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}"),
+    ]
+}
 
 /// The connection and environment one collection fetch uses.
 ///
@@ -129,6 +154,82 @@ impl<R: CommandRunner> Syncer<R> {
         self.run_fetch(context, &remote_operand, local_destination)
     }
 
+    /// Runs one collection command in the configured remote workspace inside
+    /// an absolute deadline.
+    ///
+    /// The command is wrapped with the same working-directory prefix and
+    /// cache-routing preamble as [`Syncer::run_remote`], and the SSH call
+    /// carries the collection `ConnectTimeout`. The deadline bounds the local
+    /// SSH process, so a stalled connection ends the attempt and lets the
+    /// collector retry.
+    ///
+    /// # Parameters
+    /// - `networking`: how to reach the live instance.
+    /// - `call`: the workspace command and the absolute deadline that bounds it.
+    /// - `env`: environment supplying `HOME` for a `~/` SSH identity.
+    ///
+    /// # Returns
+    /// The captured remote command output.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command, including
+    /// [`SyncError::DeadlineExceeded`] when the child is stopped at the
+    /// deadline.
+    pub(crate) fn run_collection_command_until_with_env<E: Env + ?Sized>(
+        &self,
+        networking: &InstanceNetworking,
+        call: &BoundedRemoteCommand<'_>,
+        env: &E,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let wrapped = self.build_remote_command(call.command);
+        self.run_collection_raw_until_with_env(
+            networking,
+            &BoundedRemoteCommand {
+                command: &wrapped,
+                deadline: call.deadline,
+            },
+            env,
+        )
+    }
+
+    /// Runs one bare collection command over SSH inside an absolute deadline.
+    ///
+    /// Used for the guest digest directory setup and cleanup, which need no
+    /// workspace. The call carries the collection `ConnectTimeout` and the
+    /// absolute deadline.
+    ///
+    /// # Parameters
+    /// - `networking`: how to reach the live instance.
+    /// - `call`: the raw command and the absolute deadline that bounds it.
+    /// - `env`: environment supplying `HOME` for a `~/` SSH identity.
+    ///
+    /// # Returns
+    /// The captured remote command output.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command, including
+    /// [`SyncError::DeadlineExceeded`] when the child is stopped at the
+    /// deadline.
+    pub(crate) fn run_collection_raw_until_with_env<E: Env + ?Sized>(
+        &self,
+        networking: &InstanceNetworking,
+        call: &BoundedRemoteCommand<'_>,
+        env: &E,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let extra = collection_ssh_options();
+        self.run_ssh(
+            &SshCall {
+                networking,
+                command: call.command,
+                deadline: Some(call.deadline),
+                extra_options: &extra,
+            },
+            env,
+        )
+    }
+
     /// Builds and runs one reverse rsync transfer.
     ///
     /// `remote_operand` is a path the guest rsync accepts, carrying a `/./`
@@ -173,8 +274,7 @@ impl<R: CommandRunner> Syncer<R> {
                 path: local_destination.to_path_buf(),
             });
         }
-        let connect_timeout = format!("ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}");
-        let extra = [String::from("-o"), connect_timeout];
+        let extra = collection_ssh_options();
         let remote_shell =
             self.build_remote_shell_with_extra(context.networking.ssh_port, &extra, context.env)?;
         let host = context.networking.public_ip;

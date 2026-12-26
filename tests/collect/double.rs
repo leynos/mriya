@@ -3,9 +3,12 @@
 //! The double maps the guest workspace to a temporary directory and answers
 //! the three commands a collection run issues:
 //!
+//! - the guest digest directory setup and cleanup (`mkdir --` and `rm -rf --` on the per-run path),
+//!   executed against the temporary guest tree;
 //! - the remote digest command (`find ./<path> ... sha256sum ... > <file>`), executed against the
-//!   temporary guest tree with real `find` and `sha256sum`; the redirect target is redirected into
-//!   the guest tree so parallel tests never share a host `/tmp` file;
+//!   temporary guest tree with real `find` and `sha256sum`; the redirect target and the per-run
+//!   directory are redirected into the guest tree, with the rewritten path shell-escaped, so
+//!   parallel tests never share a host `/tmp` file and a temporary path containing spaces works;
 //! - an rsync transfer whose source operand names the guest tree, copied byte for byte into the
 //!   local destination with an optional corruption hook;
 //! - anything else (the SSH probe and remote commands) succeeds.
@@ -54,9 +57,17 @@ pub struct FsRunner {
 impl FsRunner {
     /// Builds a double rooted at a fresh temporary guest directory.
     ///
+    /// # Parameters
+    /// - `remote_path`: the configured remote workspace path used in rsync operands.
+    ///
+    /// # Returns
+    /// A runner whose guest files live under a fresh temporary directory that is
+    /// removed when the runner is dropped.
+    ///
     /// # Errors
     ///
-    /// Returns a spawn error if the temporary directory cannot be created.
+    /// Returns a spawn error if the temporary directory cannot be created or
+    /// its path is not valid UTF-8.
     pub fn new(remote_path: &str) -> Result<Self, SyncError> {
         let temp = tempfile::TempDir::new().map_err(|error| SyncError::Spawn {
             program: String::from("fs-runner"),
@@ -81,6 +92,13 @@ impl FsRunner {
 
     /// Writes `content` below the guest root at `relative`.
     ///
+    /// # Parameters
+    /// - `relative`: the path inside the guest tree; parent directories are created when absent.
+    /// - `content`: the bytes to write.
+    ///
+    /// # Returns
+    /// `Ok(())` once the file and its parent directories exist.
+    ///
     /// # Errors
     ///
     /// Returns a spawn error if the file cannot be created.
@@ -97,6 +115,9 @@ impl FsRunner {
     }
 
     /// Makes the next `count` rsync calls fail with a non-zero status.
+    ///
+    /// # Parameters
+    /// - `count`: how many declared-path transfers fail before one succeeds.
     pub fn fail_rsync_calls(&self, count: usize) {
         self.fail_rsync_for.store(count, Ordering::SeqCst);
     }
@@ -110,6 +131,9 @@ impl FsRunner {
     }
 
     /// Flips one byte of `relative` when rsync copies it.
+    ///
+    /// # Parameters
+    /// - `relative`: the guest-relative file path to corrupt during transfer.
     pub fn corrupt_on_transfer(&self, relative: &str) {
         *self
             .corrupt
@@ -118,8 +142,40 @@ impl FsRunner {
     }
 
     /// Number of rsync invocations so far.
+    ///
+    /// # Returns
+    /// The count of declared-path and digest-listing rsync calls recorded.
     #[must_use]
     pub fn rsync_calls(&self) -> usize { self.rsync_calls.load(Ordering::SeqCst) }
+
+    /// Names of the per-run digest directories still present in the guest
+    /// `tmp` tree.
+    ///
+    /// # Returns
+    /// The directory names beginning with `mriya-collect-`, or an error when
+    /// the guest `tmp` tree cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// Returns a spawn error when the guest `tmp` directory cannot be opened or
+    /// read.
+    pub fn leftover_digest_directories(&self) -> Result<Vec<String>, SyncError> {
+        let guest = open_guest(&self.guest_root)?;
+        let mut leftovers = Vec::new();
+        let entries = match guest.read_dir("tmp") {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(leftovers),
+            Err(error) => return Err(guest_error(&error)),
+        };
+        for item in entries {
+            let entry = item.map_err(|error| guest_error(&error))?;
+            let name = entry.file_name().map_err(|error| guest_error(&error))?;
+            if name.starts_with("mriya-collect-") {
+                leftovers.push(name);
+            }
+        }
+        Ok(leftovers)
+    }
 
     /// Handles one invocation.
     fn dispatch(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
@@ -130,6 +186,12 @@ impl FsRunner {
             return Ok(success());
         }
         let command = args.last().and_then(|arg| arg.to_str()).unwrap_or_default();
+        if is_digest_setup(command) {
+            return Ok(self.handle_guest_command(command, false));
+        }
+        if is_digest_cleanup(command) {
+            return Ok(self.handle_guest_command(command, false));
+        }
         if command.contains("find ") && command.contains("sha256sum") {
             return Ok(self.handle_digest(command));
         }
@@ -149,6 +211,18 @@ impl FsRunner {
                 ..CommandOutput::default()
             };
         }
+        self.handle_guest_command(command, true)
+    }
+
+    /// Runs a guest command with its `/tmp/mriya-collect-` paths rewritten
+    /// into the temporary guest tree.
+    ///
+    /// When `enter_workspace` is set, the command runs from the guest root so
+    /// the relative `find ./<path>` target resolves inside the guest tree; the
+    /// ssh wrapper's `cd <remote_path> &&` prefix is stripped first. The
+    /// rewritten path prefix is single-quoted so a temporary root containing
+    /// spaces remains one shell operand.
+    fn handle_guest_command(&self, command: &str, enter_workspace: bool) -> CommandOutput {
         if let Err(error) = self.ensure_guest_tmp() {
             return CommandOutput {
                 code: Some(1),
@@ -157,14 +231,15 @@ impl FsRunner {
             };
         }
         let guest_tmp = format!("{}/tmp", self.guest_root.as_str());
-        // The ssh wrapper prefixes `cd <remote_path> && `; run the inner
-        // command in the temporary guest root instead.
-        let inner = command.split_once(" && ").map_or(command, |(_, rest)| rest);
-        let redirected = inner.replace(DIGEST_PREFIX, &format!("{guest_tmp}/mriya-collect-"));
-        let script = format!(
-            "cd '{}' && {redirected}",
-            self.guest_root.as_str().replace('\'', "'\\''")
-        );
+        let redirected = rewrite_digest_paths(command, &guest_tmp);
+        let script = if enter_workspace {
+            format!(
+                "cd {} && {redirected}",
+                shell_quote(self.guest_root.as_str())
+            )
+        } else {
+            redirected
+        };
         match Command::new("sh").arg("-c").arg(script).output() {
             Ok(result) => CommandOutput {
                 code: result.status.code(),
@@ -282,3 +357,24 @@ fn success() -> CommandOutput {
         ..CommandOutput::default()
     }
 }
+
+/// Reports whether `command` is the guest digest directory setup command.
+fn is_digest_setup(command: &str) -> bool { command.starts_with("mkdir -- /tmp/mriya-collect-") }
+
+/// Reports whether `command` is the guest digest directory cleanup command.
+fn is_digest_cleanup(command: &str) -> bool { command.starts_with("rm -rf -- /tmp/mriya-collect-") }
+
+/// Rewrites each `/tmp/mriya-collect-` prefix in `command` to the guest tree.
+///
+/// The rewritten prefix is shell-escaped as one single-quoted operand; the
+/// remaining suffix (`<run-id>/<index>.sha256`) contains only characters the
+/// shell leaves untouched, so concatenating it after the quoted prefix yields
+/// the intended absolute path.
+fn rewrite_digest_paths(command: &str, guest_tmp: &str) -> String {
+    let quoted = shell_quote(&format!("{guest_tmp}/mriya-collect-"));
+    let inner = command.split_once(" && ").map_or(command, |(_, rest)| rest);
+    inner.replace(DIGEST_PREFIX, &quoted)
+}
+
+/// Single-quotes `value` for a POSIX shell.
+fn shell_quote(value: &str) -> String { format!("'{}'", value.replace('\'', "'\\''")) }

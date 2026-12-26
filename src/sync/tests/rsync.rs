@@ -44,7 +44,9 @@ fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
             OsString::from(concat!(
                 "\"ssh\" \"-p\" \"2222\" \"-o\" \"BatchMode=yes\" ",
                 "\"-o\" \"StrictHostKeyChecking=no\" ",
-                "\"-o\" \"UserKnownHostsFile=/dev/null\"",
+                "\"-o\" \"UserKnownHostsFile=/dev/null\" ",
+                "\"-o\" \"ServerAliveInterval=15\" ",
+                "\"-o\" \"ServerAliveCountMax=4\"",
             )),
             OsString::from("--"),
             OsString::from(format!("{source}/")),

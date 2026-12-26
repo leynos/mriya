@@ -1,18 +1,18 @@
-//! Validation of the collection request and preparation of its destination.
+//! Validation of the collection request.
 //!
 //! A collection request names relative paths inside the remote workspace and
 //! a local destination directory. Validation happens before any instance is
 //! created, so an unsafe path or a non-empty destination is reported without
-//! spending money. The destination is prepared once and stored as a canonical
-//! absolute path, so a local operand containing `:` is never mistaken for a
-//! remote rsync operand.
-
-use std::io;
+//! spending money. Paths are compared ASCII case-insensitively so two
+//! declarations that alias on a case-insensitive filesystem cannot overwrite
+//! each other, and reserved names are matched the same way. The destination is
+//! prepared by [`super::destination`] and stored as a canonical absolute path,
+//! so a local operand containing `:` is never mistaken for a remote rsync
+//! operand.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use cap_std::{ambient_authority, fs_utf8::Dir};
 
-use super::CollectSpecError;
+use super::{CollectSpecError, destination::prepare_destination};
 
 /// Staging directory, relative to the destination, used to fetch digest
 /// listings before parsing.
@@ -151,11 +151,21 @@ fn validate_components(raw: &str, normalized: &str) -> Result<(), CollectSpecErr
 fn first_component(normalized: &str) -> &str { normalized.split('/').next().unwrap_or(normalized) }
 
 /// Rejects a first component reserved for Mriya's own files.
+///
+/// The comparison is ASCII case-insensitive so `.MRIYA-COLLECT` cannot alias
+/// the staging directory on a case-insensitive filesystem.
 fn validate_reserved(first: &str, raw: &str) -> Result<(), CollectSpecError> {
-    if first == MANIFEST_FILE_NAME || first == STAGING_DIRECTORY_NAME {
+    let reserved = if first.eq_ignore_ascii_case(MANIFEST_FILE_NAME) {
+        Some(MANIFEST_FILE_NAME)
+    } else if first.eq_ignore_ascii_case(STAGING_DIRECTORY_NAME) {
+        Some(STAGING_DIRECTORY_NAME)
+    } else {
+        None
+    };
+    if let Some(name) = reserved {
         return Err(CollectSpecError::ReservedName {
             path: raw.to_owned(),
-            name: first.to_owned(),
+            name: name.to_owned(),
         });
     }
     Ok(())
@@ -243,11 +253,14 @@ impl CollectionRequest {
 }
 
 /// Rejects duplicate and nested paths while preserving declaration order.
+///
+/// Components are compared ASCII case-insensitively so `Results` and `results`
+/// cannot overwrite each other on a case-insensitive filesystem.
 fn validate_path_set(paths: &[CollectPath]) -> Result<(), CollectSpecError> {
     for (index, first) in paths.iter().enumerate() {
         for second in paths.iter().skip(index + 1) {
-            let first_components: Vec<&str> = first.components().collect();
-            let second_components: Vec<&str> = second.components().collect();
+            let first_components: Vec<String> = lowered_components(first);
+            let second_components: Vec<String> = lowered_components(second);
             if first_components == second_components {
                 return Err(CollectSpecError::Duplicate {
                     path: first.normalized.clone(),
@@ -270,87 +283,15 @@ fn validate_path_set(paths: &[CollectPath]) -> Result<(), CollectSpecError> {
     Ok(())
 }
 
+/// Returns a path's components in ASCII lowercase for case-insensitive
+/// comparison.
+fn lowered_components(path: &CollectPath) -> Vec<String> {
+    path.components().map(str::to_ascii_lowercase).collect()
+}
+
 /// Returns whether `prefix` is a leading component sequence of `path`.
-fn is_prefix(prefix: &[&str], path: &[&str]) -> bool {
+fn is_prefix(prefix: &[String], path: &[String]) -> bool {
     prefix.len() < path.len() && path.iter().zip(prefix).all(|(a, b)| a == b)
-}
-
-/// Resolves, creates and validates the destination, returning its canonical
-/// absolute path.
-fn prepare_destination(destination: &Utf8Path) -> Result<Utf8PathBuf, CollectSpecError> {
-    let absolute = absolute_destination(destination)?;
-    Dir::create_ambient_dir_all(&absolute, ambient_authority()).map_err(|err| {
-        CollectSpecError::DestinationIo {
-            path: destination.to_path_buf(),
-            message: err.to_string(),
-        }
-    })?;
-    let directory = Dir::open_ambient_dir(&absolute, ambient_authority()).map_err(|err| {
-        CollectSpecError::DestinationIo {
-            path: destination.to_path_buf(),
-            message: err.to_string(),
-        }
-    })?;
-    ensure_empty(&directory, destination)?;
-    canonical_destination(&absolute, destination)
-}
-
-/// Makes a relative destination absolute against the process working directory.
-fn absolute_destination(destination: &Utf8Path) -> Result<Utf8PathBuf, CollectSpecError> {
-    if destination.is_absolute() {
-        return Ok(destination.to_path_buf());
-    }
-    let raw_cwd = std::env::current_dir().map_err(|err| CollectSpecError::WorkingDirectory {
-        message: err.to_string(),
-    })?;
-    let cwd =
-        Utf8PathBuf::from_path_buf(raw_cwd).map_err(|path| CollectSpecError::WorkingDirectory {
-            message: format!("working directory is not UTF-8: {}", path.display()),
-        })?;
-    Ok(cwd.join(destination))
-}
-
-/// Rejects a destination that already holds entries.
-fn ensure_empty(directory: &Dir, destination: &Utf8Path) -> Result<(), CollectSpecError> {
-    let mut entries = directory
-        .entries()
-        .map_err(|err| CollectSpecError::DestinationIo {
-            path: destination.to_path_buf(),
-            message: err.to_string(),
-        })?;
-    match entries.next() {
-        None => Ok(()),
-        Some(Err(err)) => Err(CollectSpecError::DestinationIo {
-            path: destination.to_path_buf(),
-            message: err.to_string(),
-        }),
-        Some(Ok(_)) => Err(CollectSpecError::DestinationNotEmpty {
-            path: destination.to_path_buf(),
-        }),
-    }
-}
-
-/// Returns the canonical absolute path of an existing `absolute` directory.
-fn canonical_destination(
-    absolute: &Utf8Path,
-    original: &Utf8Path,
-) -> Result<Utf8PathBuf, CollectSpecError> {
-    let io_error = |err: io::Error| CollectSpecError::DestinationIo {
-        path: original.to_path_buf(),
-        message: err.to_string(),
-    };
-    let root = Dir::open_ambient_dir("/", ambient_authority()).map_err(io_error)?;
-    let relative = absolute
-        .strip_prefix("/")
-        .map_err(|_| io_error(io::Error::other("destination is not rooted at `/`")))?;
-    if relative.as_str().is_empty() {
-        return Ok(Utf8PathBuf::from("/"));
-    }
-    let canonical = root.canonicalize(relative).map_err(io_error)?;
-    if canonical.as_str() == "." {
-        return Ok(Utf8PathBuf::from("/"));
-    }
-    Ok(Utf8PathBuf::from(format!("/{}", canonical.as_str())))
 }
 
 #[cfg(test)]

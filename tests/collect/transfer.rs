@@ -373,3 +373,25 @@ fn a_declared_regular_file_is_transferred_and_verified() {
     assert_eq!(verification.status, VerificationStatus::Verified);
     assert_eq!(scenario.read_destination("report.json"), b"{\"ok\":true}");
 }
+
+#[test]
+fn the_guest_digest_directory_is_removed_after_collection() {
+    let scenario = scenario(&["results"]);
+    scenario
+        .runner
+        .write_file("results/a.txt", b"cleanup")
+        .expect("guest file writes");
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
+    assert_eq!(
+        scenario
+            .runner
+            .leftover_digest_directories()
+            .expect("the guest tmp tree is readable"),
+        Vec::<String>::new(),
+        "the per-run guest digest directory must be removed after collection"
+    );
+}

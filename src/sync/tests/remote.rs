@@ -66,7 +66,12 @@ fn run_remote_propagates_exit_codes(
         command.contains("cd /remote/path && echo ok"),
         "expected remote command to change directory, got: {command}"
     );
-    for fragment in ["mountpoint -q /mriya", "export CARGO_HOME=/mriya/cargo"] {
+    for fragment in [
+        "mountpoint -q /mriya",
+        "export CARGO_HOME=/mriya/cargo",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+    ] {
         assert!(
             command.contains(fragment),
             "expected invocation to include '{fragment}', got: {command}"
@@ -94,7 +99,7 @@ fn run_remote_cd_prefixes_remote_path(base_config: SyncConfig) {
         .expect("expected a single invocation to exist");
     let command = invocation.command_string();
     assert!(
-        command.contains("cd /remote/path && cargo test"),
+        command.ends_with("cd /remote/path && cargo test"),
         "expected remote command to change directory, got: {command}"
     );
     for var in CACHE_ROUTING_VARS {

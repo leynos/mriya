@@ -5,7 +5,11 @@
 //! not a false success. Digest and transfer are each retried up to a fixed
 //! number of attempts with a fixed delay; rsync only transfers missing or
 //! changed files on a retry. A failure for one path never stops the others and
-//! never returns an error that could end the run.
+//! never returns an error that could end the run. Every guest command (the
+//! per-run digest directory setup, each digest step and the final cleanup) is
+//! bounded by an absolute deadline and carries the collection SSH connection
+//! timeout, so a stalled connection ends the attempt and the retry loop can
+//! advance.
 
 use std::time::Instant;
 
@@ -14,6 +18,7 @@ use mockable::Env;
 
 use super::{
     digest::{digest_command, digest_file_path, elapsed_nanos, remove_staging},
+    guest::GuestDigest,
     report::{
         CollectStatus,
         CollectionPolicy,
@@ -44,6 +49,23 @@ enum DigestListing {
     Unavailable(String),
 }
 
+/// One declared path and its position in declaration order.
+struct PathTarget<'a> {
+    /// Zero-based index of the path in the request.
+    index: usize,
+    /// The declared path to collect.
+    path: &'a CollectPath,
+}
+
+/// The per-run state shared by every path's collection.
+struct CollectionContext<'a> {
+    /// Why the guest digest directory could not be created, when it could not.
+    ///
+    /// A setup failure skips the digest step for every path but still lets the
+    /// transfer run, so the files arrive with verification marked unavailable.
+    setup_error: Option<&'a str>,
+}
+
 /// Runs collection for a request against a live instance.
 ///
 /// The collector borrows the syncer and networking so it can be constructed in
@@ -57,6 +79,8 @@ pub struct Collector<'a, R: CommandRunner> {
     request: &'a CollectionRequest,
     /// Retry policy.
     policy: CollectionPolicy,
+    /// Unique guest directory holding this run's digest listings.
+    guest: GuestDigest<'a, R>,
 }
 
 impl<'a, R: CommandRunner> Collector<'a, R> {
@@ -69,9 +93,11 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     ///
     /// # Returns
     /// A collector ready to run with [`DEFAULT_COLLECTION_ATTEMPTS`] attempts
-    /// and [`DEFAULT_COLLECTION_RETRY_DELAY`].
+    /// and [`DEFAULT_COLLECTION_RETRY_DELAY`]. Each collector owns a fresh
+    /// guest digest directory so a listing cannot collide with a declared
+    /// path.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         syncer: &'a Syncer<R>,
         networking: &'a InstanceNetworking,
         request: &'a CollectionRequest,
@@ -84,8 +110,17 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
                 max_attempts: DEFAULT_COLLECTION_ATTEMPTS,
                 retry_delay: DEFAULT_COLLECTION_RETRY_DELAY,
             },
+            guest: GuestDigest::new(syncer, networking),
         }
     }
+
+    /// Returns the guest directory holding this run's digest listings.
+    ///
+    /// # Returns
+    /// The absolute guest path created exclusively before the first digest
+    /// step and removed after the collection finishes.
+    #[must_use]
+    pub fn guest_directory(&self) -> &str { self.guest.directory() }
 
     /// Overrides the retry policy.
     ///
@@ -115,13 +150,27 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     #[must_use]
     pub fn run(&self, env: &(impl Env + ?Sized)) -> CollectionReport {
         let started = Instant::now();
+        if self.request.paths().is_empty() {
+            return CollectionReport {
+                paths: Vec::new(),
+                total_duration_nanos: elapsed_nanos(started.elapsed()),
+            };
+        }
+        let setup = self.guest.setup(env);
+        let context = CollectionContext {
+            setup_error: setup.as_deref(),
+        };
         let paths = self
             .request
             .paths()
             .iter()
             .enumerate()
-            .map(|(index, path)| self.collect_one(index, path, env))
+            .map(|(index, path)| {
+                let target = PathTarget { index, path };
+                self.collect_one(&target, &context, env)
+            })
             .collect();
+        self.guest.cleanup(env);
         CollectionReport {
             paths,
             total_duration_nanos: elapsed_nanos(started.elapsed()),
@@ -131,22 +180,25 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     /// Collects one path and builds its report.
     fn collect_one(
         &self,
-        index: usize,
-        path: &CollectPath,
+        target: &PathTarget<'_>,
+        context: &CollectionContext<'_>,
         env: &(impl Env + ?Sized),
     ) -> PathReport {
         let started = Instant::now();
-        let digest = self.fetch_digest(index, path, env);
+        let digest = context.setup_error.map_or_else(
+            || self.fetch_digest(target, env),
+            |reason| DigestListing::Unavailable(format!("verification unavailable: {reason}")),
+        );
         let (status, attempts, last_error, verification) =
-            match self.transfer_with_retries(path, env) {
+            match self.transfer_with_retries(target.path, env) {
                 Err(error) => (
                     CollectStatus::Failed,
-                    self.effective_attempts(),
+                    self.policy.max_attempts.max(1),
                     Some(error),
                     None,
                 ),
                 Ok(attempts) => {
-                    let verification = self.verify(path, digest);
+                    let verification = self.verify(target.path, digest);
                     let status = match verification.status {
                         VerificationStatus::Verified => CollectStatus::Collected,
                         VerificationStatus::Mismatch | VerificationStatus::Unavailable => {
@@ -158,7 +210,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
                 }
             };
         PathReport {
-            path: path.as_str().to_owned(),
+            path: target.path.as_str().to_owned(),
             status,
             attempts,
             last_error,
@@ -167,19 +219,11 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         }
     }
 
-    /// Returns the attempt count actually used by the retry loops.
-    ///
-    /// A zero `max_attempts` still performs one attempt, so reporting must use
-    /// the same effective floor rather than the configured zero.
-    const fn effective_attempts(&self) -> u32 {
-        if self.policy.max_attempts == 0 {
-            1
-        } else {
-            self.policy.max_attempts
-        }
-    }
-
     /// Transfers `path`, retrying up to the policy's attempt count.
+    ///
+    /// A zero `max_attempts` still performs one attempt, so reporting and the
+    /// retry loops share the same effective floor rather than the configured
+    /// zero.
     ///
     /// Returns `Ok(attempts)` on success or `Err(last_error)` after the final
     /// attempt fails.
@@ -188,7 +232,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         path: &CollectPath,
         env: &(impl Env + ?Sized),
     ) -> Result<u32, String> {
-        let max_attempts = self.effective_attempts();
+        let max_attempts = self.policy.max_attempts.max(1);
         let context = FetchContext {
             networking: self.networking,
             env,
@@ -212,16 +256,11 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
 
     /// Fetches the guest digest listing for `path`, retrying up to the
     /// policy's attempt count.
-    fn fetch_digest(
-        &self,
-        index: usize,
-        path: &CollectPath,
-        env: &(impl Env + ?Sized),
-    ) -> DigestListing {
-        let max_attempts = self.effective_attempts();
+    fn fetch_digest(&self, target: &PathTarget<'_>, env: &(impl Env + ?Sized)) -> DigestListing {
+        let max_attempts = self.policy.max_attempts.max(1);
         let mut last_error = String::from("the digest step did not run");
         for attempt in 1..=max_attempts {
-            match self.fetch_digest_once(index, path, env) {
+            match self.fetch_digest_once(target, env) {
                 Ok(bytes) => return DigestListing::Available(bytes),
                 Err(reason) => last_error = reason,
             }
@@ -235,15 +274,14 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     /// Runs the guest digest command and fetches its listing into staging.
     fn fetch_digest_once(
         &self,
-        index: usize,
-        path: &CollectPath,
+        target: &PathTarget<'_>,
         env: &(impl Env + ?Sized),
     ) -> Result<Vec<u8>, String> {
-        let remote_digest = digest_file_path(index);
-        let command = digest_command(path, &remote_digest);
+        let remote_digest = digest_file_path(self.guest.directory(), target.index);
+        let command = digest_command(target.path, &remote_digest);
         let output = self
-            .syncer
-            .run_remote_with_env(self.networking, &command, env)
+            .guest
+            .run_workspace(&command, env)
             .map_err(|error| format!("digest command failed: {error}"))?;
         if output.exit_code != Some(0) {
             let status = output

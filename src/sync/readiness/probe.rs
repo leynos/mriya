@@ -31,6 +31,7 @@ impl<R: CommandRunner> Syncer<R> {
                 networking,
                 command: AUTHENTICATION_PROBE,
                 deadline: Some(deadline),
+                extra_options: &[],
             },
             env,
         )

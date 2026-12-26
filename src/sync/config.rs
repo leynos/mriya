@@ -88,7 +88,10 @@ impl SyncConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`SyncError::InvalidConfig`] when any required field is empty.
+    /// Returns [`SyncError::InvalidConfig`] when any required field is empty,
+    /// or when `remote_path` contains a `/./` or `/.` component: collection
+    /// anchors its remote operand at the first `/./`, so an internal one would
+    /// place files under an unexpected local directory.
     pub fn validate(&self) -> Result<(), SyncError> {
         Self::require_value(&self.rsync_bin, "rsync_bin")?;
         Self::require_value(&self.ssh_bin, "ssh_bin")?;
@@ -96,6 +99,11 @@ impl SyncConfig {
         Self::require_value(&self.remote_path, "remote_path")?;
         Self::require_optional_value(self.ssh_identity_file.as_deref(), "ssh_identity_file")?;
         Self::require_value(&self.volume_mount_path, "volume_mount_path")?;
+        if has_dot_component(&self.remote_path) {
+            return Err(SyncError::InvalidConfig {
+                field: String::from("remote_path"),
+            });
+        }
         Ok(())
     }
 
@@ -148,6 +156,13 @@ impl SyncConfig {
         Self::require_optional_value(Some(value), field)
     }
 }
+
+/// Reports whether `path` contains a `.` component.
+///
+/// Rsync treats the first `/./` in a source operand as the relative-path
+/// anchor, so a configured workspace path must not contain one: collection
+/// would otherwise mirror files under an unexpected local directory.
+fn has_dot_component(path: &str) -> bool { path.split('/').any(|component| component == ".") }
 
 /// Errors surfaced while performing synchronization or remote execution.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]

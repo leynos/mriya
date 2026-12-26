@@ -20,7 +20,11 @@ mod util;
 
 pub use camino::Utf8PathBuf;
 pub(crate) use collect::FetchContext;
-pub use collect::{COLLECTION_CONNECT_TIMEOUT_SECONDS, COLLECTION_IO_TIMEOUT_SECONDS};
+pub use collect::{
+    COLLECTION_COMMAND_TIMEOUT_SECONDS,
+    COLLECTION_CONNECT_TIMEOUT_SECONDS,
+    COLLECTION_IO_TIMEOUT_SECONDS,
+};
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,
@@ -38,7 +42,7 @@ pub use readiness::{
 };
 pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
-pub use ssh::BoundedRemoteCommand;
+pub use ssh::{BoundedRemoteCommand, SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL_SECONDS};
 pub use types::{
     CommandOutput,
     CommandRunner,
@@ -246,80 +250,6 @@ impl<R: CommandRunner> Syncer<R> {
                 args.push(OsString::from(format!("{source}/")));
                 args.push(OsString::from(path));
             }
-        }
-
-        Ok(args)
-    }
-
-    /// Builds the `ssh` argument list for one remote command.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::HomeUnavailable`] when the configured identity
-    /// file starts with `~/` and `HOME` cannot be decoded, because
-    /// `ssh` would otherwise be handed the literal path `~/…` and fail for a
-    /// reason the user cannot act on.
-    fn build_ssh_args(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        let mut args = self.common_ssh_options(networking.ssh_port, env)?;
-        args.push(OsString::from(format!(
-            "{}@{}",
-            self.config.ssh_user, networking.public_ip
-        )));
-        args.push(OsString::from(remote_command));
-        Ok(args)
-    }
-
-    /// Builds the SSH options shared by `ssh` and the rsync remote shell.
-    ///
-    /// Reading `HOME` here, rather than inside the expansion, is what keeps
-    /// [`expand_tilde_with_home`] free of I/O: this is the boundary that owns
-    /// the process-environment lookup, and it reports the failure at the
-    /// boundary instead of passing an unexpanded path down to `ssh`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::HomeUnavailable`] when the identity file needs a
-    /// `HOME` that `env` cannot decode; the error names the configured file
-    /// so an undecodable environment is not mistaken for a missing key.
-    fn common_ssh_options(
-        &self,
-        port: u16,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
-
-        if let Some(ref identity_file) = self.config.ssh_identity_file {
-            let home =
-                home_from_env(env, identity_file).map_err(|source| SyncError::HomeUnavailable {
-                    path: identity_file.clone(),
-                    source,
-                })?;
-            let expanded = expand_tilde_with_home(identity_file, home.as_deref());
-            args.push(OsString::from("-i"));
-            args.push(OsString::from(expanded));
-        }
-
-        if self.config.ssh_batch_mode {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from("BatchMode=yes"));
-        }
-
-        if !self.config.ssh_strict_host_key_checking {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from("StrictHostKeyChecking=no"));
-        }
-
-        if !self.config.ssh_known_hosts_file.trim().is_empty() {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from(format!(
-                "UserKnownHostsFile={}",
-                self.config.ssh_known_hosts_file
-            )));
         }
 
         Ok(args)

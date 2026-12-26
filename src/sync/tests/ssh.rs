@@ -174,3 +174,63 @@ fn common_ssh_options_omits_blank_known_hosts_file(
         "blank known-hosts path must not emit an option: {args:?}"
     );
 }
+
+/// Keepalive defaults follow the configured options so earlier `-o` values win.
+#[rstest]
+fn common_ssh_options_appends_keepalive_defaults_after_configured_options(base_config: SyncConfig) {
+    let args = ssh_option_strings(base_config).expect("config should validate");
+    let position = |value: &str| {
+        args.iter()
+            .position(|argument| argument == value)
+            .unwrap_or_else(|| panic!("expected `{value}` in {args:?}"))
+    };
+    let known_hosts = position("UserKnownHostsFile=/dev/null");
+    let interval = position("ServerAliveInterval=15");
+    let count = position("ServerAliveCountMax=4");
+    assert!(
+        known_hosts < interval && interval < count,
+        "keepalive defaults must follow configured options: {args:?}"
+    );
+}
+
+/// Collection SSH commands carry the collection timeout and the deadline.
+#[rstest]
+fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config, runner.clone()).expect("config should validate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    syncer
+        .run_collection_command_until_with_env(
+            &networking,
+            &super::super::BoundedRemoteCommand {
+                command: "find ./results -type f",
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect("the scripted call succeeds");
+
+    assert_eq!(runner.deadlines(), vec![deadline]);
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("one SSH call");
+    let command = invocation.command_string();
+    for fragment in [
+        "ConnectTimeout=15",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=4",
+        "cd /remote/path && find ./results -type f",
+    ] {
+        assert!(
+            command.contains(fragment),
+            "expected `{fragment}` in {command}"
+        );
+    }
+}

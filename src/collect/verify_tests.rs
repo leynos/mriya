@@ -237,3 +237,40 @@ fn a_file_larger_than_the_hash_buffer_is_hashed_identically() {
         content.len() as u64
     );
 }
+
+#[test]
+fn a_duplicate_identical_digest_record_stays_verified() {
+    let (_temp, root, dir) = temp_root();
+    dir.create_dir_all("results").expect("results creates");
+    dir.write("results/a.bin", b"same").expect("file writes");
+    let mut listing = record("results/a.bin", b"same");
+    listing.extend_from_slice(&record("results/a.bin", b"same"));
+
+    let result = verify_collected(root.as_std_path(), "results", &listing).expect("verifies");
+
+    assert_eq!(result.status, VerificationStatus::Verified);
+    assert_eq!(result.reason, None);
+}
+
+#[test]
+fn a_conflicting_duplicate_digest_record_is_a_mismatch() {
+    let (_temp, root, dir) = temp_root();
+    dir.create_dir_all("results").expect("results creates");
+    // The local file matches the later conflicting record, which used to win
+    // and produce a false `Verified`.
+    dir.write("results/a.bin", b"later").expect("file writes");
+    let mut listing = record("results/a.bin", b"earlier");
+    listing.extend_from_slice(&record("results/a.bin", b"later"));
+
+    let result = verify_collected(root.as_std_path(), "results", &listing).expect("verifies");
+
+    assert_eq!(result.status, VerificationStatus::Mismatch);
+    assert!(
+        result
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("conflicting digests")),
+        "the conflict must be named: {:?}",
+        result.reason
+    );
+}
