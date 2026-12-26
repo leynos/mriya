@@ -286,16 +286,8 @@ async fn run_owned(
 
 /// Builds the result and manifest facts for a run whose teardown succeeded.
 fn success_result(exit_status: Option<i32>) -> (Result<i32, CliError>, RunFacts) {
-    match exit_status {
-        Some(code) => (
-            Ok(code),
-            RunFacts {
-                outcome: ManifestOutcome::Completed,
-                exit_status: Some(code),
-                error: None,
-            },
-        ),
-        None => {
+    exit_status.map_or_else(
+        || {
             let cli_error = CliError::MissingExitCode;
             let facts = RunFacts {
                 outcome: ManifestOutcome::Error,
@@ -303,6 +295,16 @@ fn success_result(exit_status: Option<i32>) -> (Result<i32, CliError>, RunFacts)
                 error: Some(cli_error.to_string()),
             };
             (Err(cli_error), facts)
-        }
-    }
+        },
+        |code| {
+            (
+                Ok(code),
+                RunFacts {
+                    outcome: ManifestOutcome::Completed,
+                    exit_status: Some(code),
+                    error: None,
+                },
+            )
+        },
+    )
 }

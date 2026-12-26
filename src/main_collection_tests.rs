@@ -59,18 +59,15 @@ fn repeated_collect_values_are_accepted_in_order() {
 fn timeout_must_be_a_positive_integer(#[case] value: &str, #[case] expected: Option<u64>) {
     let flag = format!("--timeout={value}");
     let result = Cli::try_parse_from(["mriya", "run", flag.as_str(), "--", "echo"]);
-    match expected {
-        Some(seconds) => {
-            let cli = result.expect("a positive timeout should parse");
-            let Cli::Run(command) = cli else {
-                panic!("the arguments should select the run subcommand");
-            };
-            assert_eq!(command.timeout, Some(seconds));
-        }
-        None => {
-            let error = result.expect_err("an invalid timeout should be rejected");
-            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
-        }
+    if let Some(seconds) = expected {
+        let cli = result.expect("a positive timeout should parse");
+        let Cli::Run(command) = cli else {
+            panic!("the arguments should select the run subcommand");
+        };
+        assert_eq!(command.timeout, Some(seconds));
+    } else {
+        let error = result.expect_err("an invalid timeout should be rejected");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 }
 
