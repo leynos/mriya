@@ -453,12 +453,15 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
   create response that is not `stopped`, or a rejected upload, triggers the
   rollback described in the status notes.
 - **User-data composition:** with no user payload the key script is sent alone;
-  with a single-part payload starting `#!`, `#cloud-config`, `#cloud-boothook`,
-  or `#include` the script and payload are wrapped in `multipart/mixed` with
-  the key part first and a filename that sorts before the user part. The user
-  part carries the MIME type cloud-init routes to the prefix's handler:
-  `text/x-shellscript`, `text/cloud-config`, `text/cloud-boothook`, or
-  `text/x-include-url`. An existing MIME document or an unrecognized prefix is
+  with a single-part payload whose first line is a complete `#!`,
+  `#cloud-config`, `#cloud-boothook`, or `#include` header the script and
+  payload are wrapped in `multipart/mixed` with the key part first and a
+  filename that sorts before the user part. The user part carries the MIME type
+  cloud-init routes to the header's handler: `text/x-shellscript`,
+  `text/cloud-config`, `text/cloud-boothook`, or `text/x-include-url`. A header
+  must be the whole first line, so variants such as `#cloud-config-archive` and
+  `#cloud-config-jsonp` are not mislabelled as `text/cloud-config`. An existing
+  MIME document, a cloud-init archive header, or an unrecognized header is
   refused with guidance; a manual MIME document requires `external` and a
   matching local identity.
 - **Pre-allocation gate:** `Backend::project_ssh_key_status(&self, project_id)`
@@ -484,10 +487,14 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
   OpenSSH configuration files and presents only the generated key with
   `-o IdentitiesOnly=yes`; the rsync `--rsh` identity path is shell-escaped.
 - **Key lifetime:** `EphemeralKey` generates an Ed25519 pair with the `ssh-key`
-  crate, writes the private key into a private temporary directory under the
-  system temporary directory with Unix modes `0700`/`0600` or a Windows
-  current-account-only access control list, redacts `Debug`, and removes the
-  directory on `close`, error return, or `Drop`. Cleanup does not cover a
+  crate, writes the private key into a private temporary directory that
+  resolves outside the synchronized workspace with Unix modes `0700`/`0600` or
+  a Windows current-account-only access control list, redacts `Debug`, and
+  removes the directory on `close`, error return, or `Drop`. Because `TMPDIR`
+  can point inside the workspace directly or through a symbolic link, both the
+  workspace and each candidate directory are canonicalized; a candidate that
+  resolves inside the workspace is skipped in favour of `/tmp` or `/var/tmp`,
+  and preparation fails if no candidate lies outside. Cleanup does not cover a
   killed process.
 - **Init helper:** `InitRequest.helper_user_data` carries Mriya's key script to
   the formatter helper. Caller user-data is still cleared from the helper

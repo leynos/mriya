@@ -43,14 +43,48 @@ pub(in crate::scaleway) struct ProjectSshKey {
 }
 
 /// One page of the IAM SSH-key listing.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+///
+/// Deserialization requires at least one listing field: the provider's schema
+/// declares neither field as required, so an omitted `ssh_keys` or
+/// `total_count` keeps its empty default, but a JSON object that carries
+/// neither field is not a listing at all. That rejects an error envelope
+/// returned with a 2xx status instead of treating it as an empty listing.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::scaleway) struct SshKeyPage {
     /// Keys on this page.
-    #[serde(default)]
     pub(in crate::scaleway) ssh_keys: Vec<ProjectSshKey>,
     /// Total number of keys matching the filter across every page.
-    #[serde(default)]
     pub(in crate::scaleway) total_count: u64,
+}
+
+/// Wire shape used to distinguish an omitted default from a non-listing body.
+#[derive(Deserialize)]
+struct WireSshKeyPage {
+    /// Present only when the response includes the `ssh_keys` field.
+    #[serde(default)]
+    ssh_keys: Option<Vec<ProjectSshKey>>,
+    /// Present only when the response includes the `total_count` field.
+    #[serde(default)]
+    total_count: Option<u64>,
+}
+
+impl<'de> Deserialize<'de> for SshKeyPage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = WireSshKeyPage::deserialize(deserializer)?;
+        if wire.ssh_keys.is_none() && wire.total_count.is_none() {
+            return Err(serde::de::Error::custom(concat!(
+                "response is not an SSH-key listing: neither `ssh_keys` nor ",
+                "`total_count` is present"
+            )));
+        }
+        Ok(Self {
+            ssh_keys: wire.ssh_keys.unwrap_or_default(),
+            total_count: wire.total_count.unwrap_or_default(),
+        })
+    }
 }
 
 /// Why one page of the listing could not be read.

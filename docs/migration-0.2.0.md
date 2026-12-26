@@ -269,6 +269,11 @@ recommendation.
   `render_install_script`, `compose_user_data`, `check_identity_file`,
   `check_project_keys`, and `enforce_access`; `SshAccessMode` remains in
   `mriya::sync` and is re-exported at the crate root.
+  `prepare(config, workspace)` and `EphemeralKey::generate(comment, workspace)`
+  take the synchronized workspace path so the generated private key directory
+  is created outside it, even when `TMPDIR` or a symbolic link resolves inside.
+  `prepare_with` keeps its two-argument shape and receives an injected
+  generator.
 - `SyncConfig` gains `ssh_access: SshAccessMode` and
   `ssh_identities_only: bool`; `SyncError` gains `SshAccessConflict`. `Syncer`
   gains `from_prepared(config, runner)` and `ssh_access()`. `InitRequest` gains

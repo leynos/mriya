@@ -199,18 +199,21 @@ power-on:
 
 - With no configured user-data, Mriya sends the script alone. This is the
   single-part form the live probe verified.
-- With a single-part user-data payload starting with `#!`, `#cloud-config`,
-  `#cloud-boothook`, or `#include`, Mriya combines the script and the payload
-  in a `multipart/mixed` document. The key-installation script is the first
-  part and its filename sorts before the user part.
-- A payload that is already a MIME document, or starts with anything else, is
-  refused before allocation. The guidance states that a manually maintained
+- With a single-part user-data payload whose first line is a complete
+  `#!`, `#cloud-config`, `#cloud-boothook`, or `#include` header, Mriya
+  combines the script and the payload in a `multipart/mixed` document. The
+  key-installation script is the first part and its filename sorts before the
+  user part.
+- A payload that is already a MIME document, starts with another header such
+  as `#cloud-config-archive` or `#cloud-config-jsonp`, or starts with anything
+  else, is refused before allocation; the header must be the whole first line,
+  not a prefix of a longer one. The guidance states that a manually maintained
   multipart document needs the key-installation script installed as its first
   part, `MRIYA_SYNC_SSH_ACCESS=external`, and a matching local
-  `ssh_identity_file`; Mriya does not guess at nested MIME structure. Each
-  accepted prefix is labelled with the MIME type cloud-init routes to its
-  handler: `text/x-shellscript`, `text/cloud-config`, `text/cloud-boothook`, or
-  `text/x-include-url`.
+  `ssh_identity_file`; Mriya does not guess at nested MIME structure or
+  cloud-init archive formats. Each accepted header is labelled with the MIME
+  type cloud-init routes to its handler: `text/x-shellscript`,
+  `text/cloud-config`, `text/cloud-boothook`, or `text/x-include-url`.
 
 The composed payload also triggers the existing cloud-init wait, so the remote
 command starts only after cloud-init reports completion.
@@ -223,16 +226,18 @@ the independent `b_ssd` volume-creation blocker recorded in
 [issue #153](https://github.com/leynos/mriya/issues/153); the SSH route works
 for the helper only when that path is reachable.
 
-The generated private key lives in a private temporary directory under the
-system temporary directory, never inside the synced workspace. On Unix the
-directory has mode `700` and the key file mode `600`; on Windows both receive a
-protected access control list granting only the current account, applied with
-`icacls`, and key generation fails if that restriction cannot be applied. It is
-removed on normal completion, error returns, and unwinding through `Drop`; an
-explicit close reports a removal failure as a warning after the workflow result
-is reported. Cleanup does not run when the process is killed abruptly, for
-example by `SIGKILL`, or terminated without unwinding. A warning means the
-directory could not be removed; delete it by hand.
+The generated private key lives in a private temporary directory that resolves
+outside the synced workspace, even when `TMPDIR` points inside the workspace
+directly or through a symbolic link; Mriya falls back to `/tmp` or `/var/tmp`
+and refuses preparation when no candidate lies outside. On Unix the directory
+has mode `700` and the key file mode `600`; on Windows both receive a protected
+access control list granting only the current account, applied with `icacls`,
+and key generation fails if that restriction cannot be applied. It is removed
+on normal completion, error returns, and unwinding through `Drop`; an explicit
+close reports a removal failure as a warning after the workflow result is
+reported. Cleanup does not run when the process is killed abruptly, for example
+by `SIGKILL`, or terminated without unwinding. A warning means the directory
+could not be removed; delete it by hand.
 
 ### IAM permissions
 
@@ -828,13 +833,13 @@ The mount is followed by two independent steps, each with its own setting:
 
 Because the mount point and the cache subdirectories are root-owned, a non-root
 `ssh_user` cannot necessarily write to them. The default `ssh_user` is `root`,
-where this does not arise, but the example configuration above sets `ubuntu`;
-with that setting a cache-routed build can fail with a permission error. Either
-keep the SSH user as `root`, give the chosen user write access to the mount
-point **and** to each cache subdirectory, or set
-`MRIYA_SYNC_ROUTE_BUILD_CACHES=false` and place caches manually. Making only
-the mount point writable is not enough, because the subdirectories are created
-separately and keep root ownership.
+where this does not arise, and the example configuration above sets `root` for
+that reason; an operator who instead sets `ssh_user = "ubuntu"` can see a
+cache-routed build fail with a permission error. Either keep the SSH user as
+`root`, give the chosen user write access to the mount point **and** to each
+cache subdirectory, or set `MRIYA_SYNC_ROUTE_BUILD_CACHES=false` and place
+caches manually. Making only the mount point writable is not enough, because
+the subdirectories are created separately and keep root ownership.
 
 ### Volume size units
 

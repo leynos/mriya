@@ -191,7 +191,10 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     let env = cli_access::default_env();
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let prepared = cli_access::prepare_access(&sync_config, &env)?;
+    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
+    let source = Utf8PathBuf::from_path_buf(cwd)
+        .map_err(|path| CliError::Config(path.display().to_string()))?;
+    let prepared = cli_access::prepare_access(&sync_config, &env, &source)?;
 
     let (backend, mut request) = build_backend_and_request(&args)?;
     prepared
@@ -199,10 +202,6 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         .map_err(CliError::SshAccess)?;
     let syncer = Syncer::from_prepared(prepared.config().clone(), StreamingCommandRunner)
         .map_err(|err| CliError::Sync(err.to_string()))?;
-
-    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
-    let source = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|path| CliError::Config(path.display().to_string()))?;
 
     let orchestrator = RunOrchestrator::new(backend, syncer)
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
@@ -234,16 +233,16 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     let env = cli_access::default_env();
-    let prepared = cli_access::prepare_access(&sync_config, &env)?;
+    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
+    let cwd_path = Utf8PathBuf::from_path_buf(cwd)
+        .map_err(|path| CliError::Config(path.display().to_string()))?;
+    let prepared = cli_access::prepare_access(&sync_config, &env, &cwd_path)?;
 
     let backend = ScalewayBackend::new(scaleway_config.clone())
         .map_err(|err| CliError::Backend(err.to_string()))?;
     let syncer = Syncer::from_prepared(prepared.config().clone(), StreamingCommandRunner)
         .map_err(|err| CliError::Sync(err.to_string()))?;
 
-    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
-    let cwd_path = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|path| CliError::Config(path.display().to_string()))?;
     let project_name = cwd_path.file_name().unwrap_or("mriya");
 
     // The environment overrides any file value on every run, so the request

@@ -138,9 +138,10 @@ fn composition_refusal(run_context_result: &RunContextResult) -> Result<(), Step
         run_context_result,
         &SshAccessError::UserDataComposition {
             reason: String::from(
-                "the configured user-data does not start with `#!`, `#cloud-config`, \
-                 `#cloud-boothook` or `#include`; set MRIYA_SYNC_SSH_ACCESS=external with a \
-                 matching local ssh_identity_file to use it with a manually managed key",
+                "the configured user-data does not start with a supported cloud-init header \
+                 (`#!`, `#cloud-config`, `#cloud-boothook` or `#include`) as its first line; \
+                 set MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file \
+                 to use it with a manually managed key",
             ),
         },
     )

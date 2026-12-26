@@ -146,6 +146,7 @@ fn prepare_helper_request(
     let prepared = match prepare_cli_access(
         &init_context.sync_config,
         &init_context.identity_home,
+        &init_context.workspace,
         init_context.key_generation_fails,
     ) {
         Ok(prepared) => prepared,

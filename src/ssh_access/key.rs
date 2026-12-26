@@ -1,15 +1,15 @@
 //! The ephemeral SSH key guard.
 //!
 //! [`EphemeralKey`] owns one generated Ed25519 key pair for the lifetime of a
-//! workflow. The private key lives in a private temporary directory under the
-//! system temporary directory, never inside the synchronized workspace, and is
-//! removed when the guard is closed or dropped. The public key line carries a
-//! random comment so two invocations cannot be confused in an
+//! workflow. The private key lives in a private temporary directory created
+//! outside the synchronized workspace, even when `TMPDIR` points inside it,
+//! and is removed when the guard is closed or dropped. The public key line
+//! carries a random comment so two invocations cannot be confused in an
 //! `authorized_keys` file.
 
 use std::{fmt, io::Write as _};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{
     ambient_authority,
     fs_utf8::{Dir, OpenOptions},
@@ -17,13 +17,16 @@ use cap_std::{
 use ssh_key::{HashAlg, LineEnding, PrivateKey, private::Ed25519Keypair};
 use tempfile::TempDir;
 
-use super::SshAccessError;
+use super::{
+    SshAccessError,
+    directory::create_private_directory,
+    restrict::{restrict_file, set_file_mode},
+};
 
 /// Size of an Ed25519 seed in bytes.
 const ED25519_SEED_LEN: usize = 32;
 /// File name of the private key inside the guard's directory.
 const PRIVATE_KEY_FILE: &str = "id_ed25519";
-use super::restrict::{restrict_directory, restrict_file, set_file_mode};
 
 /// A generated ephemeral SSH key pair with its private directory.
 ///
@@ -35,7 +38,8 @@ use super::restrict::{restrict_directory, restrict_file, set_file_mode};
 /// ```no_run
 /// use mriya::ssh_access::EphemeralKey;
 ///
-/// let key = EphemeralKey::generate("mriya-ephemeral-abc123")?;
+/// let workspace = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"));
+/// let key = EphemeralKey::generate("mriya-ephemeral-abc123", workspace)?;
 /// let path = key.private_key_path().to_path_buf();
 /// assert!(path.exists());
 /// key.close()?;
@@ -55,23 +59,26 @@ pub struct EphemeralKey {
 
 impl EphemeralKey {
     /// Generates an Ed25519 key pair and writes its private key to a new
-    /// private temporary directory.
+    /// private temporary directory outside `workspace`.
     ///
     /// `comment` is recorded on the public key and appears in the
     /// `authorized_keys` line, so the operator can identify which invocation
-    /// installed it.
+    /// installed it. `workspace` is resolved through symbolic links and the
+    /// key directory must resolve outside it, so a `TMPDIR` pointing at the
+    /// synchronized tree cannot cause rsync to copy the private key.
     ///
     /// # Errors
     ///
     /// Returns [`SshAccessError::KeyGeneration`] when the operating system's
     /// random source fails, [`SshAccessError::KeyEncoding`] when the key cannot
     /// be encoded, and the temporary-directory or key-write variants when the
-    /// filesystem refuses the operation.
+    /// filesystem refuses the operation or no temporary base lies outside
+    /// `workspace`.
     ///
     /// For example, a guard built with comment `mriya-ephemeral-1234` writes a
     /// private key whose path ends in `id_ed25519` and exposes a public key
     /// line carrying that comment.
-    pub fn generate(comment: &str) -> Result<Self, SshAccessError> {
+    pub fn generate(comment: &str, workspace: &Utf8Path) -> Result<Self, SshAccessError> {
         let mut seed = [0_u8; ED25519_SEED_LEN];
         ssh_key::getrandom::fill(&mut seed).map_err(|err| SshAccessError::KeyGeneration {
             message: err.to_string(),
@@ -100,7 +107,7 @@ impl EphemeralKey {
             .fingerprint(HashAlg::Sha256)
             .to_string();
 
-        let directory = create_private_directory()?;
+        let directory = create_private_directory(workspace)?;
         let root = Utf8PathBuf::from_path_buf(directory.path().to_path_buf()).map_err(|path| {
             SshAccessError::TempDirectory {
                 message: format!("the temporary directory is not UTF-8: {}", path.display()),
@@ -119,8 +126,8 @@ impl EphemeralKey {
 
     /// Returns the path to the private key.
     ///
-    /// For example, the path is inside the system temporary directory and
-    /// names the file `id_ed25519`.
+    /// For example, the path is inside a private temporary directory outside
+    /// the synchronized workspace and names the file `id_ed25519`.
     #[must_use]
     pub const fn private_key_path(&self) -> &Utf8PathBuf { &self.private_key_path }
 
@@ -165,30 +172,6 @@ impl fmt::Debug for EphemeralKey {
     }
 }
 
-/// Creates a temporary directory only the current user can enter.
-///
-/// `tempfile` creates temporary directories with the process default mode, so
-/// the directory is restricted to the current user before it is returned: mode
-/// `0700` on Unix and a current-account-only access control list on Windows.
-/// The directory is still empty at that point: the private key is written only
-/// after this function succeeds, so the key never exists in a wider directory.
-///
-/// # Errors
-///
-/// Returns [`SshAccessError::TempDirectory`] when the directory cannot be
-/// created or its permissions cannot be restricted.
-fn create_private_directory() -> Result<TempDir, SshAccessError> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("mriya-ssh-key-");
-    let directory = builder
-        .tempdir()
-        .map_err(|err| SshAccessError::TempDirectory {
-            message: err.to_string(),
-        })?;
-    restrict_directory(&directory)?;
-    Ok(directory)
-}
-
 /// Writes `contents` as `id_ed25519` in `root`, restricted to the current
 /// user: mode `0600` on Unix and a current-account-only access control list on
 /// Windows.
@@ -231,13 +214,18 @@ mod tests {
 
     use super::*;
 
+    /// Uses the crate directory as the workspace outside which the test key
+    /// must be created.
+    fn test_workspace() -> &'static Utf8Path { Utf8Path::new(env!("CARGO_MANIFEST_DIR")) }
+
     /// The private key and directory have owner-only modes on Unix.
     #[cfg(unix)]
     #[test]
     fn the_private_key_and_directory_have_owner_only_modes() {
         use cap_std::fs::PermissionsExt as _;
 
-        let key = EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
+        let key = EphemeralKey::generate("mriya-ephemeral-test", test_workspace())
+            .expect("key generation succeeds");
         let parent = key
             .private_key_path()
             .parent()
@@ -263,7 +251,8 @@ mod tests {
     /// Closing the guard removes its directory.
     #[test]
     fn close_removes_the_private_directory() {
-        let key = EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
+        let key = EphemeralKey::generate("mriya-ephemeral-test", test_workspace())
+            .expect("key generation succeeds");
         let directory = key
             .private_key_path()
             .parent()
@@ -279,8 +268,8 @@ mod tests {
     #[test]
     fn drop_removes_the_private_directory() {
         let directory = {
-            let key =
-                EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
+            let key = EphemeralKey::generate("mriya-ephemeral-test", test_workspace())
+                .expect("key generation succeeds");
             key.private_key_path()
                 .parent()
                 .expect("private key has a parent")
@@ -293,8 +282,8 @@ mod tests {
     /// The public key line parses as one Ed25519 entry with the comment.
     #[test]
     fn the_authorized_key_round_trips_through_the_parser() {
-        let key =
-            EphemeralKey::generate("mriya-ephemeral-abc123").expect("key generation succeeds");
+        let key = EphemeralKey::generate("mriya-ephemeral-abc123", test_workspace())
+            .expect("key generation succeeds");
 
         let parsed: Vec<_> = AuthorizedKeys::new(key.authorized_key())
             .collect::<Result<_, _>>()
@@ -319,7 +308,8 @@ mod tests {
     /// public line.
     #[test]
     fn the_private_key_file_matches_the_authorized_key() {
-        let key = EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
+        let key = EphemeralKey::generate("mriya-ephemeral-test", test_workspace())
+            .expect("key generation succeeds");
         let parent = key
             .private_key_path()
             .parent()
@@ -343,7 +333,8 @@ mod tests {
     /// The `Debug` output names the path and fingerprint and never the PEM.
     #[test]
     fn debug_output_is_redacted() {
-        let key = EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
+        let key = EphemeralKey::generate("mriya-ephemeral-test", test_workspace())
+            .expect("key generation succeeds");
         let rendered = format!("{key:?}");
 
         assert!(

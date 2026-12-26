@@ -216,6 +216,8 @@ pub(super) fn execute_init(
         ephemeral_key_path,
         identity_home,
         identity_home_tmp,
+        workspace,
+        workspace_tmp,
         ..
     } = init_context;
 
@@ -246,6 +248,8 @@ pub(super) fn execute_init(
         ephemeral_key_path,
         identity_home,
         identity_home_tmp,
+        workspace,
+        workspace_tmp,
         outcome: Some(outcome),
     }))
 }

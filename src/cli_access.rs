@@ -7,6 +7,7 @@
 
 use std::io::Write;
 
+use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 use mriya::{
     ssh_access::{self, PreparedAccess},
@@ -19,8 +20,10 @@ use crate::CliError;
 ///
 /// Preparation runs first so an invalid combination such as `ssh_access =
 /// ephemeral` with `ssh_identity_file` is reported as the configuration
-/// conflict. A configured identity file is then checked for readability
-/// through `env`, expanding a leading `~/` exactly as SSH and rsync do.
+/// conflict. The ephemeral key directory is created outside `workspace`, the
+/// synchronized source tree, so rsync cannot copy the private key. A
+/// configured identity file is then checked for readability through `env`,
+/// expanding a leading `~/` exactly as SSH and rsync do.
 ///
 /// # Errors
 ///
@@ -29,8 +32,9 @@ use crate::CliError;
 pub(crate) fn prepare_access(
     config: &SyncConfig,
     env: &(impl Env + ?Sized),
+    workspace: &Utf8Path,
 ) -> Result<PreparedAccess, CliError> {
-    let prepared = ssh_access::prepare(config).map_err(CliError::SshAccess)?;
+    let prepared = ssh_access::prepare(config, workspace).map_err(CliError::SshAccess)?;
     ssh_access::check_identity_file(config, env).map_err(CliError::SshAccess)?;
     Ok(prepared)
 }

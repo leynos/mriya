@@ -174,6 +174,7 @@ fn prepare_run_access(run_context: &mut RunContext) -> Option<mriya::ssh_access:
     let prepared = match prepare_cli_access(
         &run_context.sync_config,
         &run_context.identity_home,
+        &run_context.source,
         run_context.key_generation_fails,
     ) {
         Ok(prepared) => prepared,

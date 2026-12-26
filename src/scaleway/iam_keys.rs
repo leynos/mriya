@@ -1,10 +1,11 @@
 //! Project SSH-key status classification for the Scaleway backend.
 //!
 //! The gate needs a three-state answer. `Present` is reported as soon as one
-//! enabled key is seen; `Empty` is reported only after every page decoded and
-//! no enabled key exists; every failure or inconsistency becomes `Unknown`.
-//! Key material never leaves the HTTP decoder, so a reason can carry only the
-//! provider's error text.
+//! enabled key is seen on a consistent page; `Empty` is reported only after
+//! every page decoded and no enabled key exists; a forbidden, unavailable,
+//! undecodable or inconsistent response becomes `Unknown`. Key material never
+//! leaves the HTTP decoder, so a reason can carry only the provider's error
+//! text.
 
 use crate::{
     backend::ProjectKeyStatus,
@@ -27,8 +28,10 @@ impl ScalewayBackend {
     /// Follows pages until the number of keys collected reaches `total_count`,
     /// filtering out entries whose `disabled` flag is true. Returns
     /// [`ProjectKeyStatus::Empty`] only when every page decoded with a
-    /// consistent total and no enabled key was seen. Any forbidden, unavailable,
-    /// undecodable or inconsistent response yields [`ProjectKeyStatus::Unknown`].
+    /// consistent total and no enabled key was seen; an enabled key on a page
+    /// that exceeds `total_count` is still inconsistent and yields `Unknown`.
+    /// Any forbidden, unavailable, undecodable or inconsistent response yields
+    /// [`ProjectKeyStatus::Unknown`].
     pub(in crate::scaleway) async fn project_key_status(
         &self,
         project_id: &str,
@@ -53,6 +56,15 @@ impl ScalewayBackend {
             };
             expected_total = Some(total);
 
+            // Validate the page's size against `total_count` before an enabled
+            // key can satisfy the gate, so a contradictory listing such as one
+            // enabled key with `total_count: 0` is still `Unknown`.
+            let page_len = page.ssh_keys.len() as u64;
+            let next_collected = collected + page_len;
+            if let Err(reason) = validate_page_size(next_collected, total) {
+                return ProjectKeyStatus::Unknown { reason };
+            }
+
             enabled += page.ssh_keys.iter().filter(|key| !key.disabled).count();
             if enabled > 0 {
                 // Once one enabled key is seen the gate is satisfied; there is
@@ -67,7 +79,7 @@ impl ScalewayBackend {
                 total,
             }) {
                 PageProgress::Continue => {
-                    collected += page.ssh_keys.len() as u64;
+                    collected = next_collected;
                     page_number += 1;
                 }
                 PageProgress::Empty => return ProjectKeyStatus::Empty,
@@ -122,12 +134,26 @@ struct ListingCursor<'a> {
     total: u64,
 }
 
+/// Rejects a page whose collected count already exceeds `total`.
+fn validate_page_size(next_collected: u64, total: u64) -> Result<(), String> {
+    if next_collected > total {
+        return Err(format!(
+            concat!(
+                "the project SSH key listing returned {} keys across pages ",
+                "for a total_count of {}"
+            ),
+            next_collected, total
+        ));
+    }
+    Ok(())
+}
+
 /// Classifies a page whose entries were all disabled.
 ///
-/// An empty page, a collected count above the agreed total, a page beyond the
-/// page budget, or a short page that claims more keys all make the listing
-/// inconsistent and yield `Unknown`. A listing reaching its agreed total with
-/// no enabled key yields `Empty`.
+/// An empty page before the total, a page beyond the page budget, or a short
+/// page that claims more keys all make the listing inconsistent and yield
+/// `Unknown`. A listing reaching its agreed total with no enabled key yields
+/// `Empty`. The caller has already checked the page does not exceed the total.
 fn classify_progress(cursor: &ListingCursor<'_>) -> PageProgress {
     let ListingCursor {
         collected,
@@ -151,15 +177,6 @@ fn classify_progress(cursor: &ListingCursor<'_>) -> PageProgress {
         };
     }
     let next_collected = collected + page_len;
-    if next_collected > total {
-        return PageProgress::Unknown(format!(
-            concat!(
-                "the project SSH key listing returned {} keys across pages ",
-                "for a total_count of {}"
-            ),
-            next_collected, total
-        ));
-    }
     if next_collected == total {
         return PageProgress::Empty;
     }

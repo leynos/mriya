@@ -329,6 +329,8 @@ mod instances_sbs;
 
 mod iam_keys;
 
+mod iam_keys_inconsistent;
+
 mod network;
 
 mod preflight;

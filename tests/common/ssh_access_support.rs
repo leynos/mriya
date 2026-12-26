@@ -6,6 +6,7 @@
 
 use std::{env::VarError, sync::Arc};
 
+use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use mockable::MockEnv;
 use mriya::{
@@ -82,6 +83,7 @@ pub fn access_env(home: &str) -> MockEnv {
 pub fn prepare_cli_access(
     config: &SyncConfig,
     home: &str,
+    workspace: &Utf8Path,
     key_generation_fails: bool,
 ) -> Result<PreparedAccess, SshAccessError> {
     let env = access_env(home);
@@ -91,7 +93,7 @@ pub fn prepare_cli_access(
                 message: String::from(KEY_GENERATION_FAILURE),
             });
         }
-        EphemeralKey::generate(comment)
+        EphemeralKey::generate(comment, workspace)
     })?;
     if let Err(error) = mriya::ssh_access::check_identity_file(config, &env) {
         prepared

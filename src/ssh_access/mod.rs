@@ -26,6 +26,7 @@
 //! assert!(script.starts_with("#!/bin/sh\nset -eu\n"));
 //! ```
 
+mod directory;
 mod error;
 mod gate;
 mod identity;

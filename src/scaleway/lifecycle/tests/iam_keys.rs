@@ -15,13 +15,13 @@ use crate::{backend::ProjectKeyStatus, scaleway::ScalewayBackend};
 
 /// Whether the scripted page's entries are enabled or disabled.
 #[derive(Clone, Copy)]
-enum KeyState {
+pub(super) enum KeyState {
     Enabled,
     Disabled,
 }
 
 /// One page of keys in `state` with the given total count.
-fn key_page(state: KeyState, count: usize, total: u64) -> Reply {
+pub(super) fn key_page(state: KeyState, count: usize, total: u64) -> Reply {
     let (prefix, disabled, material) = match state {
         KeyState::Enabled => ("key", "false", "ssh-ed25519 AAAA secret-material"),
         KeyState::Disabled => ("off", "true", "ssh-ed25519 BBBB secret-material"),
@@ -41,7 +41,7 @@ fn key_page(state: KeyState, count: usize, total: u64) -> Reply {
 }
 
 /// Calls `project_key_status` for `project_id` against a scripted backend.
-async fn status_for(
+pub(super) async fn status_for(
     backend: ScalewayBackend,
     project_id: &str,
     replies: Vec<Reply>,
@@ -55,7 +55,7 @@ async fn status_for(
 }
 
 /// Extracts the reason from an `Unknown` status, failing on any other state.
-fn unknown_reason(status: ProjectKeyStatus, context: &str) -> Result<String> {
+pub(super) fn unknown_reason(status: ProjectKeyStatus, context: &str) -> Result<String> {
     match status {
         ProjectKeyStatus::Unknown { reason } => Ok(reason),
         other => bail!("{context}, got {other:?}"),
@@ -63,7 +63,7 @@ fn unknown_reason(status: ProjectKeyStatus, context: &str) -> Result<String> {
 }
 
 /// Calls `project_key_status` for the backend fixture's configured project.
-async fn status(
+pub(super) async fn status(
     backend: ScalewayBackend,
     replies: Vec<Reply>,
 ) -> Result<(ProjectKeyStatus, Vec<String>)> {
@@ -71,7 +71,7 @@ async fn status(
 }
 
 /// Returns the captured request at `index`, or an error when it was not made.
-fn request_at(requests: &[String], index: usize) -> Result<&str> {
+pub(super) fn request_at(requests: &[String], index: usize) -> Result<&str> {
     requests
         .get(index)
         .map(String::as_str)
@@ -80,7 +80,7 @@ fn request_at(requests: &[String], index: usize) -> Result<&str> {
 
 /// Asserts a captured request targets the IAM SSH-key listing with the
 /// documented query and token.
-fn assert_iam_listing_request(request: &str, page: u32) -> Result<()> {
+pub(super) fn assert_iam_listing_request(request: &str, page: u32) -> Result<()> {
     ensure!(
         request.starts_with("GET /iam/v1alpha1/ssh-keys?"),
         "unexpected request line: {request}"

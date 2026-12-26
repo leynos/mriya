@@ -8,6 +8,7 @@
 //! key with `IdentitiesOnly=yes`, and keeps the guard alive until the caller
 //! closes it after teardown.
 
+use camino::Utf8Path;
 use uuid::Uuid;
 
 use super::{EphemeralKey, KeyAccounts, SshAccessError, compose_user_data, render_install_script};
@@ -94,12 +95,13 @@ impl PreparedAccess {
     }
 }
 
-/// Prepares the SSH access route for `config`.
+/// Prepares the SSH access route for `config` in `workspace`.
 ///
 /// For `project-key` and `external`, returns `config` unchanged and no key.
-/// For `ephemeral`, validates `config`, generates a key pair, renders the
-/// key-installation script for `config.ssh_user`, and returns a configuration
-/// whose identity is the generated key with `ssh_identities_only` enabled.
+/// For `ephemeral`, validates `config`, generates a key pair whose private
+/// directory lies outside `workspace`, renders the key-installation script for
+/// `config.ssh_user`, and returns a configuration whose identity is the
+/// generated key with `ssh_identities_only` enabled.
 ///
 /// # Errors
 ///
@@ -110,15 +112,20 @@ impl PreparedAccess {
 /// # Examples
 ///
 /// ```no_run
+/// use camino::Utf8Path;
 /// use mriya::{ssh_access::prepare, sync::SyncConfig};
 ///
 /// let config = SyncConfig::load_without_cli_args()?;
-/// let prepared = prepare(&config)?;
+/// let workspace = Utf8Path::new(".");
+/// let prepared = prepare(&config, workspace)?;
 /// assert_eq!(prepared.config().ssh_access, config.ssh_access);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn prepare(config: &SyncConfig) -> Result<PreparedAccess, SshAccessError> {
-    prepare_with(config, EphemeralKey::generate)
+pub fn prepare(
+    config: &SyncConfig,
+    workspace: &Utf8Path,
+) -> Result<PreparedAccess, SshAccessError> {
+    prepare_with(config, |comment| EphemeralKey::generate(comment, workspace))
 }
 
 /// Prepares the SSH access route with an injected key generator.
@@ -164,6 +171,9 @@ mod tests {
     use super::*;
     use crate::sync::SshAccessMode;
 
+    /// Workspace outside which the test key directory must be created.
+    fn test_workspace() -> &'static Utf8Path { Utf8Path::new(env!("CARGO_MANIFEST_DIR")) }
+
     /// A base configuration matching the test fixtures.
     fn base_config() -> SyncConfig {
         SyncConfig {
@@ -193,7 +203,8 @@ mod tests {
             ..base_config()
         };
 
-        let prepared = prepare(&config).expect("non-ephemeral preparation succeeds");
+        let prepared =
+            prepare(&config, test_workspace()).expect("non-ephemeral preparation succeeds");
 
         assert!(prepared.key().is_none());
         assert!(prepared.key_script().is_none());
@@ -209,7 +220,7 @@ mod tests {
             ..base_config()
         };
 
-        let prepared = prepare(&config).expect("ephemeral preparation succeeds");
+        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
         let key_path = prepared
             .key()
             .expect("ephemeral mode owns a key")
@@ -236,7 +247,7 @@ mod tests {
             ..base_config()
         };
 
-        let prepared = prepare(&config).expect("ephemeral preparation succeeds");
+        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
         let script = prepared.key_script().expect("ephemeral renders a script");
 
         assert!(script.contains("getent passwd root"), "{script}");
@@ -251,7 +262,7 @@ mod tests {
             ssh_access: SshAccessMode::Ephemeral,
             ..base_config()
         };
-        let prepared = prepare(&config).expect("ephemeral preparation succeeds");
+        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
         let mut request = request_with_user_data(None);
 
         prepared
@@ -272,7 +283,7 @@ mod tests {
             ssh_access: SshAccessMode::Ephemeral,
             ..base_config()
         };
-        let prepared = prepare(&config).expect("ephemeral preparation succeeds");
+        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
         let mut request = request_with_user_data(Some("#cloud-config\npackages: [jq]\n"));
 
         prepared
@@ -298,7 +309,7 @@ mod tests {
             ssh_access: SshAccessMode::Ephemeral,
             ..base_config()
         };
-        let prepared = prepare(&config).expect("ephemeral preparation succeeds");
+        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
         let original = String::from("plain text payload");
         let mut request = request_with_user_data(Some(&original));
 
@@ -324,7 +335,7 @@ mod tests {
             ssh_access: SshAccessMode::Ephemeral,
             ..base_config()
         };
-        let prepared = prepare(&config).expect("ephemeral preparation succeeds");
+        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
 
         let helper = prepared
             .helper_user_data()
@@ -362,7 +373,7 @@ mod tests {
             ..base_config()
         };
 
-        let error = prepare(&config).expect_err("the conflict must be refused");
+        let error = prepare(&config, test_workspace()).expect_err("the conflict must be refused");
 
         assert!(matches!(
             error,

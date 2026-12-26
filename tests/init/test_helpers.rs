@@ -38,6 +38,10 @@ pub struct InitContext {
     /// Temporary home whose `.ssh/id_ed25519` backs the fixture identity.
     pub identity_home: String,
     pub(crate) identity_home_tmp: std::sync::Arc<tempfile::TempDir>,
+    /// Synchronized workspace outside which the ephemeral key directory must
+    /// be created, mirroring the CLI's working directory.
+    pub workspace: camino::Utf8PathBuf,
+    pub(crate) workspace_tmp: std::sync::Arc<tempfile::TempDir>,
     pub outcome: Option<InitResult>,
 }
 
@@ -95,6 +99,12 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
     let volume = VolumeRequest::new("mriya-test-cache", 10 * BYTES_PER_GB, "fr-par-1", "project");
 
     let (identity_home_tmp, identity_home) = fixture_home().map_err(InitTestError::Fixture)?;
+    let workspace_tmp = tempfile::TempDir::new()
+        .map_err(|err| InitTestError::Fixture(format!("workspace tempdir: {err}")))?;
+    let workspace = camino::Utf8PathBuf::from_path_buf(workspace_tmp.path().to_path_buf())
+        .map_err(|path| {
+            InitTestError::Fixture(format!("workspace path is not UTF-8: {}", path.display()))
+        })?;
     let runner = ScriptedRunner::new();
     // The authenticated readiness gate runs before the format command, so its
     // successful probe is always the first scripted response.
@@ -111,6 +121,8 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
         ephemeral_key_path: None,
         identity_home,
         identity_home_tmp,
+        workspace,
+        workspace_tmp: std::sync::Arc::new(workspace_tmp),
         outcome: None,
     })
 }

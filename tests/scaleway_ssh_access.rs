@@ -188,8 +188,11 @@ struct PreparedScenario {
 }
 
 /// Prepares the ephemeral key, the syncers, and confirms `IdentitiesOnly`.
-fn prepare_scenario(live: &LiveContext) -> Result<PreparedScenario, LiveStepError> {
-    let prepared = mriya::ssh_access::prepare(&live.sync_config)
+fn prepare_scenario(
+    live: &LiveContext,
+    source: &camino::Utf8Path,
+) -> Result<PreparedScenario, LiveStepError> {
+    let prepared = mriya::ssh_access::prepare(&live.sync_config, source)
         .map_err(|err| LiveStepError::Run(format!("SSH access preparation failed: {err}")))?;
     if !prepared.config().ssh_identities_only {
         return Err(close_with_error(
@@ -282,7 +285,7 @@ async fn run_ephemeral_async(live: &LiveContext) -> Result<EphemeralOutcome, Liv
         ubuntu_syncer,
         root_syncer,
         key_path,
-    } = prepare_scenario(live)?;
+    } = prepare_scenario(live, &source)?;
     if let Err(error) = prepared.apply_run_user_data(&mut request) {
         return Err(close_with_error(
             prepared,
