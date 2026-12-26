@@ -1871,6 +1871,7 @@ dependencies = [
  "scaleway-rs",
  "serde",
  "serde_json",
+ "sha2",
  "shell-escape",
  "tempfile",
  "thiserror 1.0.69",

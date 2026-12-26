@@ -181,6 +181,15 @@ pub enum SyncError {
         /// Path that was expected to be synchronized.
         path: Utf8PathBuf,
     },
+    /// Raised when a collection destination is not an absolute path.
+    ///
+    /// rsync reads an operand containing `:` as `host:path`, so a relative
+    /// local destination could be mistaken for a remote one.
+    #[error("collection destination must be an absolute path: {path}")]
+    NonAbsoluteDestination {
+        /// The relative destination that was rejected.
+        path: Utf8PathBuf,
+    },
     /// Raised when a command cannot be spawned.
     #[error("failed to spawn {program}: {message}")]
     Spawn {

@@ -9,6 +9,7 @@ use mockable::{DefaultEnv, Env};
 
 use crate::backend::InstanceNetworking;
 
+mod collect;
 mod config;
 mod mount_outcome;
 mod readiness;
@@ -18,6 +19,8 @@ mod types;
 mod util;
 
 pub use camino::Utf8PathBuf;
+pub(crate) use collect::FetchContext;
+pub use collect::{COLLECTION_CONNECT_TIMEOUT_SECONDS, COLLECTION_IO_TIMEOUT_SECONDS};
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,
@@ -345,12 +348,33 @@ impl<R: CommandRunner> Syncer<R> {
         port: u16,
         env: &(impl Env + ?Sized),
     ) -> Result<String, SyncError> {
+        self.build_remote_shell_with_extra(port, &[], env)
+    }
+
+    /// Builds the `--rsh` value from the shared options plus `extra` tokens.
+    ///
+    /// The extra tokens are appended after the shared options, so an option
+    /// they carry is still delivered as its own argument after the configured
+    /// ones. Collection uses this to add a `ConnectTimeout` without changing
+    /// the forward workspace sync's remote shell.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::HomeUnavailable`] for the same reason as
+    /// [`Syncer::common_ssh_options`], because this delegates to it.
+    pub(super) fn build_remote_shell_with_extra(
+        &self,
+        port: u16,
+        extra: &[String],
+        env: &(impl Env + ?Sized),
+    ) -> Result<String, SyncError> {
         let mut tokens = vec![self.config.ssh_bin.clone()];
         tokens.extend(
             self.common_ssh_options(port, env)?
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned()),
         );
+        tokens.extend(extra.iter().cloned());
         Ok(util::encode_remote_shell(&tokens))
     }
 

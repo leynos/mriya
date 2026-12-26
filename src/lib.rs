@@ -9,6 +9,7 @@ pub mod bench;
 pub mod boot_volume;
 mod bootstrap;
 pub mod cloud_init;
+pub mod collect;
 pub mod config;
 pub mod config_store;
 pub mod init;

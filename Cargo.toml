@@ -18,6 +18,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 scaleway-rs = { version = "0.1.9", default-features = false, features = ["rustls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 # A benchmark price sheet is a runtime input, so the parser is a runtime
 # dependency. `toml` is already in the graph through `ortho_config`, which reads
 # `mriya.toml`.
