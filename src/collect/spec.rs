@@ -11,7 +11,8 @@ use std::io;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use thiserror::Error;
+
+use super::CollectSpecError;
 
 /// Staging directory, relative to the destination, used to fetch digest
 /// listings before parsing.
@@ -20,94 +21,14 @@ pub const STAGING_DIRECTORY_NAME: &str = ".mriya-collect";
 /// File name of the run manifest, relative to the destination.
 pub const MANIFEST_FILE_NAME: &str = "mriya-manifest.json";
 
-/// Errors raised while building a [`CollectionRequest`].
-#[derive(Clone, Debug, Eq, Error, PartialEq)]
-pub enum CollectSpecError {
-    /// The path was empty after normalization.
-    #[error("collection path must not be empty")]
-    EmptyPath,
-    /// The path began with `/`.
-    #[error("collection path `{path}` must be relative to the remote workspace")]
-    AbsolutePath {
-        /// The rejected path as supplied.
-        path: String,
-    },
-    /// The path contained a parent-directory component.
-    #[error("collection path `{path}` must not contain `..`")]
-    ParentComponent {
-        /// The rejected path as supplied.
-        path: String,
-    },
-    /// The path contained an empty or current-directory component.
-    #[error("collection path `{path}` contains an invalid component")]
-    InvalidComponent {
-        /// The rejected path as supplied.
-        path: String,
-    },
-    /// The path contained an ASCII control character.
-    #[error("collection path `{path}` must not contain ASCII control characters")]
-    ControlCharacter {
-        /// The rejected path as supplied.
-        path: String,
-    },
-    /// The normalized path began with `-`.
-    #[error("collection path `{path}` must not begin with `-`")]
-    LeadingDash {
-        /// The rejected path as supplied.
-        path: String,
-    },
-    /// The first component is reserved for Mriya's own files.
-    #[error("collection path `{path}` uses the reserved name `{name}` as its first component")]
-    ReservedName {
-        /// The rejected path as supplied.
-        path: String,
-        /// The reserved component that was found.
-        name: String,
-    },
-    /// Two declared paths are identical.
-    #[error("collection path `{path}` is declared more than once")]
-    Duplicate {
-        /// The duplicated normalized path.
-        path: String,
-    },
-    /// One declared path lies inside another.
-    #[error("collection path `{inner}` is nested inside `{outer}`")]
-    Nested {
-        /// The enclosing path.
-        outer: String,
-        /// The path inside `outer`.
-        inner: String,
-    },
-    /// A filesystem operation on the destination failed.
-    #[error("failed to prepare collection destination `{path}`: {message}")]
-    DestinationIo {
-        /// The destination path being prepared.
-        path: Utf8PathBuf,
-        /// Underlying error text.
-        message: String,
-    },
-    /// The destination already exists and holds entries.
-    #[error("collection destination `{path}` must be empty or absent")]
-    DestinationNotEmpty {
-        /// The non-empty destination path.
-        path: Utf8PathBuf,
-    },
-    /// The current working directory could not be read as UTF-8 while
-    /// resolving a relative destination.
-    #[error("cannot resolve a relative collection destination: {message}")]
-    WorkingDirectory {
-        /// Underlying error text.
-        message: String,
-    },
-}
-
 /// A validated relative path below the remote workspace.
 ///
 /// Trailing slashes are stripped and a leading `./` is removed, so `results/`
 /// and `./results` both name the directory `results`. The normalized path is
-/// guaranteed to be non-empty, relative, free of `.` and `..` components and
-/// ASCII control characters, not begin with `-`, and not start with a reserved
-/// name.
+/// guaranteed to be non-empty, relative, free of `.` and `..` components,
+/// ASCII control characters and backslashes, not begin with `-`, and not start
+/// with a reserved name. Wildcard metacharacters (`*`, `?`, `[`) are accepted
+/// and escaped by the transfer.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CollectPath {
     /// The normalized relative path.
@@ -116,6 +37,12 @@ pub struct CollectPath {
 
 impl CollectPath {
     /// Validates and normalizes `raw` into a [`CollectPath`].
+    ///
+    /// # Parameters
+    /// - `raw`: the relative path supplied by the caller.
+    ///
+    /// # Returns
+    /// The normalized path, with trailing slashes and a leading `./` removed.
     ///
     /// # Errors
     ///
@@ -143,6 +70,11 @@ impl CollectPath {
                 path: raw.to_owned(),
             });
         }
+        if raw.contains('\\') {
+            return Err(CollectSpecError::Backslash {
+                path: raw.to_owned(),
+            });
+        }
 
         let normalized = normalize(raw);
         if normalized.is_empty() || normalized == "." {
@@ -160,6 +92,9 @@ impl CollectPath {
     }
 
     /// Returns the normalized relative path.
+    ///
+    /// # Returns
+    /// The normalized path as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str { &self.normalized }
 
@@ -167,6 +102,9 @@ impl CollectPath {
     fn components(&self) -> impl Iterator<Item = &str> { self.normalized.split('/') }
 
     /// Returns the path as a `Utf8Path`.
+    ///
+    /// # Returns
+    /// A borrowed `Utf8Path` for the normalized path.
     #[must_use]
     pub fn as_path(&self) -> &Utf8Path { Utf8Path::new(&self.normalized) }
 }
@@ -240,6 +178,14 @@ impl CollectionRequest {
     /// Builds a request, validating path uniqueness and nesting, and prepares
     /// the destination directory.
     ///
+    /// # Parameters
+    /// - `paths`: the validated paths to collect, in declaration order.
+    /// - `destination`: the local directory to receive the files; it is created when absent and
+    ///   must be empty when present.
+    ///
+    /// # Returns
+    /// The request with the destination stored as a canonical absolute path.
+    ///
     /// # Errors
     ///
     /// Returns [`CollectSpecError::Duplicate`] or [`CollectSpecError::Nested`]
@@ -268,18 +214,30 @@ impl CollectionRequest {
     }
 
     /// Returns the validated paths in declaration order.
+    ///
+    /// # Returns
+    /// The declared paths, normalized and in the order supplied.
     #[must_use]
     pub fn paths(&self) -> &[CollectPath] { &self.paths }
 
     /// Returns the canonical absolute destination directory.
+    ///
+    /// # Returns
+    /// The prepared destination as a canonical absolute path.
     #[must_use]
     pub fn destination(&self) -> &Utf8Path { &self.destination }
 
     /// Returns the staging directory under the destination.
+    ///
+    /// # Returns
+    /// The hidden directory used to fetch digest listings.
     #[must_use]
     pub fn staging_directory(&self) -> Utf8PathBuf { self.destination.join(STAGING_DIRECTORY_NAME) }
 
     /// Returns the manifest path under the destination.
+    ///
+    /// # Returns
+    /// The path of `mriya-manifest.json` beneath the destination.
     #[must_use]
     pub fn manifest_path(&self) -> Utf8PathBuf { self.destination.join(MANIFEST_FILE_NAME) }
 }

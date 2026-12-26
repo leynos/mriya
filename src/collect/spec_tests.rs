@@ -40,6 +40,8 @@ fn request_error(paths: &[&str], destination: &Utf8PathBuf) -> CollectSpecError 
 #[case::leading_dot_slash_with_trailing("./a/b/", "a/b")]
 #[case::dash_inside("re-sults", "re-sults")]
 #[case::colon_inside("a:b/c", "a:b/c")]
+#[case::bracket_inside("results[1]", "results[1]")]
+#[case::glob_inside("logs/*.txt", "logs/*.txt")]
 fn valid_paths_are_normalized(#[case] raw: &str, #[case] expected: &str) {
     let path = CollectPath::parse(raw).expect("the path should be valid");
 
@@ -60,6 +62,8 @@ fn valid_paths_are_normalized(#[case] raw: &str, #[case] expected: &str) {
 #[case::newline("a\nb", CollectSpecError::ControlCharacter { path: String::from("a\nb") })]
 #[case::tab("a\tb", CollectSpecError::ControlCharacter { path: String::from("a\tb") })]
 #[case::del("a\u{7f}b", CollectSpecError::ControlCharacter { path: String::from("a\u{7f}b") })]
+#[case::backslash("a\\b", CollectSpecError::Backslash { path: String::from("a\\b") })]
+#[case::backslash_glob("a\\*b", CollectSpecError::Backslash { path: String::from("a\\*b") })]
 #[case::leading_dash("-results", CollectSpecError::LeadingDash { path: String::from("-results") })]
 #[case::leading_dash_after_dot("./-results", CollectSpecError::LeadingDash { path: String::from("./-results") })]
 #[case::reserved_manifest(

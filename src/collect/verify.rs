@@ -5,20 +5,21 @@
 //! capability directory handle with a fixed-size read buffer, so large files
 //! use bounded memory, and the two sets are compared. Symlinks are never
 //! followed: `find -type f` excludes them on the guest, and the local walk
-//! skips them too. A file name that is not valid UTF-8 is reported as an
-//! explicit verification failure rather than silently dropped.
+//! skips them too — including a symlink used as the collection prefix. A file
+//! name that is not valid UTF-8 is reported as an explicit verification
+//! failure rather than silently dropped, and names are kept as raw bytes until
+//! they are rendered so two distinct non-UTF-8 names cannot collide.
 
-use std::{collections::BTreeMap, ffi::OsStr, io::Read, path::Path};
+use std::path::Path;
 
-use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::compare::{compare, display_path};
-
-/// Size of the fixed read buffer used to hash one file.
-pub const HASH_BUFFER_BYTES: usize = 64 * 1024;
+pub use super::local::HASH_BUFFER_BYTES;
+use super::{
+    compare::{compare, display_path},
+    local::collect_local,
+};
 
 /// Length of a lowercase hexadecimal SHA-256 digest.
 const SHA256_HEX_LENGTH: usize = 64;
@@ -99,6 +100,13 @@ pub struct VerificationResult {
 impl VerificationResult {
     /// Builds an `unavailable` result carrying `reason` and any local files
     /// that were still hashed.
+    ///
+    /// # Parameters
+    /// - `reason`: why verification could not be performed.
+    /// - `files`: the received files that were hashed anyway.
+    ///
+    /// # Returns
+    /// A result with status [`VerificationStatus::Unavailable`].
     #[must_use]
     pub fn unavailable(reason: impl Into<String>, files: Vec<FileEntry>) -> Self {
         Self {
@@ -117,6 +125,12 @@ impl VerificationResult {
 /// Each record is `<64 hex>  ./<name>`, terminated by NUL. The leading `./` is
 /// stripped so the name is relative to the destination root. Names are kept as
 /// bytes so a non-UTF-8 name can be reported explicitly rather than lost.
+///
+/// # Parameters
+/// - `bytes`: the raw digest listing fetched from the guest.
+///
+/// # Returns
+/// One [`DigestEntry`] per non-empty record, in listing order.
 ///
 /// # Errors
 ///
@@ -191,8 +205,17 @@ fn decode_hex(hex_bytes: &[u8]) -> Option<String> {
 ///
 /// `prefix` is the normalized declared path relative to the destination root.
 /// The listing names files relative to the same root. Files are hashed with a
-/// fixed-size buffer, symlinks are skipped, and a non-UTF-8 file name on
-/// either side yields a `Mismatch` result with an explicit reason.
+/// fixed-size buffer, symlinks are skipped (a symlink used as `prefix`
+/// included), and a non-UTF-8 file name on either side yields a `Mismatch`
+/// result with an explicit reason.
+///
+/// # Parameters
+/// - `destination`: the local collection destination root.
+/// - `prefix`: the declared path relative to the destination root.
+/// - `listing`: the raw guest digest listing.
+///
+/// # Returns
+/// The comparison of the guest listing against the received files.
 ///
 /// # Errors
 ///
@@ -204,75 +227,8 @@ pub fn verify_collected(
     listing: &[u8],
 ) -> Result<VerificationResult, VerifyError> {
     let expected_entries = parse_digest_listing(listing)?;
-    let root = Dir::open_ambient_dir(destination, ambient_authority())
-        .map_err(|error| io_error(format!("cannot open destination: {error}")))?;
-    let mut actual = BTreeMap::new();
-    if root.is_dir(prefix) {
-        let prefix_dir = root
-            .open_dir(prefix)
-            .map_err(|error| io_error(format!("cannot open `{prefix}`: {error}")))?;
-        walk(&prefix_dir, prefix, &mut actual)?;
-    }
+    let actual = collect_local(destination, prefix)?;
     Ok(compare(expected_entries, &actual))
-}
-
-/// A local regular file's recorded facts.
-pub(super) struct LocalFile {
-    /// Size in bytes.
-    pub(super) size_bytes: u64,
-    /// Lowercase hexadecimal SHA-256 digest.
-    pub(super) sha256: String,
-}
-
-/// Walks `dir` recursively, hashing regular files and skipping symlinks.
-fn walk(
-    dir: &Dir,
-    prefix: &str,
-    out: &mut BTreeMap<Vec<u8>, LocalFile>,
-) -> Result<(), VerifyError> {
-    let entries = dir
-        .entries()
-        .map_err(|error| io_error(format!("cannot read directory entries: {error}")))?;
-    for entry_result in entries {
-        let entry = entry_result
-            .map_err(|error| io_error(format!("cannot read a directory entry: {error}")))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| io_error(format!("cannot read a file type: {error}")))?;
-        let name = entry.file_name();
-        if file_type.is_symlink() {
-            continue;
-        }
-        let relative = join_prefix(prefix, &name);
-        if file_type.is_dir() {
-            let child = entry
-                .open_dir()
-                .map_err(|error| io_error(format!("cannot open a subdirectory: {error}")))?;
-            walk(&child, &relative, out)?;
-        } else if file_type.is_file() {
-            let metadata = entry
-                .metadata()
-                .map_err(|error| io_error(format!("cannot read file metadata: {error}")))?;
-            let file = entry
-                .open()
-                .map_err(|error| io_error(format!("cannot open a received file: {error}")))?;
-            let sha256 = hash_reader(file)
-                .map_err(|error| io_error(format!("cannot hash a received file: {error}")))?;
-            out.insert(
-                relative.into_bytes(),
-                LocalFile {
-                    size_bytes: metadata.len(),
-                    sha256,
-                },
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Joins a path prefix and a file name with `/`.
-fn join_prefix(prefix: &str, name: &OsStr) -> String {
-    format!("{prefix}/{}", name.to_string_lossy())
 }
 
 /// Hashes every local regular file under `prefix` in `destination`.
@@ -280,19 +236,18 @@ fn join_prefix(prefix: &str, name: &OsStr) -> String {
 /// Used when no guest digest listing is available, so the manifest still
 /// records each received file's size and digest.
 ///
+/// # Parameters
+/// - `destination`: the local collection destination root.
+/// - `prefix`: the declared path relative to the destination root.
+///
+/// # Returns
+/// One entry per received regular file whose name is valid UTF-8.
+///
 /// # Errors
 ///
 /// Returns [`VerifyError::Io`] when the destination or a file cannot be read.
 pub fn list_local_files(destination: &Path, prefix: &str) -> Result<Vec<FileEntry>, VerifyError> {
-    let root = Dir::open_ambient_dir(destination, ambient_authority())
-        .map_err(|error| io_error(format!("cannot open destination: {error}")))?;
-    let mut actual = BTreeMap::new();
-    if root.is_dir(prefix) {
-        let prefix_dir = root
-            .open_dir(prefix)
-            .map_err(|error| io_error(format!("cannot open `{prefix}`: {error}")))?;
-        walk(&prefix_dir, prefix, &mut actual)?;
-    }
+    let actual = collect_local(destination, prefix)?;
     Ok(actual
         .into_iter()
         .filter_map(|(name, local)| {
@@ -304,27 +259,6 @@ pub fn list_local_files(destination: &Path, prefix: &str) -> Result<Vec<FileEntr
         })
         .collect())
 }
-
-/// Hashes `reader` with a fixed-size buffer.
-///
-/// The buffer is allocated once, so a file larger than the buffer is streamed
-/// rather than read into memory.
-fn hash_reader(mut reader: impl Read) -> std::io::Result<String> {
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; HASH_BUFFER_BYTES];
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        let chunk = buffer.get(..read).unwrap_or(&[]);
-        hasher.update(chunk);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// Builds an I/O verification error.
-const fn io_error(message: String) -> VerifyError { VerifyError::Io { message } }
 
 #[cfg(test)]
 #[path = "verify_tests.rs"]

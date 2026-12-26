@@ -7,14 +7,21 @@
 //! changed files on a retry. A failure for one path never stops the others and
 //! never returns an error that could end the run.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use mockable::Env;
-use serde::{Deserialize, Serialize};
-use shell_escape::unix::escape;
 
 use super::{
+    digest::{digest_command, digest_file_path, elapsed_nanos, remove_staging},
+    report::{
+        CollectStatus,
+        CollectionPolicy,
+        CollectionReport,
+        DEFAULT_COLLECTION_ATTEMPTS,
+        DEFAULT_COLLECTION_RETRY_DELAY,
+        PathReport,
+    },
     spec::{CollectPath, CollectionRequest, STAGING_DIRECTORY_NAME},
     verify::{
         FileEntry,
@@ -28,71 +35,6 @@ use crate::{
     backend::InstanceNetworking,
     sync::{CommandRunner, FetchContext, Syncer},
 };
-
-/// Default number of attempts for the digest step and for the transfer.
-pub const DEFAULT_COLLECTION_ATTEMPTS: u32 = 3;
-
-/// Default delay between collection attempts.
-pub const DEFAULT_COLLECTION_RETRY_DELAY: Duration = Duration::from_secs(2);
-
-/// Tuning for the collection driver.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CollectionPolicy {
-    /// Maximum attempts for the digest step and for the transfer.
-    pub max_attempts: u32,
-    /// Delay between failed attempts.
-    pub retry_delay: Duration,
-}
-
-impl Default for CollectionPolicy {
-    fn default() -> Self {
-        Self {
-            max_attempts: DEFAULT_COLLECTION_ATTEMPTS,
-            retry_delay: DEFAULT_COLLECTION_RETRY_DELAY,
-        }
-    }
-}
-
-/// The collection outcome for one declared path.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CollectStatus {
-    /// The transfer completed and the checksum verification passed.
-    Collected,
-    /// The transfer failed after every attempt.
-    Failed,
-    /// The transfer completed but integrity could not be confirmed: the guest
-    /// digest was unavailable or the received files did not match it.
-    Unverified,
-}
-
-/// The outcome recorded for one declared path.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PathReport {
-    /// The normalized declared path.
-    pub path: String,
-    /// What happened to this path.
-    pub status: CollectStatus,
-    /// Number of transfer attempts made.
-    pub attempts: u32,
-    /// The last error text, when the path failed or could not be verified.
-    pub last_error: Option<String>,
-    /// Verification detail, when a transfer completed.
-    pub verification: Option<VerificationResult>,
-    /// Time spent on this path, in nanoseconds.
-    pub duration_nanos: u64,
-}
-
-/// The outcome of collecting every declared path.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CollectionReport {
-    /// Per-path outcomes in declaration order.
-    pub paths: Vec<PathReport>,
-    /// Total collection time, in nanoseconds.
-    pub total_duration_nanos: u64,
-}
 
 /// What the guest digest step produced for one path.
 enum DigestListing {
@@ -119,6 +61,15 @@ pub struct Collector<'a, R: CommandRunner> {
 
 impl<'a, R: CommandRunner> Collector<'a, R> {
     /// Creates a collector with the default retry policy.
+    ///
+    /// # Parameters
+    /// - `syncer`: the configured sync adapter that builds and runs rsync and SSH commands.
+    /// - `networking`: how to reach the live instance.
+    /// - `request`: the validated paths and prepared local destination.
+    ///
+    /// # Returns
+    /// A collector ready to run with [`DEFAULT_COLLECTION_ATTEMPTS`] attempts
+    /// and [`DEFAULT_COLLECTION_RETRY_DELAY`].
     #[must_use]
     pub const fn new(
         syncer: &'a Syncer<R>,
@@ -137,6 +88,12 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     }
 
     /// Overrides the retry policy.
+    ///
+    /// # Parameters
+    /// - `policy`: the attempt budget and delay to use.
+    ///
+    /// # Returns
+    /// The collector configured with `policy`.
     #[must_use]
     pub const fn with_policy(mut self, policy: CollectionPolicy) -> Self {
         self.policy = policy;
@@ -147,6 +104,14 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     ///
     /// `env` supplies `HOME` for a `~/` SSH identity, exactly as the sync and
     /// remote-command paths use it.
+    ///
+    /// # Parameters
+    /// - `env`: the environment used for identity expansion.
+    ///
+    /// # Returns
+    /// A report with one entry per declared path, in declaration order, and
+    /// the total collection duration. A collection failure is reported here
+    /// and never returned as an error.
     #[must_use]
     pub fn run(&self, env: &(impl Env + ?Sized)) -> CollectionReport {
         let started = Instant::now();
@@ -176,7 +141,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
             match self.transfer_with_retries(path, env) {
                 Err(error) => (
                     CollectStatus::Failed,
-                    self.policy.max_attempts,
+                    self.effective_attempts(),
                     Some(error),
                     None,
                 ),
@@ -202,6 +167,18 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         }
     }
 
+    /// Returns the attempt count actually used by the retry loops.
+    ///
+    /// A zero `max_attempts` still performs one attempt, so reporting must use
+    /// the same effective floor rather than the configured zero.
+    const fn effective_attempts(&self) -> u32 {
+        if self.policy.max_attempts == 0 {
+            1
+        } else {
+            self.policy.max_attempts
+        }
+    }
+
     /// Transfers `path`, retrying up to the policy's attempt count.
     ///
     /// Returns `Ok(attempts)` on success or `Err(last_error)` after the final
@@ -211,7 +188,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         path: &CollectPath,
         env: &(impl Env + ?Sized),
     ) -> Result<u32, String> {
-        let max_attempts = self.policy.max_attempts.max(1);
+        let max_attempts = self.effective_attempts();
         let context = FetchContext {
             networking: self.networking,
             env,
@@ -241,7 +218,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         path: &CollectPath,
         env: &(impl Env + ?Sized),
     ) -> DigestListing {
-        let max_attempts = self.policy.max_attempts.max(1);
+        let max_attempts = self.effective_attempts();
         let mut last_error = String::from("the digest step did not run");
         for attempt in 1..=max_attempts {
             match self.fetch_digest_once(index, path, env) {
@@ -343,31 +320,13 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
     }
 }
 
-/// Returns the guest digest file path for the path at `index`.
-fn digest_file_path(index: usize) -> String { format!("/tmp/mriya-collect-{index}.sha256") }
-
-/// Builds the guest command that writes the SHA-256 listing to `remote_digest`.
-fn digest_command(path: &CollectPath, remote_digest: &str) -> String {
-    let target = escape(format!("./{}", path.as_str()).into());
-    format!("find {target} -type f -exec sha256sum --zero -- {{}} + > {remote_digest}")
-}
-
-/// Removes the staging directory, tolerating its absence.
-fn remove_staging(destination: &camino::Utf8Path) -> std::io::Result<()> {
-    let root = Dir::open_ambient_dir(destination, ambient_authority())?;
-    match root.remove_dir_all(STAGING_DIRECTORY_NAME) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-/// Converts a duration to nanoseconds, saturating at `u64::MAX`.
-fn elapsed_nanos(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-}
-
 /// Returns the total number of received files recorded in `report`.
+///
+/// # Parameters
+/// - `report`: the collection report to inspect.
+///
+/// # Returns
+/// The sum of the recorded file entries across all paths.
 #[must_use]
 pub fn collected_file_count(report: &CollectionReport) -> usize {
     report
@@ -379,6 +338,12 @@ pub fn collected_file_count(report: &CollectionReport) -> usize {
 }
 
 /// Returns every received file entry recorded in `report`.
+///
+/// # Parameters
+/// - `report`: the collection report to inspect.
+///
+/// # Returns
+/// Borrowed entries for every recorded file, in path and listing order.
 #[must_use]
 pub fn collected_files(report: &CollectionReport) -> Vec<&FileEntry> {
     report

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use mriya::{
     InstanceNetworking,
@@ -25,10 +25,36 @@ use mriya::{
     },
     sync::{SyncConfig, Syncer},
 };
+use rstest::rstest;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use super::double::FsRunner;
+
+/// The sync configuration every collection scenario shares.
+fn sync_config() -> SyncConfig {
+    SyncConfig {
+        rsync_bin: String::from("rsync"),
+        ssh_bin: String::from("ssh"),
+        ssh_user: String::from("ubuntu"),
+        remote_path: String::from("/remote"),
+        ssh_batch_mode: true,
+        ssh_strict_host_key_checking: false,
+        ssh_known_hosts_file: String::from("/dev/null"),
+        ssh_identity_file: None,
+        volume_mount_path: String::from("/mriya"),
+        route_build_caches: false,
+        create_cache_directories: false,
+    }
+}
+
+/// Loopback networking shared by every collection scenario.
+fn networking() -> InstanceNetworking {
+    InstanceNetworking {
+        public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ssh_port: 22,
+    }
+}
 
 /// A complete scenario fixture.
 struct Scenario {
@@ -41,42 +67,27 @@ struct Scenario {
 }
 
 /// Builds a scenario whose destination sits inside a fresh temporary dir.
-fn scenario(paths: &[&str]) -> Scenario {
+fn scenario(paths: &[&str]) -> Scenario { scenario_with_leaf(paths, "artefacts") }
+
+/// Builds a scenario whose destination leaf name is `leaf`.
+fn scenario_with_leaf(paths: &[&str], leaf: &str) -> Scenario {
     let temp = TempDir::new().expect("temp dir");
     let destination = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
         .expect("UTF-8 path")
-        .join("artefacts");
+        .join(leaf);
     let parsed = paths
         .iter()
         .map(|raw| CollectPath::parse(raw).expect("valid path"))
         .collect::<Vec<_>>();
     let request = CollectionRequest::new(parsed, &destination).expect("destination prepares");
     let runner = FsRunner::new("/remote").expect("double creates");
-    let config = SyncConfig {
-        rsync_bin: String::from("rsync"),
-        ssh_bin: String::from("ssh"),
-        ssh_user: String::from("ubuntu"),
-        remote_path: String::from("/remote"),
-        ssh_batch_mode: true,
-        ssh_strict_host_key_checking: false,
-        ssh_known_hosts_file: String::from("/dev/null"),
-        ssh_identity_file: None,
-        volume_mount_path: String::from("/mriya"),
-        route_build_caches: false,
-        create_cache_directories: false,
-    };
-    let syncer = Syncer::new(config, runner.clone()).expect("config validates");
+    let syncer = Syncer::new(sync_config(), runner.clone()).expect("config validates");
     Scenario {
         request,
         runner,
         syncer,
-        networking: InstanceNetworking {
-            public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ssh_port: 22,
-        },
-        destination: Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
-            .expect("UTF-8 path")
-            .join("artefacts"),
+        networking: networking(),
+        destination,
         _temp: temp,
     }
 }
@@ -187,14 +198,18 @@ fn difficult_file_names_arrive_intact_and_verify() {
     }
 }
 
-#[test]
-fn a_corrupted_byte_is_reported_as_a_mismatch() {
+#[rstest]
+#[case::corrupted_byte("results/corrupt.bin", b"pristine bytes")]
+#[case::changed_between_digest_and_transfer("results/evolving.bin", b"before")]
+fn a_modified_file_is_reported_as_a_mismatch(#[case] relative: &str, #[case] content: &[u8]) {
+    // The guest digest is taken before the transfer; corrupting during the
+    // transfer models a byte changing between the two steps.
     let scenario = scenario(&["results"]);
     scenario
         .runner
-        .write_file("results/corrupt.bin", b"pristine bytes")
+        .write_file(relative, content)
         .expect("guest file writes");
-    scenario.runner.corrupt_on_transfer("results/corrupt.bin");
+    scenario.runner.corrupt_on_transfer(relative);
 
     let report = scenario.collect(1);
 
@@ -202,10 +217,7 @@ fn a_corrupted_byte_is_reported_as_a_mismatch() {
     assert_eq!(path.status, CollectStatus::Unverified, "{path:?}");
     let verification = path.verification.as_ref().expect("verification");
     assert_eq!(verification.status, VerificationStatus::Mismatch);
-    assert_eq!(
-        verification.differing,
-        vec![String::from("results/corrupt.bin")]
-    );
+    assert_eq!(verification.differing, vec![String::from(relative)]);
     assert!(
         path.last_error
             .as_deref()
@@ -308,80 +320,56 @@ fn two_declared_paths_are_collected_independently() {
 
 #[test]
 fn a_destination_path_containing_a_colon_stays_local() {
-    let temp = TempDir::new().expect("temp dir");
-    let destination = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
-        .expect("UTF-8 path")
-        .join("run:one");
-    let request = CollectionRequest::new(
-        vec![CollectPath::parse("results").expect("valid path")],
-        &destination,
-    )
-    .expect("destination prepares");
+    let scenario = scenario_with_leaf(&["results"], "run:one");
     assert!(
-        request.destination().as_str().ends_with("run:one"),
+        scenario.request.destination().as_str().ends_with("run:one"),
         "the colon must survive canonicalization: {}",
-        request.destination()
+        scenario.request.destination()
     );
-    let runner = FsRunner::new("/remote").expect("double creates");
-    runner
-        .write_file("results/a.txt", b"colon")
-        .expect("guest file writes");
-    let syncer = Syncer::new(
-        SyncConfig {
-            rsync_bin: String::from("rsync"),
-            ssh_bin: String::from("ssh"),
-            ssh_user: String::from("ubuntu"),
-            remote_path: String::from("/remote"),
-            ssh_batch_mode: true,
-            ssh_strict_host_key_checking: false,
-            ssh_known_hosts_file: String::from("/dev/null"),
-            ssh_identity_file: None,
-            volume_mount_path: String::from("/mriya"),
-            route_build_caches: false,
-            create_cache_directories: false,
-        },
-        runner,
-    )
-    .expect("config validates");
-    let networking = InstanceNetworking {
-        public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        ssh_port: 22,
-    };
-
-    let report = Collector::new(&syncer, &networking, &request)
-        .with_policy(CollectionPolicy {
-            max_attempts: 1,
-            retry_delay: Duration::ZERO,
-        })
-        .run(&mockable::DefaultEnv);
-
-    let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
-    let dir = Dir::open_ambient_dir(&destination, ambient_authority()).expect("opens");
-    assert_eq!(dir.read("results/a.txt").expect("reads"), b"colon");
-}
-
-#[test]
-fn a_file_change_between_digest_and_transfer_is_reported_as_a_mismatch() {
-    // The guest digest is taken before the transfer; corrupting during the
-    // transfer models a file changing between the two steps.
-    let scenario = scenario(&["results"]);
     scenario
         .runner
-        .write_file("results/evolving.bin", b"before")
+        .write_file("results/a.txt", b"colon")
         .expect("guest file writes");
-    scenario.runner.corrupt_on_transfer("results/evolving.bin");
 
     let report = scenario.collect(1);
 
     let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Unverified);
-    assert_eq!(
-        path.verification.as_ref().map(|v| v.status),
-        Some(VerificationStatus::Mismatch)
-    );
+    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
+    assert_eq!(scenario.read_destination("results/a.txt"), b"colon");
 }
 
-/// Ensures an `Utf8Path` import is used even if helpers change.
 #[test]
-fn destination_is_absolute() { let _ = Utf8Path::new("/"); }
+fn a_bracketed_name_is_transferred_literally() {
+    let scenario = scenario(&["results[1]"]);
+    scenario
+        .runner
+        .write_file("results[1]/a.txt", b"literal")
+        .expect("guest file writes");
+    scenario
+        .runner
+        .write_file("results1/a.txt", b"decoy")
+        .expect("guest file writes");
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
+    assert_eq!(scenario.read_destination("results[1]/a.txt"), b"literal");
+}
+
+#[test]
+fn a_declared_regular_file_is_transferred_and_verified() {
+    let scenario = scenario(&["report.json"]);
+    scenario
+        .runner
+        .write_file("report.json", b"{\"ok\":true}")
+        .expect("guest file writes");
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
+    let verification = path.verification.as_ref().expect("verification");
+    assert_eq!(verification.status, VerificationStatus::Verified);
+    assert_eq!(scenario.read_destination("report.json"), b"{\"ok\":true}");
+}

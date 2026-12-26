@@ -133,14 +133,16 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// `remote_operand` is a path the guest rsync accepts, carrying a `/./`
     /// anchor when `--relative` should mirror part of it below the local
-    /// destination.
+    /// destination. It is escaped before it reaches the remote rsync, because
+    /// `-s` expands wildcard metacharacters on the guest otherwise.
     fn run_fetch<E: Env + ?Sized>(
         &self,
         context: &FetchContext<'_, E>,
         remote_operand: &str,
         local_destination: &Utf8Path,
     ) -> Result<(), SyncError> {
-        let args = self.build_fetch_args(context, remote_operand, local_destination)?;
+        let escaped = escape_remote_glob(remote_operand);
+        let args = self.build_fetch_args(context, &escaped, local_destination)?;
         let output = self.runner.run(&self.config().rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
@@ -171,7 +173,7 @@ impl<R: CommandRunner> Syncer<R> {
                 path: local_destination.to_path_buf(),
             });
         }
-        let connect_timeout = format!("-o ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}");
+        let connect_timeout = format!("ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}");
         let extra = [String::from("-o"), connect_timeout];
         let remote_shell =
             self.build_remote_shell_with_extra(context.networking.ssh_port, &extra, context.env)?;
@@ -190,4 +192,23 @@ impl<R: CommandRunner> Syncer<R> {
             OsString::from(local_destination.as_str()),
         ])
     }
+}
+
+/// Escapes rsync wildcard metacharacters so `--secluded-args` transfers the
+/// literal path on the guest.
+///
+/// With `-s`, the remote rsync treats `*`, `?` and `[` in a source operand as
+/// a glob pattern and expands it against the guest filesystem. Prefixing each
+/// metacharacter with a backslash requests the literal name. A declared path
+/// cannot contain a backslash (`CollectPath::parse` rejects it), so an escape
+/// added here can never be confused with a literal backslash in the name.
+fn escape_remote_glob(operand: &str) -> String {
+    let mut escaped = String::with_capacity(operand.len());
+    for character in operand.chars() {
+        if matches!(character, '*' | '?' | '[') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }

@@ -10,5 +10,6 @@ mod collect {
 
     pub mod double;
     pub mod fetch_args;
+    mod guest_tree;
     pub mod transfer;
 }

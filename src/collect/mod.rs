@@ -9,32 +9,29 @@
 //! reported through [`CollectionReport`] and never becomes a run error.
 
 mod compare;
+mod digest;
 mod driver;
+mod local;
+mod report;
 mod spec;
+mod spec_error;
 mod verify;
 
 #[cfg(test)]
 #[path = "driver_tests.rs"]
 mod driver_tests;
 
-pub use driver::{
+pub use driver::{Collector, collected_file_count, collected_files};
+pub use report::{
     CollectStatus,
     CollectionPolicy,
     CollectionReport,
-    Collector,
     DEFAULT_COLLECTION_ATTEMPTS,
     DEFAULT_COLLECTION_RETRY_DELAY,
     PathReport,
-    collected_file_count,
-    collected_files,
 };
-pub use spec::{
-    CollectPath,
-    CollectSpecError,
-    CollectionRequest,
-    MANIFEST_FILE_NAME,
-    STAGING_DIRECTORY_NAME,
-};
+pub use spec::{CollectPath, CollectionRequest, MANIFEST_FILE_NAME, STAGING_DIRECTORY_NAME};
+pub use spec_error::CollectSpecError;
 pub use verify::{
     DigestEntry,
     FileEntry,

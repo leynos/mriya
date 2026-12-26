@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{DigestEntry, FileEntry, VerificationResult, VerificationStatus, verify::LocalFile};
+use super::{DigestEntry, FileEntry, VerificationResult, VerificationStatus, local::LocalFile};
 
 /// The lists and reasons accumulated while comparing two file sets.
 pub(super) struct Comparison {

@@ -20,6 +20,7 @@ use mriya::{
     },
     test_support::ScriptedRunner,
 };
+use rstest::rstest;
 
 use super::double::FsRunner;
 
@@ -159,11 +160,10 @@ fn fetch_adds_a_collection_only_connect_timeout_after_the_shared_options() {
         .next()
         .expect("rsync called");
     let tokens = rsh_tokens(&invocation.args);
-    let connect = format!("-o ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}");
-    let position = tokens
-        .iter()
-        .position(|token| *token == connect)
-        .unwrap_or_else(|| panic!("ConnectTimeout must be passed: {tokens:?}"));
+    let connect = format!("ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}");
+    let Some(position) = tokens.iter().position(|token| *token == connect) else {
+        panic!("ConnectTimeout must be passed as an option value: {tokens:?}");
+    };
     assert_eq!(
         tokens.get(position.wrapping_sub(1)).map(String::as_str),
         Some("-o"),
@@ -230,10 +230,17 @@ fn fetch_rejects_a_relative_local_destination_before_running_anything() {
     );
 }
 
-#[test]
-fn a_non_zero_transfer_status_is_a_command_failure_with_the_stderr_tail() {
+#[rstest]
+#[case::non_zero_status(Some(23), "", "rsync: connection reset by peer\n", "23")]
+#[case::missing_status(None, "", "killed by signal", "unknown")]
+fn a_failed_transfer_status_is_a_command_failure(
+    #[case] code: Option<i32>,
+    #[case] stdout: &str,
+    #[case] stderr: &str,
+    #[case] expected_text: &str,
+) {
     let runner = ScriptedRunner::new();
-    runner.push_output(Some(23), "", "rsync: connection reset by peer\n");
+    runner.push_output(code, stdout, stderr);
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
 
     let error = syncer
@@ -245,30 +252,42 @@ fn a_non_zero_transfer_status_is_a_command_failure_with_the_stderr_tail() {
             program,
             status,
             status_text,
-            stderr,
+            stderr: actual_stderr,
         } => {
             assert_eq!(program, "rsync");
-            assert_eq!(status, Some(23));
-            assert_eq!(status_text, "23");
-            assert_eq!(stderr, "rsync: connection reset by peer\n");
+            assert_eq!(status, code);
+            assert_eq!(status_text, expected_text);
+            assert_eq!(actual_stderr, stderr);
         }
         other => panic!("expected CommandFailure, got {other:?}"),
     }
 }
 
 #[test]
-fn a_missing_transfer_status_is_a_command_failure() {
+fn fetch_escapes_remote_wildcard_metacharacters() {
     let runner = ScriptedRunner::new();
-    runner.push_output(None, "", "killed by signal");
+    runner.push_success();
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
 
-    let error = syncer
-        .fetch(&networking(), "results", Utf8Path::new("/tmp/abs-dest"))
-        .expect_err("a missing exit status must fail");
+    syncer
+        .fetch(&networking(), "results[1]", Utf8Path::new("/tmp/abs-dest"))
+        .expect("the scripted fetch succeeds");
 
-    assert!(
-        matches!(error, SyncError::CommandFailure { status: None, .. }),
-        "a missing status must map to CommandFailure with status None: {error:?}"
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("rsync called");
+    let args: Vec<String> = invocation
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
+    assert_eq!(
+        args.get(terminator + 1).map(String::as_str),
+        Some("ubuntu@127.0.0.1:/remote/./results\\[1]"),
+        "metacharacters must be escaped so the remote rsync takes the literal path"
     );
 }
 

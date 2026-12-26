@@ -222,10 +222,14 @@ fn a_failed_transfer_is_retried_then_reported(#[case] code: Option<i32>, #[case]
 #[test]
 fn a_transfer_retry_recovers_after_a_non_zero_status() {
     let fx = fixture(&["results"]);
-    // Digest (with max_attempts 1): command succeeds, fetch succeeds.
-    fx.runner.push_success();
-    fx.runner.push_success();
-    // Transfer fails once, then succeeds.
+    // Digest attempts each run a command and a fetch; the scripted fetch
+    // cannot read a listing file, so both digest attempts are consumed before
+    // the transfer starts.
+    for _ in 0..2 {
+        fx.runner.push_success();
+        fx.runner.push_success();
+    }
+    // Transfer fails once, then succeeds on the second attempt.
     fx.runner.push_failure(12);
     fx.runner.push_success();
 
@@ -237,15 +241,20 @@ fn a_transfer_retry_recovers_after_a_non_zero_status() {
         .run(&mockable::DefaultEnv);
 
     let path = report.paths.first().expect("one path report");
-    // Digest retries take 2 attempts (each needs command + fetch), so the
-    // script runs out on the second digest fetch before the transfer starts
-    // only if attempts are shared. Assert the driver did not mask a failure.
-    assert!(
-        matches!(
-            path.status,
-            CollectStatus::Unverified | CollectStatus::Failed
-        ),
-        "the scripted runner cannot supply a listing file, so the outcome is degraded: {path:?}"
+    assert_eq!(
+        path.attempts, 2,
+        "the transfer must have been attempted twice: {path:?}"
+    );
+    assert_eq!(
+        path.status,
+        CollectStatus::Unverified,
+        "the transfer recovered, so only verification is unavailable: {path:?}"
+    );
+    assert_eq!(
+        path.verification
+            .as_ref()
+            .map(|verification| verification.status),
+        Some(VerificationStatus::Unavailable)
     );
 }
 
@@ -272,10 +281,35 @@ fn a_failure_for_one_path_does_not_stop_later_paths() {
     assert_eq!(second.status, CollectStatus::Unverified);
 }
 
-#[test]
-fn the_staging_directory_is_removed_after_the_digest_step() {
+/// Stages a pre-written digest listing so the scripted fetch reads it back.
+fn stage_listing(request: &CollectionRequest, listing: &[u8]) -> Result<(), std::io::Error> {
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(
+        request.destination(),
+        cap_std::ambient_authority(),
+    )?;
+    dir.create_dir_all(".mriya-collect/tmp")?;
+    dir.write(".mriya-collect/tmp/mriya-collect-0.sha256", listing)
+}
+
+#[rstest]
+#[case::fetch_read_failure(None)]
+#[case::successful_listing_read(Some(&b""[..]))]
+fn the_staging_directory_is_removed_after_the_digest_step(
+    #[case] staged_listing: Option<&[u8]>,
+) -> Result<(), std::io::Error> {
     let fx = fixture(&["results"]);
-    fx.runner.push_exit_code(1);
+    if let Some(listing) = staged_listing {
+        stage_listing(&fx.request, listing)?;
+    }
+    assert_staging_cleaned(&fx, staged_listing.is_some());
+    Ok(())
+}
+
+/// Runs the collector with a staged listing and asserts cleanup and status.
+fn assert_staging_cleaned(fx: &Fixture, has_listing: bool) {
+    // Digest command, digest fetch, then the transfer.
+    fx.runner.push_success();
+    fx.runner.push_success();
     fx.runner.push_success();
 
     let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
@@ -283,6 +317,13 @@ fn the_staging_directory_is_removed_after_the_digest_step() {
         .run(&mockable::DefaultEnv);
     assert_eq!(report.paths.len(), 1);
 
+    let path = report.paths.first().expect("one path report");
+    let expected = if has_listing {
+        CollectStatus::Collected
+    } else {
+        CollectStatus::Unverified
+    };
+    assert_eq!(path.status, expected, "staged={has_listing}: {path:?}");
     assert!(
         !fx.request.staging_directory().exists(),
         "the staging directory must not remain in the destination"
