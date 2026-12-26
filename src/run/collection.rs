@@ -38,6 +38,9 @@ pub trait CollectionReporter: std::fmt::Debug + Send + Sync {
     /// # Parameters
     /// - `report`: per-path outcomes in declaration order. A failed path is reported here rather
     ///   than returned as an error.
+    ///
+    /// # Returns
+    /// Nothing; the report is consumed for its side effect.
     fn collection_finished(&self, _report: &CollectionReport) {}
 }
 

@@ -205,9 +205,23 @@ where
     /// collection runs, and a collection failure is never returned as a
     /// [`RunError`].
     ///
-    /// For example, installing a request with a recording reporter makes a run
-    /// copy the declared paths before the instance is destroyed and hand the
-    /// per-path results to that reporter.
+    /// # Parameters
+    /// - `request`: the validated paths and prepared local destination.
+    /// - `reporter`: receives the report once collection finishes.
+    ///
+    /// # Returns
+    /// The orchestrator with collection configured.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let request = CollectionRequest::new(
+    ///     vec![CollectPath::parse("results")?],
+    ///     camino::Utf8Path::new("./artefacts"),
+    /// )?;
+    /// let orchestrator = orchestrator
+    ///     .with_collection(request, std::sync::Arc::new(NoopCollectionReporter));
+    /// ```
     #[must_use]
     pub fn with_collection(
         mut self,
