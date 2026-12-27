@@ -12,7 +12,7 @@ use crate::{
     bench::record::PhaseKind,
     bootstrap::BootstrapFailure,
     cancel::Cancellation,
-    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, SyncError, WorkspaceSource},
+    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -163,27 +163,12 @@ where
         };
         match self
             .syncer
-            .run_remote_raw_with_env(networking, command, self.env.as_ref())
+            .run_remote_raw_checked_with_env(networking, command, self.env.as_ref())
         {
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(HookCapture {
+            Ok(output) => Ok(Some(HookCapture {
                 stdout: output.stdout,
                 truncated: output.stdout_truncated,
             })),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                Err(StepFailure::Error(RunError::Remote {
-                    message: err.to_string(),
-                    source: err,
-                }))
-            }
             Err(err) => Err(StepFailure::Error(RunError::Remote {
                 message: err.to_string(),
                 source: err,

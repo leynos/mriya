@@ -288,7 +288,7 @@ pub enum SyncError {
         /// note means a descendant may still hold an output pipe.
         stop_note: String,
     },
-    /// Raised when `rsync` completes with a non-zero exit code.
+    /// Raised when a remote command completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]
     CommandFailure {
         /// Command name used for the attempted operation.
@@ -300,4 +300,23 @@ pub enum SyncError {
         /// Stderr captured from the process.
         stderr: String,
     },
+}
+
+impl SyncError {
+    /// Builds a [`SyncError::CommandFailure`] for a command that exited non-zero.
+    ///
+    /// A missing exit status reads as `"unknown"`, so a command killed by a
+    /// signal is still reported without pretending it returned a number.
+    ///
+    /// For example, exit status 7 with empty standard error yields status text
+    /// `"7"` and preserves the captured standard error.
+    pub(crate) fn command_failure(program: &str, code: Option<i32>, stderr: String) -> Self {
+        let status_text = code.map_or_else(|| String::from("unknown"), |code| code.to_string());
+        Self::CommandFailure {
+            program: program.to_owned(),
+            status: code,
+            status_text,
+            stderr,
+        }
+    }
 }

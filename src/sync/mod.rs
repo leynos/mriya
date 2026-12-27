@@ -153,15 +153,11 @@ impl<R: CommandRunner> Syncer<R> {
             return Ok(());
         }
 
-        let status_text = output
-            .code
-            .map_or_else(|| String::from("unknown"), |code| code.to_string());
-        Err(SyncError::CommandFailure {
-            program: self.config.rsync_bin.clone(),
-            status: output.code,
-            status_text,
-            stderr: output.stderr,
-        })
+        Err(SyncError::command_failure(
+            &self.config.rsync_bin,
+            output.code,
+            output.stderr,
+        ))
     }
 
     /// Performs a sync followed by execution of `remote_command` via SSH.
@@ -225,6 +221,42 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<RemoteCommandOutput, SyncError> {
         let remote_cmd_wrapped = self.build_remote_command(remote_command);
         self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
+    }
+
+    /// Executes `remote_command` over SSH, requiring exit status zero.
+    ///
+    /// [`Syncer::run_remote_raw_with_env`] reports a non-zero exit as a
+    /// completed call so its caller can inspect the status. A caller for which
+    /// the command's success is a precondition, such as a workload hook, gets
+    /// one [`SyncError`] for both transport failures and a non-zero exit, so
+    /// the status classification stays in the sync adapter and the domain
+    /// never names a transport error type.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote_raw_with_env`], plus
+    /// [`SyncError::CommandFailure`] when the remote command ran and exited
+    /// with any status other than zero.
+    ///
+    /// # Security
+    ///
+    /// `remote_command` is passed verbatim to the SSH client. Ensure any
+    /// caller-provided arguments are validated or quoted upstream.
+    pub(crate) fn run_remote_raw_checked_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let output = self.run_remote_raw_with_env(networking, remote_command, env)?;
+        if output.exit_code == Some(0) {
+            return Ok(output);
+        }
+        Err(SyncError::command_failure(
+            &self.config.ssh_bin,
+            output.exit_code,
+            output.stderr,
+        ))
     }
 
     /// Builds the rsync argument list for one transfer.

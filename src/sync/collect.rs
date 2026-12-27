@@ -267,15 +267,11 @@ impl<R: CommandRunner> Syncer<R> {
         if output.is_success() {
             return Ok(());
         }
-        let status_text = output
-            .code
-            .map_or_else(|| String::from("unknown"), |code| code.to_string());
-        Err(SyncError::CommandFailure {
-            program: self.config().rsync_bin.clone(),
-            status: output.code,
-            status_text,
-            stderr: output.stderr,
-        })
+        Err(SyncError::command_failure(
+            &self.config().rsync_bin,
+            output.code,
+            output.stderr,
+        ))
     }
 
     /// Builds the complete reverse-rsync argument vector.
