@@ -60,6 +60,9 @@ async fn the_inventory_names_every_resource_family() -> Result<()> {
                     id: String::from("ip-1"),
                     address: String::from("127.0.0.1"),
                     dynamic: true,
+                    tags: Vec::new(),
+                    project: String::new(),
+                    zone: String::new(),
                 }],
             },
         );
@@ -71,6 +74,8 @@ async fn the_inventory_names_every_resource_family() -> Result<()> {
                 volume_type: String::from("b_ssd"),
                 size: 20_000_000_000,
                 attached_to: None,
+                tags: Vec::new(),
+                project: String::new(),
             },
         );
         state.ips.insert(
@@ -79,6 +84,9 @@ async fn the_inventory_names_every_resource_family() -> Result<()> {
                 id: String::from("ip-1"),
                 address: String::from("127.0.0.1"),
                 dynamic: true,
+                tags: Vec::new(),
+                project: String::new(),
+                zone: String::new(),
             },
         );
         state.block_volumes.insert(
@@ -89,6 +97,8 @@ async fn the_inventory_names_every_resource_family() -> Result<()> {
                 volume_type: String::from("sbs_volume"),
                 size: 20_000_000_000,
                 attached_to: None,
+                tags: Vec::new(),
+                project: String::new(),
             },
         );
     }

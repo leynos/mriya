@@ -8,23 +8,40 @@ mod cleanup_support;
 mod cleanup_volumes;
 mod create_flow;
 mod error;
+mod expiry_sweep;
 mod image_storage_details;
 mod inventory;
 mod lifecycle;
 mod ports;
+mod run_identity;
+mod tagging;
 mod types;
 mod unreadable_create;
 mod volume;
 mod volume_type;
+mod work_deadline;
 
 use std::time::Duration;
 
 use backend_impl::{PROVIDER_NAME, may_have_created};
+pub use expiry_sweep::{ExpirySweepReport, ExpirySweepScope, sweep_expired_runs};
+pub use run_identity::{
+    EXPIRY_SWEEP_GRACE,
+    PRODUCTION_EXPIRY_TAG_PREFIX,
+    PRODUCTION_RUN_TAG_PREFIX,
+    ParsedRunIdentity,
+    RunIdentity,
+    RunIdentityError,
+    TagRejection,
+    parse_expiry_tag,
+    parse_production_tags,
+};
 
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     config::ScalewayConfig,
-    janitor::{TEST_RUN_ID_ENV, TEST_RUN_TAG_PREFIX},
+    janitor::TEST_RUN_ID_ENV,
+    run_control::RunControl,
 };
 
 /// Port assumed for SSH readiness probes and the returned networking details.
@@ -74,6 +91,16 @@ pub struct ScalewayBackend {
     /// a port that returned provider identifiers would force every future
     /// adapter to invent them.
     lifecycle_sink: Option<crate::bench::lifecycle::SharedLifecycleSink>,
+    /// Production run identity and expiry tags applied to created resources.
+    run_identity: Option<RunIdentity>,
+    /// Optional shared run control for inventory recording and cancellation.
+    control: Option<RunControl>,
+    /// Whether provider requests are bounded by the work budget.
+    ///
+    /// Cleanup runs on a clone with this disabled so a stopped or expired run
+    /// budget cannot cut short teardown; the cleanup routine has its own
+    /// deadline.
+    enforce_work_deadline: bool,
 }
 
 impl ScalewayBackend {
@@ -125,7 +152,39 @@ impl ScalewayBackend {
             wait_timeout: WAIT_TIMEOUT,
             http_client: lifecycle::default_http_client(),
             lifecycle_sink: None,
+            run_identity: None,
+            control: None,
+            enforce_work_deadline: true,
         })
+    }
+
+    /// Installs an explicit production run identity.
+    #[must_use]
+    pub fn with_run_identity(mut self, identity: RunIdentity) -> Self {
+        self.run_identity = Some(identity);
+        self
+    }
+
+    /// Installs a shared run control for inventory recording and cancellation.
+    #[must_use]
+    pub fn with_run_control(mut self, control: RunControl) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// Returns the production run identity, when one is installed.
+    #[must_use]
+    pub const fn run_identity(&self) -> Option<&RunIdentity> { self.run_identity.as_ref() }
+
+    /// Returns the installed run control, when there is one.
+    #[must_use]
+    pub const fn run_control(&self) -> Option<&RunControl> { self.control.as_ref() }
+
+    /// Records a provider resource identifier on the shared run control.
+    fn record_resource(&self, kind: &str, id: &str) {
+        if let Some(control) = self.control.as_ref() {
+            control.record_resource(kind, id);
+        }
     }
 
     /// Attaches a benchmark lifecycle sink.
@@ -176,6 +235,21 @@ impl ScalewayBackend {
     #[must_use]
     pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = client;
+        self
+    }
+
+    /// Replaces the Instances and Block Storage API base URLs.
+    ///
+    /// Intended for tests and compatible endpoints; production leaves the
+    /// documented Scaleway defaults in place.
+    #[must_use]
+    pub fn with_api_bases(
+        mut self,
+        instance_api_base: impl Into<String>,
+        block_api_base: impl Into<String>,
+    ) -> Self {
+        self.instance_api_base = instance_api_base.into();
+        self.block_api_base = block_api_base.into();
         self
     }
 
@@ -261,91 +335,6 @@ impl ScalewayBackend {
         Ok(())
     }
 
-    /// Builds the `mriya`/`kind` base plus the optional correlation tags.
-    ///
-    /// A trimmed, non-blank test-run tag is appended first, followed by a
-    /// trimmed, non-blank allocation tag. The allocation tag rides on every
-    /// resource the run creates so an interrupted create can be reconciled by
-    /// tag.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A blank identifier adds nothing; a real one is appended after a trim.
-    /// assert_eq!(
-    ///     ScalewayBackend::build_tags("ephemeral", None, None),
-    ///     ["mriya", "ephemeral"]
-    /// );
-    /// assert_eq!(
-    ///     ScalewayBackend::build_tags("ephemeral", Some(" abc "), Some(" mriya-alloc-1 ")),
-    ///     ["mriya", "ephemeral", "mriya-test-run-abc", "mriya-alloc-1"]
-    /// );
-    /// ```
-    fn build_tags(
-        kind: &str,
-        test_run_id: Option<&str>,
-        allocation_tag: Option<&str>,
-    ) -> Vec<String> {
-        let mut tags = vec![String::from("mriya"), kind.to_owned()];
-        Self::push_trimmed_tag(&mut tags, test_run_id, TEST_RUN_TAG_PREFIX);
-        // The allocation tag is the durable correlation an interrupted create
-        // is reconciled by, so it must travel on every resource the run makes.
-        Self::push_trimmed_tag(&mut tags, allocation_tag, "");
-        tags
-    }
-
-    /// Appends `value`, trimmed, to `tags` with `prefix`, when non-blank.
-    fn push_trimmed_tag(tags: &mut Vec<String>, value: Option<&str>, prefix: &str) {
-        if let Some(trimmed) = value
-            .map(str::trim)
-            .filter(|candidate| !candidate.is_empty())
-        {
-            tags.push(format!("{prefix}{trimmed}"));
-        }
-    }
-
-    /// Tags applied to created instances: `mriya`, `ephemeral`, the optional
-    /// test-run tag, and then the allocation tag.
-    ///
-    /// The allocation tag follows the optional test-run tag, matching
-    /// [`ScalewayBackend::build_tags`].
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(Some("run-1"), Some("mriya-alloc-1")),
-    ///     ["mriya", "ephemeral", "mriya-test-run-run-1", "mriya-alloc-1"]
-    /// );
-    /// ```
-    pub(in crate::scaleway) fn instance_tags(
-        test_run_id: Option<&str>,
-        allocation_tag: Option<&str>,
-    ) -> Vec<String> {
-        Self::build_tags("ephemeral", test_run_id, allocation_tag)
-    }
-
-    /// Tags applied to created cache volumes: `mriya`, `cache`, the optional
-    /// test-run tag, and then the allocation tag.
-    ///
-    /// The allocation tag follows the optional test-run tag, matching
-    /// [`ScalewayBackend::build_tags`].
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// assert_eq!(
-    ///     ScalewayBackend::volume_tags(Some("run-1"), Some("mriya-alloc-1")),
-    ///     ["mriya", "cache", "mriya-test-run-run-1", "mriya-alloc-1"]
-    /// );
-    /// ```
-    pub(in crate::scaleway) fn volume_tags(
-        test_run_id: Option<&str>,
-        allocation_tag: Option<&str>,
-    ) -> Vec<String> {
-        Self::build_tags("cache", test_run_id, allocation_tag)
-    }
-
     /// Creates a stopped instance and reports the outcome to the sink.
     ///
     /// The provider's create call is the point at which a resource may begin
@@ -365,6 +354,7 @@ impl ScalewayBackend {
             .await
         {
             Ok(server) => {
+                self.record_resource("instance", &server.id);
                 self.notify_lifecycle(&LifecycleEvent::ResourceCreated {
                     provider: String::from(PROVIDER_NAME),
                     resource_id: server.id.clone(),

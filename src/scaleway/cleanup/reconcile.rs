@@ -132,6 +132,10 @@ pub(super) async fn reconcile_missing_server<R: ProviderReads>(
     let Some(pending) = server_reconciliation_state(ledger) else {
         return;
     };
+    if acc.deadline_expired() {
+        acc.add_cause("teardown budget expired before server reconciliation");
+        return;
+    }
     match find_or_reconcile_server(reads, ledger, pending).await {
         Ok(Some(server)) => {
             if let Err(error) = record_reconciled_server(&server, ledger, pending) {
@@ -188,6 +192,10 @@ pub(super) async fn reconcile_missing_volume<R: ProviderReads>(
     acc: &mut CleanupAccumulator,
 ) {
     if !volume_reconciliation_needed(ledger) {
+        return;
+    }
+    if acc.deadline_expired() {
+        acc.add_cause("teardown budget expired before volume reconciliation");
         return;
     }
     let pending = matches!(ledger.pending_create(), Some(PendingCreate::Volume));

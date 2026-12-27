@@ -126,6 +126,10 @@ pub(super) async fn clean_owned_ips<P: CleanupProvider>(
             acc.block(resource, cause);
             continue;
         }
+        if acc.deadline_expired() {
+            acc.budget_expired(resource);
+            continue;
+        }
         clean_owned_ip(provider, &resource, acc).await;
     }
 }
@@ -156,6 +160,10 @@ async fn release_present_ip<P: CleanupProvider>(
     resource: &ResourceRef,
     acc: &mut CleanupAccumulator,
 ) {
+    if acc.deadline_expired() {
+        acc.budget_expired(resource.clone());
+        return;
+    }
     if let Err(error) = provider.delete_ip(resource.zone(), resource.id()).await
         && !matches!(error, ScalewayBackendError::NotFound { .. })
     {

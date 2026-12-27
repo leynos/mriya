@@ -382,7 +382,7 @@ scenario requested, carried on `RunContext::requested_command`, so its ordering
 assertions fail when the remote command is skipped instead of passing on any
 trailing SSH call.
 
-`ScriptedRunner` in `src/test_support.rs` queues one outcome per invocation.
+`ScriptedRunner` in `src/test_support/mod.rs` queues one outcome per invocation.
 `push_front_exit_code` prepends a probe failure ahead of the fixture's queued
 success, `push_error` queues a runner error such as a bounded-call timeout, and
 `deadlines()` records the bound each call carried. Both behavioural suites
@@ -739,26 +739,29 @@ distinct boundary, and each publishes only what its parent needs:
   attached to it. The split keeps each file reviewable without changing the
   public surface, which re-exports both through `backend` and the crate root.
 
-- `src/scaleway/cleanup/mod.rs`, `src/scaleway/cleanup/addresses.rs` and
+- `src/scaleway/cleanup/mod.rs`, `src/scaleway/cleanup/server.rs`,
+  `src/scaleway/cleanup/teardown.rs`, `src/scaleway/cleanup/addresses.rs` and
   `src/scaleway/cleanup/reconcile.rs` own ownership-aware teardown and
-  interrupted-create reconciliation. `cleanup/mod.rs` powers each owned server
-  off, detaches preserved volumes, deletes the owned resources, and verifies
-  each absence; a server blocked by an unproven root is recorded as residual
-  with its identifier and zone and is still powered off without deletion.
-  `cleanup/addresses.rs` decides which owned public IPs may be released: an
-  owned address whose identifier is still listed in
-  `unaccounted_public_addresses` is retained as residual rather than released,
-  so a journal written before duplicate metadata was reconciled cannot delete
-  an address whose ownership was never proven. A present owned address is
-  released only when the provider reports it dynamic and the journal did not
-  record it static; `unproven_ownership_cause` retains a static report or a
-  recorded static entry as residual with no delete request, covering a legacy
-  unguarded journal an earlier build wrote after contradictory create reports.
-  When an unaccounted entry has no identifier, or the journal carries only the
-  boolean guard, every owned address is retained because no owned address can
-  be proven unrelated to it. `cleanup/reconcile.rs` finds a server or volume
-  whose create response was lost, records it before acting, and keeps the
-  pending marker until every recovered resource is durable.
+  interrupted-create reconciliation. `cleanup/server.rs` decides whether a
+  server is cleaned or blocked and re-checks a vanished server;
+  `cleanup/teardown.rs` runs one teardown pass: powering each owned server off,
+  re-reading its attachments, detaching preserved volumes, and deleting the
+  owned resources only once detachment is verified. A server blocked by an
+  unproven root is recorded as residual with its identifier and zone and is
+  still powered off without deletion. `cleanup/addresses.rs` decides which
+  owned public IPs may be released: an owned address whose identifier is still
+  listed in `unaccounted_public_addresses` is retained as residual rather than
+  released, so a journal written before duplicate metadata was reconciled
+  cannot delete an address whose ownership was never proven. A present owned
+  address is released only when the provider reports it dynamic and the journal
+  did not record it static; `unproven_ownership_cause` retains a static report
+  or a recorded static entry as residual with no delete request, covering a
+  legacy unguarded journal an earlier build wrote after contradictory create
+  reports. When an unaccounted entry has no identifier, or the journal carries
+  only the boolean guard, every owned address is retained because no owned
+  address can be proven unrelated to it. `cleanup/reconcile.rs` finds a server
+  or volume whose create response was lost, records it before acting, and keeps
+  the pending marker until every recovered resource is durable.
 
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
@@ -866,10 +869,10 @@ distinct boundary, and each publishes only what its parent needs:
   `GROUP_PIN_UNSUPPORTED_WARNING`. A leader released before a pinned stop still
   keeps its more specific `GROUP_UNREAPED_WARNING` where no group signal is
   possible. Library code never changes process-wide `SIGCHLD` behaviour.
-  `src/sync/types/process/forwarding.rs` owns the stdout/stderr forwarders and
-  their bounded joins. Keeping them apart lets each file stay inside the module
-  line limit and keeps the unsafe-free process-group invariant next to the code
-  that relies on it.
+  `src/sync/types/process/forwarding/mod.rs` owns the stdout/stderr forwarders
+  and their bounded joins. Keeping them apart lets each file stay inside the
+  module line limit and keeps the unsafe-free process-group invariant next to
+  the code that relies on it.
 
   Every process-group signal goes through the `crates/mriya-process-group`
   crate. Its `send_group_kill` takes a `SignallableGroup`, which can only be
@@ -1106,7 +1109,7 @@ distinct boundary, and each publishes only what its parent needs:
   value for that tag, and applies the matching resolutions before cleanup until
   the guard clears.
 
-- `src/scaleway/cleanup_volumes.rs` deletes owned volumes and protects the
+- `src/scaleway/cleanup_volumes/mod.rs` deletes owned volumes and protects the
   cache. Its `VolumeProtection` port supplies the configuration guard and the
   current cache identifier, and `AmbientProtection` is the production
   implementation over `ConfigStore::new()` and `mockable::DefaultEnv`. The port
@@ -1122,11 +1125,14 @@ distinct boundary, and each publishes only what its parent needs:
   the two paths can differ. `run_or_destroy` hands the handle back on success
   for the benchmark's split deadlines, `release` tears down an
   already-completed attempt, and `with_provisioned` composes both for `init`
-  and the owned run path. Every resolved work outcome passes through teardown;
-  a cancelled future, a panic, a signal and provider-side deletion are outside
-  that guarantee. The rule for a new phase is that it belongs inside the work
-  closure, after readiness, and returns its error rather than tearing down
-  itself.
+  and the owned run path. Every resolved work outcome passes through teardown.
+  `mriya run` controls its signals and deadline through `RunControl`, so a
+  first signal records a stop and still reaches teardown; a future dropped
+  without a resolved outcome on the legacy or split path, a panic, an abrupt
+  process death, and provider-side deletion remain outside that guarantee and
+  are covered by the expiry sweep or `mriya recover`. The rule for a new phase
+  is that it belongs inside the work closure, after readiness, and returns its
+  error rather than tearing down itself.
 
 - `src/janitor/sweep.rs` owns the tag-scoped sweep and its boot-volume removal.
   Servers are listed once and deleted first; each tagged server's untagged root
@@ -1136,6 +1142,57 @@ distinct boundary, and each publishes only what its parent needs:
   recorded root, because the untagged volume has no other path back into a
   later sweep. The module adds no crate-root surface beyond `Janitor::sweep`;
   its helpers stay `pub(super)`.
+
+- `src/janitor/production.rs` holds the production expiry sweep configuration
+  and `ProductionJanitor`, which builds the Scaleway HTTP backend and delegates
+  to `scaleway::sweep_expired_runs`. `src/bin/mriya-janitor.rs` keeps the
+  original `scw` test-run mode as the default and adds `--production` with
+  `--zone`, `--secret-key`/`SCW_SECRET_KEY`, and `--interval-seconds`. A zero
+  interval runs once and exits non-zero when the report is not clean; a
+  positive interval repeats once per interval, logs residual resources,
+  failures, and warnings, and alerts on stderr when a pass leaves residue or
+  overruns its interval. The loop is intended to run on an always-on runner
+  independent of `mriya` and the target VM.
+
+- `src/scaleway/run_identity.rs` owns the UUID-based production run tag
+  (`mriya-run-<uuid>`) and absolute expiry tag
+  (`mriya-expires-<unix-seconds>`), their strict parser, and the 120-second
+  sweep grace. `src/scaleway/tagging.rs` applies the pair to servers, owned
+  roots and dynamic public addresses before boot. `src/scaleway/expiry_sweep/`
+  discovers candidates by exact tags only in the configured project and zones
+  (`discover.rs`), re-reads each candidate and establishes root or address
+  ownership through the verified server relationship (`fresh.rs`), and hands
+  one in-memory ledger per expired run to the shared `cleanup_ledger`
+  (`group.rs`). The sweep never widens to a project-wide delete, ignores
+  untagged, malformed, test-tagged, active, and foreign-project resources,
+  preserves retained caches, and continues after an individual run failure.
+
+- `src/run_control/` owns the shared run budget, first stop reason, signal
+  delivery count, active local process group, and known-resource inventory.
+  `src/run_policy.rs` validates and resolves the work timeout before any
+  provider request, and `src/run/flow/controlled.rs` runs the signal-aware
+  lifecycle without dropping the enclosing future: provider requests and phases
+  observe the control cooperatively and cleanup receives a separate 120-second
+  budget through `Backend::cleanup_until`. `src/run_signal.rs` installs
+  `SIGINT`/`SIGTERM` before allocation; the first signal records a stop, and a
+  repeated signal stops the active group once, prints the first stop reason
+  with the run tag, project, zone, and residual identifiers, and exits with the
+  first status. `src/sync/types/process/controlled.rs` runs one child in its
+  own process group, registers it with the pinned registry and active group,
+  terminates descendants before reaping the leader, and bounds output draining.
+  `src/sync/controlled.rs` and `src/sync/workload/mod.rs` wrap only the
+  workload in the per-invocation completion record, verify exactly one matching
+  record alongside SSH success, and classify local stops before interpreting
+  SSH output. Direct SSH and rsync `--rsh` share the keepalive options
+  `ConnectTimeout=10`, `ServerAliveInterval=15`, and `ServerAliveCountMax=3`.
+
+- Real-child tests for the controlled runner live in
+  `src/sync/tests/streaming/controlled.rs` and the fixture `rsync`/`ssh` phase
+  tests in `src/sync/tests/controlled_sessions.rs`; each records descendant
+  PIDs and asserts the group and descendants are gone after a stop or deadline.
+  The expiry sweep scenarios against the stateful loopback Scaleway API live in
+  `src/scaleway/lifecycle/tests/expiry_sweep.rs`. The test harness has no
+  cold-build or online-install steps.
 
 - `src/sync/registry/mod.rs` holds the process-wide registry of streaming
   children; `kill_active_children` is re-exported through `sync`, while
@@ -1320,7 +1377,7 @@ distinct boundary, and each publishes only what its parent needs:
   cache volume's storage family before anything is recorded or attached,
   rejecting an unprovable or contradictory family. It leaves ledger recording to
   `src/scaleway/lifecycle/records/persist.rs` and cleanup deletion policy to
-  `src/scaleway/cleanup_volumes.rs`.
+  `src/scaleway/cleanup_volumes/mod.rs`.
 
 - `src/scaleway/lifecycle/reconcile_create.rs` reconciles an ambiguous server
   create by allocation tag: it lists by tag, re-reads the matched server, and

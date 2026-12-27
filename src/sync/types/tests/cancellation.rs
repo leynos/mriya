@@ -76,7 +76,9 @@ fn a_cancelled_spawn_race_reports_its_group_stop_note() {
     .expect_err("a survivor note must not be discarded");
 
     match error {
-        SyncError::Cancelled { program, stop_note } => {
+        SyncError::Cancelled {
+            program, stop_note, ..
+        } => {
             assert_eq!(program, "ssh");
             assert!(
                 stop_note.contains("refused to signal process group 0"),

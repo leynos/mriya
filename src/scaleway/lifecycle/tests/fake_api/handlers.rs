@@ -54,6 +54,14 @@ pub(super) fn delete_server(state: &mut FakeState, id: &str) -> Response {
     if state.knobs.deny_server_delete {
         return Response::error(403, "denied");
     }
+    if state.knobs.delete_requires_stopped
+        && state
+            .servers
+            .get(id)
+            .is_some_and(|server| server.state != "stopped")
+    {
+        return Response::error(409, "server must be stopped before deletion");
+    }
     match state.servers.remove(id) {
         Some(server) => {
             if !state.knobs.dynamic_ip_survives_server_delete {

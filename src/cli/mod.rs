@@ -53,6 +53,13 @@ pub(crate) struct RunCommand {
     /// Provide cloud-init user-data from a local file for this run.
     #[arg(long, value_name = "PATH", conflicts_with = "cloud_init")]
     pub(crate) cloud_init_file: Option<String>,
+    /// Maximum run time in seconds, from allocation through workload completion.
+    ///
+    /// Defaults to one hour and can also be set with
+    /// `MRIYA_RUN_TIMEOUT_SECONDS` or `[run].timeout_seconds` in the
+    /// configuration file.
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) timeout_seconds: Option<String>,
     /// Command to execute on the remote host (use -- to separate flags).
     #[arg(required = true, trailing_var_arg = true)]
     pub(crate) command: Vec<String>,
@@ -252,6 +259,23 @@ mod tests {
 
         assert_eq!(command.instance_type.as_deref(), Some("LOCAL"));
         assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
+    }
+
+    /// A timeout flag applies before `--` and stays remote after it.
+    #[test]
+    fn run_timeout_flag_respects_double_dash_boundary() {
+        let command = parse_run(&[
+            "mriya",
+            "run",
+            "--timeout-seconds",
+            "90",
+            "--",
+            "--timeout-seconds",
+            "3600",
+        ]);
+
+        assert_eq!(command.timeout_seconds.as_deref(), Some("90"));
+        assert_eq!(command.command, vec!["--timeout-seconds", "3600"]);
     }
 
     /// `mriya init --force` parses, and an unknown flag is rejected.

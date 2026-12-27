@@ -58,6 +58,22 @@ pub(in crate::scaleway) trait ProviderReads: Sync {
         scope: &AllocationScope,
     ) -> Result<Option<ServerModel>, ScalewayBackendError>;
 
+    /// Finds a server by the exact production run tag for a stopped create.
+    ///
+    /// The default reports no match so existing test doubles keep their
+    /// behaviour; the Scaleway adapter lists by the exact run tag.
+    async fn reconcile_server_by_identity(
+        &self,
+        identity: &crate::scaleway::RunIdentity,
+        scope: &AllocationScope,
+    ) -> Result<Option<ServerModel>, ScalewayBackendError> {
+        let _ = (identity, scope);
+        Ok(None)
+    }
+
+    /// Reports whether the installed run control recorded a stop.
+    fn is_run_stopped(&self) -> bool { false }
+
     /// Polls by tag for a volume an unresolved create may have produced.
     async fn reconcile_volume(
         &self,
@@ -172,6 +188,16 @@ impl ProviderReads for ScalewayBackend {
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
         Self::reconcile_server(self, tag, scope).await
     }
+
+    async fn reconcile_server_by_identity(
+        &self,
+        identity: &crate::scaleway::RunIdentity,
+        scope: &AllocationScope,
+    ) -> Result<Option<ServerModel>, ScalewayBackendError> {
+        self.find_server_by_identity(identity, scope).await
+    }
+
+    fn is_run_stopped(&self) -> bool { self.stopped_reason().is_some() }
 
     async fn reconcile_volume(
         &self,

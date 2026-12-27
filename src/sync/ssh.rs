@@ -16,8 +16,12 @@ use super::{
     Syncer,
     mount_cache_command,
     remote_command::{CacheReleaseError, release_cache_command, remote_status_detail},
+    workload::local_stop_error,
 };
-use crate::backend::InstanceNetworking;
+use crate::{
+    backend::InstanceNetworking,
+    run_control::{RunControl, StopReason},
+};
 
 /// Longest the cache release may take before its SSH child is terminated.
 const CACHE_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -190,20 +194,27 @@ impl<R: CommandRunner> Syncer<R> {
     /// a warning. `env` supplies `HOME` for a `~/` identity, exactly as for
     /// the mount and workload calls.
     ///
+    /// When `teardown_deadline` is earlier than the release timeout, the
+    /// release is bounded by the teardown budget so the following cleanup
+    /// still starts with time left.
+    ///
     /// # Errors
     ///
     /// Returns [`CacheReleaseError::CommandFailed`] when the remote command
     /// ran but exited unsuccessfully, or [`CacheReleaseError::Transport`] when
     /// the SSH call could not run or was stopped at the release deadline.
-    pub(crate) fn release_cache(
+    pub(crate) fn release_cache_until(
         &self,
         networking: &InstanceNetworking,
         env: &(impl Env + ?Sized),
+        teardown_deadline: Option<Instant>,
     ) -> Result<(), CacheReleaseError> {
         let command = release_cache_command(&self.config.volume_mount_path);
         // A stalled unmount must not stop cleanup: the volume is detached
         // next, and the warning already explains the failure.
-        let deadline = Instant::now() + CACHE_RELEASE_TIMEOUT;
+        let release_deadline = Instant::now() + CACHE_RELEASE_TIMEOUT;
+        let deadline =
+            teardown_deadline.map_or(release_deadline, |budget| budget.min(release_deadline));
         let call = BoundedRemoteCommand {
             command: &command,
             deadline,
@@ -237,6 +248,67 @@ impl<R: CommandRunner> Syncer<R> {
         )?;
 
         Ok(RemoteCommandOutput::from(output))
+    }
+
+    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote`].
+    pub fn run_remote_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_remote_verified_with_env(
+            networking,
+            remote_command,
+            &super::controlled::VerifiedCall { env, control: None },
+        )
+    }
+}
+
+/// Returns an error when `control` has already recorded a stop.
+pub(super) fn stop_error_if_stopped(control: &RunControl, program: &str) -> Result<(), SyncError> {
+    control
+        .poll_stop()
+        .map_or(Ok(()), |reason| Err(local_stop_error(program, reason)))
+}
+
+/// Classifies a runner error under a control that recorded a stop.
+pub(super) fn classify_runner_error(
+    control: &RunControl,
+    program: &str,
+    error: SyncError,
+) -> SyncError {
+    if let Some(reason) = control.poll_stop() {
+        return local_stop_error_with_note(program, reason, &error);
+    }
+    error
+}
+
+/// Builds a cancellation error preserving any process-group cleanup note.
+fn local_stop_error_with_note(program: &str, reason: StopReason, error: &SyncError) -> SyncError {
+    match error {
+        SyncError::Cancelled { stop_note, .. } | SyncError::DeadlineExceeded { stop_note, .. } => {
+            SyncError::Cancelled {
+                program: program.to_owned(),
+                reason,
+                stop_note: stop_note.clone(),
+            }
+        }
+        _ => local_stop_error(program, reason),
+    }
+}
+
+/// Returns the earlier of a per-call deadline and the control's deadline.
+pub(super) fn effective_deadline(call: Option<Instant>, control: &RunControl) -> Option<Instant> {
+    match (call, control.deadline()) {
+        (Some(call_deadline), Some(control_deadline)) => Some(call_deadline.min(control_deadline)),
+        (Some(call_deadline), None) => Some(call_deadline),
+        (None, Some(control_deadline)) => Some(control_deadline),
+        (None, None) => None,
     }
 }
 

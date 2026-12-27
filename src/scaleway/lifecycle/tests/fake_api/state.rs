@@ -14,6 +14,9 @@ use std::collections::BTreeMap;
 pub(crate) struct Knobs {
     /// Accept a create, apply it, then close without a response.
     pub(crate) drop_create_response: bool,
+    /// Delay before closing a dropped create response, so a test can stop the
+    /// run while the create is ambiguous.
+    pub(crate) delay_drop_response: Option<std::time::Duration>,
     /// Answer every server delete with 403.
     pub(crate) deny_server_delete: bool,
     /// Answer the volume attachment PATCH with 403.
@@ -30,6 +33,8 @@ pub(crate) struct Knobs {
     pub(crate) defer_volume_attach: bool,
     /// Answer the power-on action with 400.
     pub(crate) fail_power_on: bool,
+    /// Reject deleting a server that is not stopped, as the provider does.
+    pub(crate) delete_requires_stopped: bool,
     /// Create servers without a root volume.
     pub(crate) omit_root_volume: bool,
     /// Allocate the root volume but omit it from the create response.
@@ -88,6 +93,10 @@ pub(crate) struct FakeVolume {
     pub(crate) size: u64,
     /// Server the volume is attached to.
     pub(crate) attached_to: Option<String>,
+    /// Provider tags.
+    pub(crate) tags: Vec<String>,
+    /// Project that owns the volume, when reported.
+    pub(crate) project: String,
 }
 
 /// A volume PATCH that failed ambiguously and may still commit.
@@ -108,6 +117,12 @@ pub(crate) struct FakeIp {
     pub(crate) address: String,
     /// Whether the address is dynamic.
     pub(crate) dynamic: bool,
+    /// Provider tags.
+    pub(crate) tags: Vec<String>,
+    /// Project that owns the address, when reported.
+    pub(crate) project: String,
+    /// Zone that holds the address, when reported.
+    pub(crate) zone: String,
 }
 
 /// Entire fake provider state.

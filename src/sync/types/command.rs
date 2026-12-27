@@ -3,7 +3,17 @@
 use std::{ffi::OsString, time::Instant};
 
 use super::destination::CommandOutput;
-use crate::sync::SyncError;
+use crate::{run_control::RunControl, sync::SyncError};
+
+/// One command and its optional deadline for a controlled run.
+pub struct ControlledCommand<'a> {
+    /// Program to execute.
+    pub program: &'a str,
+    /// Arguments passed to the program.
+    pub args: &'a [OsString],
+    /// Optional absolute deadline bounding the child.
+    pub deadline: Option<Instant>,
+}
 
 /// Abstraction over command execution to support fakes in tests.
 pub trait CommandRunner {
@@ -43,5 +53,28 @@ pub trait CommandRunner {
         _deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
         self.run(program, args)
+    }
+
+    /// Runs `program` under a shared run control.
+    ///
+    /// A process-backed runner stops the child and its descendants when the
+    /// control records a stop or the deadline passes, and reports
+    /// [`SyncError::Cancelled`]. The default delegates to [`CommandRunner::run_until`],
+    /// so a fake that cannot observe cancellation keeps its existing
+    /// behaviour.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`CommandRunner::run_until`], plus
+    /// [`SyncError::Cancelled`] when the run control stops the child.
+    fn run_controlled(
+        &self,
+        command: &ControlledCommand<'_>,
+        _control: &RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        command.deadline.map_or_else(
+            || self.run(command.program, command.args),
+            |limit| self.run_until(command.program, command.args, limit),
+        )
     }
 }

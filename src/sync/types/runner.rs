@@ -2,7 +2,11 @@
 
 use std::{ffi::OsString, time::Instant};
 
-use super::{command::CommandRunner, destination::CommandOutput, process::run_streaming};
+use super::{
+    command::CommandRunner,
+    destination::CommandOutput,
+    process::{run_streaming, run_streaming_controlled},
+};
 use crate::sync::SyncError;
 
 /// Command runner that streams subprocess stdout/stderr while capturing them.
@@ -44,6 +48,14 @@ impl CommandRunner for StreamingCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         run_streaming(program, args, Some(deadline), self.scope)
     }
+
+    fn run_controlled(
+        &self,
+        command: &super::ControlledCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_controlled(command, self.scope, control)
+    }
 }
 
 /// Command runner that kills any child which outlives an absolute deadline.
@@ -81,5 +93,21 @@ impl CommandRunner for DeadlineCommandRunner {
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
         run_streaming(program, args, Some(self.deadline.min(deadline)), None)
+    }
+
+    fn run_controlled(
+        &self,
+        command: &super::ControlledCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        let bound = command
+            .deadline
+            .map_or(self.deadline, |call| self.deadline.min(call));
+        let bounded = super::ControlledCommand {
+            program: command.program,
+            args: command.args,
+            deadline: Some(bound),
+        };
+        run_streaming_controlled(&bounded, None, control)
     }
 }

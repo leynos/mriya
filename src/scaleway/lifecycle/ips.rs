@@ -66,6 +66,34 @@ impl ScalewayBackend {
         Ok(response.ips)
     }
 
+    /// Replaces a public IP's tags with the production identity and expiry.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified provider error when the provider refuses or the
+    /// response names a different address.
+    pub(in crate::scaleway) async fn tag_ip(
+        &self,
+        zone: &str,
+        ip_id: &str,
+        tags: &[String],
+    ) -> Result<(), ScalewayBackendError> {
+        let url = self.instance_zone_url(zone, &format!("ips/{ip_id}"));
+        let request = self
+            .authorized(self.http_client.patch(&url))
+            .json(&serde_json::json!({ "tags": tags }));
+        let response: IpResponse = checked_json(Operation("tag ip"), request).await?;
+        if response.ip.id != ip_id {
+            return Err(ScalewayBackendError::Provider {
+                message: format!(
+                    "tag ip returned {}, but {ip_id} was requested",
+                    response.ip.id
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Releases a public IP allocation.
     ///
     /// # Errors

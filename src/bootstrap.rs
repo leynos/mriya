@@ -6,12 +6,15 @@
 //! cleanup from its ledger, so a failed readiness step and its teardown are
 //! reported as different phases.
 
+use std::time::Duration;
+
 use mockable::Env;
 
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking},
+    backend::{Backend, InstanceHandle, InstanceNetworking, ReadinessWait},
     readiness::{AccessReadiness, AccessReadinessFailure},
-    sync::{CommandRunner, Syncer},
+    run_control::{RunControl, StopReason},
+    sync::{CommandRunner, ControlledReadinessFailure, ReadinessCall, Syncer},
     volume::VolumeBackend,
 };
 
@@ -21,6 +24,8 @@ pub(crate) enum BootstrapFailure<BackendError> {
     Backend(BackendError),
     /// The shared budget expired during the backend wait.
     BackendTimeout,
+    /// A shared run control recorded a stop before readiness completed.
+    Stopped(StopReason),
     /// SSH did not authenticate as the configured user.
     Authentication(AccessReadinessFailure),
 }
@@ -43,6 +48,8 @@ pub(crate) struct BootstrapInputs<'a, B, R: CommandRunner> {
     pub(crate) handle: &'a InstanceHandle,
     /// Budget shared by the TCP wait and authentication.
     pub(crate) readiness: AccessReadiness,
+    /// Optional run control whose stop and deadline bound the wait.
+    pub(crate) control: Option<&'a RunControl>,
 }
 
 /// Runs the shared bootstrap sequence up to authenticated readiness.
@@ -69,35 +76,90 @@ where
         syncer,
         handle,
         readiness,
+        control,
     } = inputs;
+    if let Some(reason) = control.and_then(RunControl::poll_stop) {
+        return Err(stopped(reason));
+    }
     let started = tokio::time::Instant::now();
     let budget = readiness.budget();
-    let networking = match tokio::time::timeout(budget, backend.wait_for_ready(handle)).await {
-        Ok(Ok(networking)) => networking,
-        Ok(Err(source)) => {
-            return Err(BootstrapStop {
-                message: source.to_string(),
-                failure: BootstrapFailure::Backend(source),
-            });
-        }
-        Err(_) => {
-            return Err(BootstrapStop {
-                message: format!(
-                    "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
-                ),
-                failure: BootstrapFailure::BackendTimeout,
-            });
-        }
-    };
+    let networking = wait_for_backend_ready(backend, handle, control, budget).await?;
     let remaining = readiness.remaining_after(started.elapsed());
+    let readiness_call = ReadinessCall { env, control };
     match syncer
-        .wait_for_authenticated_ssh_with_env(&networking, remaining, env)
+        .wait_for_authenticated_ssh_controlled_with_env(&networking, remaining, &readiness_call)
         .await
     {
         Ok(()) => Ok(networking),
-        Err(source) => Err(BootstrapStop {
+        Err(ControlledReadinessFailure::Stopped(reason)) => Err(BootstrapStop {
+            message: format!("SSH readiness stopped because the run was {reason}"),
+            failure: BootstrapFailure::Stopped(reason),
+        }),
+        Err(ControlledReadinessFailure::Failure(source)) => Err(BootstrapStop {
             message: source.to_string(),
             failure: BootstrapFailure::Authentication(source),
         }),
+    }
+}
+
+/// Waits for backend TCP readiness under the optional shared control.
+async fn wait_for_backend_ready<B>(
+    backend: &B,
+    handle: &InstanceHandle,
+    control: Option<&RunControl>,
+    budget: Duration,
+) -> Result<InstanceNetworking, BootstrapStop<B::Error>>
+where
+    B: Backend + VolumeBackend,
+{
+    let Some(run_control) = control else {
+        let result = tokio::time::timeout(budget, backend.wait_for_ready(handle)).await;
+        return match result {
+            Ok(Ok(networking)) => Ok(networking),
+            Ok(Err(source)) => Err(backend_failure(source)),
+            Err(_) => Err(budget_timeout(budget)),
+        };
+    };
+    match backend
+        .wait_for_ready_controlled(handle, budget, run_control)
+        .await
+    {
+        Ok(ReadinessWait::Ready(networking)) => Ok(networking),
+        Ok(ReadinessWait::Stopped(reason)) => Err(stopped(reason)),
+        Ok(ReadinessWait::TimedOut) => Err(budget_timeout(budget)),
+        Err(source) => {
+            if let Some(reason) = run_control.poll_stop() {
+                return Err(stopped(reason));
+            }
+            Err(backend_failure(source))
+        }
+    }
+}
+
+/// Builds the stop outcome for `reason`.
+fn stopped<BackendError>(reason: StopReason) -> BootstrapStop<BackendError> {
+    BootstrapStop {
+        message: format!("readiness wait stopped because the run was {reason}"),
+        failure: BootstrapFailure::Stopped(reason),
+    }
+}
+
+/// Builds the backend failure outcome.
+fn backend_failure<BackendError: std::fmt::Display>(
+    source: BackendError,
+) -> BootstrapStop<BackendError> {
+    BootstrapStop {
+        message: source.to_string(),
+        failure: BootstrapFailure::Backend(source),
+    }
+}
+
+/// Builds the shared-budget timeout outcome.
+fn budget_timeout<BackendError>(budget: Duration) -> BootstrapStop<BackendError> {
+    BootstrapStop {
+        message: format!(
+            "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
+        ),
+        failure: BootstrapFailure::BackendTimeout,
     }
 }

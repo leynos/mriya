@@ -14,6 +14,7 @@
 use crate::{
     ownership::{AllocationScope, ResourceRef},
     scaleway::{
+        RunIdentity,
         lifecycle::{
             CreatedServer,
             records::{CreatedRoot, created_root},
@@ -26,12 +27,15 @@ use crate::{
 /// identity is unproven.
 ///
 /// A create response that reported a root volume is classified directly, so a
-/// readable create-time root keeps its identifier and family. Without that
-/// create-time evidence, the server is read through the identity- and
-/// scope-checked teardown endpoint only to confirm its route, and the result
-/// is an error whether the refreshed map is empty or names another volume. The
-/// caller then keeps the server and leaves the allocation unresolved instead
-/// of deleting a server whose original root cannot be recorded.
+/// readable create-time root keeps its identifier and family. A production run
+/// whose recovered server carries its exact tag pair may recover its current
+/// root through the tagged-server relationship; the caller then records and
+/// tags that root before deletion. Without either evidence, the server is read
+/// through the identity- and scope-checked teardown endpoint only to confirm
+/// its route, and the result is an error whether the refreshed map is empty or
+/// names another volume. The caller then keeps the server and leaves the
+/// allocation unresolved instead of deleting a server whose original root
+/// cannot be recorded.
 ///
 /// # Errors
 ///
@@ -43,9 +47,12 @@ pub(in crate::scaleway) async fn recover_root<R: ProviderReads>(
     reads: &R,
     scope: &AllocationScope,
     server: &CreatedServer,
+    identity: Option<&RunIdentity>,
 ) -> Result<CreatedRoot, String> {
-    if server.reported_root_volume().is_some() {
-        return Ok(created_root(reads, scope, server).await);
+    if server.reported_root_volume().is_some()
+        || identity.is_some_and(|run_identity| server.has_production_identity(run_identity))
+    {
+        return Ok(created_root(reads, scope, server, identity).await);
     }
     let resource = ResourceRef::server(&server.id, &scope.zone);
     let (observed, volumes) = reads

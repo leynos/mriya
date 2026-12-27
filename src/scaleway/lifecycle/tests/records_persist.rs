@@ -214,7 +214,7 @@ async fn an_omitted_root_response_is_classified_unproven() {
     let server = server_without_root();
     let scope = AllocationScope::new("fr-par-1", "proj");
 
-    let root = created_root(&super::backend_fixture(), &scope, &server).await;
+    let root = created_root(&super::backend_fixture(), &scope, &server, None).await;
 
     assert!(
         matches!(root, CreatedRoot::Unproven { ref reason } if reason.contains("no usable root")),

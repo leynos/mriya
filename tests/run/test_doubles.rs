@@ -6,7 +6,7 @@
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use mriya::{
@@ -29,6 +29,7 @@ use mriya::{
     VolumeHandle,
     VolumeRequest,
     backend::BackendFuture,
+    run_control::{RunControl, StopReason},
 };
 use thiserror::Error;
 
@@ -89,6 +90,10 @@ struct State {
     /// Cancellation handle fired when cleanup starts, modelling a signal
     /// arriving after work failed but during teardown.
     cleanup_signal: Option<CancelHandle>,
+    /// Shared run control stopped when cleanup starts.
+    cleanup_stop: Option<(RunControl, StopReason)>,
+    /// Teardown deadlines supplied to `cleanup_until`, in call order.
+    cleanup_deadlines: Vec<Option<Instant>>,
 }
 
 impl ScriptedBackend {
@@ -126,6 +131,16 @@ impl ScriptedBackend {
     /// Sends `Signal::Interrupt` through `handle` when cleanup starts.
     pub fn signal_during_cleanup(&self, handle: CancelHandle) {
         self.lock().cleanup_signal = Some(handle);
+    }
+
+    /// Records `reason` on `control` when cleanup starts.
+    pub fn stop_during_cleanup(&self, control: RunControl, reason: StopReason) {
+        self.lock().cleanup_stop = Some((control, reason));
+    }
+
+    /// Returns the teardown deadlines supplied to `cleanup_until`.
+    pub fn cleanup_deadlines(&self) -> Vec<Option<Instant>> {
+        self.lock().cleanup_deadlines.clone()
     }
 
     /// Returns the identifiers of the handles passed to `destroy`.
@@ -252,7 +267,7 @@ impl Backend for ScriptedBackend {
         &'a self,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
-        let (fail_on_detach, cleanup_signal) = {
+        let (fail_on_detach, cleanup_signal, cleanup_stop) = {
             let state = self
                 .state
                 .lock()
@@ -260,6 +275,7 @@ impl Backend for ScriptedBackend {
             (
                 state.failures.contains(FailureMode::Detach),
                 state.cleanup_signal.clone(),
+                state.cleanup_stop.clone(),
             )
         };
         let entries = ledger.entries();
@@ -289,6 +305,9 @@ impl Backend for ScriptedBackend {
             if let Some(handle) = cleanup_signal {
                 handle.cancel(Signal::Interrupt);
             }
+            if let Some((control, reason)) = cleanup_stop {
+                let _recorded = control.request_stop(reason);
+            }
             if fail_on_detach {
                 self.state
                     .lock()
@@ -315,6 +334,15 @@ impl Backend for ScriptedBackend {
                 }
             }
         })
+    }
+
+    fn cleanup_until<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+        deadline: Option<Instant>,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        self.lock().cleanup_deadlines.push(deadline);
+        self.cleanup(ledger)
     }
 }
 

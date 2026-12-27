@@ -27,13 +27,15 @@ use crate::sync::{
     },
 };
 
+mod controlled;
 mod forwarding;
 mod group_stop;
 mod result;
+mod streams;
 
-#[cfg(test)]
-pub(super) use result::collect_output;
-pub(super) use result::{RunResultParts, compose_run_result};
+pub(in crate::sync) use controlled::run_streaming_controlled;
+pub(super) use result::{RunResultParts, collect_output, compose_run_result};
+use streams::{StreamHandles, join_streams};
 #[cfg(test)]
 mod process_tests;
 #[cfg(all(test, unix))]
@@ -41,7 +43,9 @@ mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
-pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+#[cfg(test)]
+pub(crate) use forwarding::{ForwarderWait, join_forwarder};
+pub(super) use forwarding::{forward_stream, forward_stream_with_completion};
 #[cfg(unix)]
 pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
 #[cfg(all(test, unix))]
@@ -80,10 +84,20 @@ impl CommandRunner for ProcessCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         run_streaming(program, args, Some(deadline), None)
     }
+
+    /// A controlled call uses the cancellation-aware streaming path so a stop
+    /// signal or the outer run budget terminates the whole process group.
+    fn run_controlled(
+        &self,
+        command: &super::ControlledCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_controlled(command, None, control)
+    }
 }
 
 /// How often a deadline-bounded wait checks whether its child has exited.
-const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+pub(super) const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The stop operation a streaming run uses at its deadline and when its scope
 /// was already cancelled.
@@ -148,6 +162,7 @@ fn run_streaming_with_stop(
     let isolated = isolate_process_group(&mut command, deadline);
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
 
+    let completion_nonce = completion_nonce_from_args(args);
     let stdout_handle = child
         .stdout
         .take()
@@ -155,7 +170,7 @@ fn run_streaming_with_stop(
     let stderr_handle = child
         .stderr
         .take()
-        .map(|stderr| forward_stream(stderr, true, program));
+        .map(|stderr| forward_stream_with_completion(stderr, true, program, completion_nonce));
 
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
@@ -194,45 +209,15 @@ fn run_streaming_with_stop(
     )
 }
 
-/// The two forwarder handles a streaming child produced.
-struct StreamHandles {
-    /// Captures and forwards the child's standard output.
-    stdout: Option<thread::JoinHandle<Result<String, SyncError>>>,
-    /// Captures and forwards the child's standard error.
-    stderr: Option<thread::JoinHandle<Result<String, SyncError>>>,
-}
-
-/// Joins both stream forwarders, keeping each stream's outcome separate.
+/// Returns the completion nonce carried by a wrapped workload command.
 ///
-/// Both joins happen even when the child failed: each reports whether output
-/// collection had to be detached, and dropping a handle would hide a
-/// descendant that still holds the other stream open.
-fn join_streams(
-    program: &str,
-    deadline: Option<Instant>,
-    scope: Option<u64>,
-    handles: StreamHandles,
-) -> (Result<String, SyncError>, Result<String, SyncError>) {
-    let StreamHandles { stdout, stderr } = handles;
-    let joined_stdout = join_forwarder(
-        stdout,
-        &ForwarderWait {
-            program,
-            stream_name: "stdout",
-            deadline,
-            scope,
-        },
-    );
-    let joined_stderr = join_forwarder(
-        stderr,
-        &ForwarderWait {
-            program,
-            stream_name: "stderr",
-            deadline,
-            scope,
-        },
-    );
-    (joined_stdout, joined_stderr)
+/// Only a verified workload invocation carries the completion protocol; raw
+/// SSH calls and readiness probes yield `None`, so their stderr is forwarded
+/// unchanged.
+pub(super) fn completion_nonce_from_args(args: &[OsString]) -> Option<String> {
+    args.iter()
+        .rev()
+        .find_map(|arg| arg.to_str().and_then(crate::sync::extract_completion_nonce))
 }
 
 /// Returns an error when `deadline` has already passed.
@@ -254,7 +239,7 @@ fn ensure_before_deadline(program: &str, deadline: Option<Instant>) -> Result<()
 /// only when it can create one without that race; if none is available, the
 /// registration refuses to signal and reports a survivor warning.
 #[cfg(target_os = "linux")]
-fn request_spawn_pidfd(command: &mut Command) {
+pub(super) fn request_spawn_pidfd(command: &mut Command) {
     use std::os::linux::process::CommandExt as _;
 
     command.create_pidfd(true);
@@ -375,7 +360,7 @@ fn wait_bounded(
 pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
 /// Builds the error a failed spawn reports.
-fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
+pub(super) fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
     SyncError::Spawn {
         program: program.to_owned(),
         message: err.to_string(),

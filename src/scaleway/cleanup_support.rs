@@ -5,7 +5,7 @@
 //! detached before a server can be deleted, and one enum reduces a volume to
 //! the states cleanup decides on.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use crate::{
     cleanup::{CleanupFailure, CleanupReport},
@@ -47,6 +47,8 @@ pub(super) struct CleanupAccumulator {
     /// Resources whose recovered allocation could not be recorded durably, so
     /// their teardown must not proceed.
     pub(super) blocked: Vec<ResourceRef>,
+    /// Optional absolute deadline for starting new cleanup work.
+    deadline: Option<Instant>,
 }
 
 impl CleanupAccumulator {
@@ -57,7 +59,33 @@ impl CleanupAccumulator {
             failure: CleanupFailure::new(),
             project_id,
             blocked: Vec::new(),
+            deadline: None,
         }
+    }
+
+    /// Bounds cleanup cooperatively without abandoning in-flight work.
+    ///
+    /// Once the deadline passes, cleanup stops starting new provider calls and
+    /// records the remaining resources as residual. A request already in
+    /// flight is awaited to a bounded provider response instead of being
+    /// dropped.
+    pub(super) const fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    /// Reports whether the teardown budget has expired.
+    #[must_use]
+    pub(super) fn deadline_expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// Records a resource left unverified because the teardown budget expired.
+    pub(super) fn budget_expired(&mut self, resource: ResourceRef) {
+        self.add(
+            resource,
+            "teardown budget expired before this resource was verified",
+        );
     }
 
     /// Prevents teardown of `resource` and reports it as a residual.

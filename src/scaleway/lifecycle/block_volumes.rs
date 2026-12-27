@@ -95,6 +95,34 @@ impl ScalewayBackend {
         Ok(response.volumes)
     }
 
+    /// Replaces a Block Storage volume's tags with the production identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified provider error when the provider refuses or the
+    /// response names a different volume.
+    pub(in crate::scaleway) async fn tag_block_volume(
+        &self,
+        zone: &str,
+        volume_id: &str,
+        tags: &[String],
+    ) -> Result<(), ScalewayBackendError> {
+        let url = self.block_zone_url(zone, &format!("volumes/{volume_id}"));
+        let request = self
+            .authorized(self.http_client.patch(&url))
+            .json(&serde_json::json!({ "tags": tags }));
+        let volume: BlockVolumeModel = checked_json(Operation("tag block volume"), request).await?;
+        if volume.id != volume_id {
+            return Err(ScalewayBackendError::Provider {
+                message: format!(
+                    "tag block volume returned {}, but {volume_id} was requested",
+                    volume.id
+                ),
+            });
+        }
+        Ok(())
+    }
+
     /// Deletes a Block Storage volume.
     ///
     /// # Errors

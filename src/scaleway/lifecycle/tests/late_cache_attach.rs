@@ -55,6 +55,8 @@ impl Harness {
             volume_type: String::from("l_ssd"),
             size: 20_000_000_000,
             attached_to: Some(String::from("srv-1")),
+            tags: Vec::new(),
+            project: String::new(),
         };
         let cache = FakeVolume {
             id: String::from("vol-cache"),
@@ -62,6 +64,8 @@ impl Harness {
             volume_type: String::from("l_ssd"),
             size: 20_000_000_000,
             attached_to: None,
+            tags: Vec::new(),
+            project: String::new(),
         };
         {
             let mut state = self.api.lock();

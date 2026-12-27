@@ -12,7 +12,7 @@ mod runner;
 #[cfg(test)]
 mod tests;
 
-pub use command::CommandRunner;
+pub use command::{CommandRunner, ControlledCommand};
 pub use destination::{CommandOutput, RemoteCommandOutput, SyncDestination};
 #[cfg(unix)]
 pub(in crate::sync) use process::GROUP_UNREAPED_WARNING;

@@ -55,6 +55,9 @@ async fn fake_after_rollback(
                     id: (*id).to_owned(),
                     address: String::from("192.0.2.10"),
                     dynamic: true,
+                    tags: Vec::new(),
+                    project: String::new(),
+                    zone: String::new(),
                 },
             );
         }
@@ -67,6 +70,8 @@ async fn fake_after_rollback(
                     volume_type: String::from("sbs_volume"),
                     size: 20_000_000_000,
                     attached_to: None,
+                    tags: Vec::new(),
+                    project: String::new(),
                 },
             );
         }

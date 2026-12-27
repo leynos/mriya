@@ -36,8 +36,9 @@ fn remote_command_terminates_without_status(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
-    // The rsync precedes the workload and still succeeds; the workload itself
-    // reports no status, as a command killed by a signal would.
+    // The rsync precedes the workload and still succeeds; the workload's SSH
+    // call then loses its completion record, which is a transport failure
+    // rather than a verified workload result.
     run_context.runner.push_success();
     run_context.runner.push_output(None, "", "");
     Ok(Ok(run_context))
@@ -154,12 +155,14 @@ fn preserved_remote_exit_code(
     )
 }
 
-#[then("the teardown error reports a missing remote exit status")]
-fn teardown_reports_missing_status(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    assert_failure(run_context_result, "a missing-status note", |failure| {
-        failure.exit_code.is_none()
-            && failure
-                .message
-                .contains("terminated without an exit status")
-    })
+#[then("the failure reports a workload transport failure")]
+fn failure_reports_transport(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    assert_failure(
+        run_context_result,
+        "a workload transport failure without a verified status",
+        |failure| {
+            failure.exit_code.is_none()
+                && failure.message.contains("remote workload transport failed")
+        },
+    )
 }

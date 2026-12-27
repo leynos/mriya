@@ -10,6 +10,7 @@ use mockable::{DefaultEnv, Env};
 use crate::backend::InstanceNetworking;
 
 mod config;
+mod controlled;
 mod mount_outcome;
 mod readiness;
 mod registry;
@@ -17,6 +18,7 @@ mod remote_command;
 mod ssh;
 mod types;
 mod util;
+mod workload;
 mod workspace;
 
 pub use camino::Utf8PathBuf;
@@ -27,7 +29,9 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+pub use controlled::ControlledCall;
 pub(crate) use mount_outcome::CacheMountOutcome;
+pub(crate) use readiness::{ControlledReadinessFailure, ReadinessCall};
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
@@ -36,12 +40,18 @@ pub use readiness::{
     SshReadinessTimeout,
 };
 pub use registry::kill_active_children;
-pub(crate) use remote_command::mount_cache_command;
-pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+pub use remote_command::{
+    CACHE_SUBDIRECTORIES,
+    COMPLETION_RECORD_PREFIX,
+    completion_record_line,
+    create_cache_directories_command,
+};
+pub(crate) use remote_command::{extract_completion_nonce, mount_cache_command};
 pub use ssh::BoundedRemoteCommand;
 pub use types::{
     CommandOutput,
     CommandRunner,
+    ControlledCommand,
     DeadlineCommandRunner,
     ProcessCommandRunner,
     RemoteCommandOutput,
@@ -178,12 +188,6 @@ impl<R: CommandRunner> Syncer<R> {
         self.run_remote(networking, remote_command)
     }
 
-    /// Builds a sync destination using the configured SSH settings.
-    #[must_use]
-    pub fn destination_for(&self, networking: &InstanceNetworking) -> SyncDestination {
-        self.config.remote_destination(networking)
-    }
-
     /// Executes `remote_command` over SSH and returns the remote exit code.
     ///
     /// # Errors
@@ -202,21 +206,6 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
         self.run_remote_with_env(networking, remote_command, &DefaultEnv)
-    }
-
-    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same failures as [`Syncer::run_remote`].
-    pub fn run_remote_with_env(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-        env: &(impl Env + ?Sized),
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
     }
 
     /// Builds the rsync argument list for one transfer.
@@ -338,6 +327,18 @@ impl<R: CommandRunner> Syncer<R> {
                 "UserKnownHostsFile={}",
                 self.config.ssh_known_hosts_file
             )));
+        }
+
+        // Keepalive options detect a dead SSH transport instead of waiting for
+        // an unbounded TCP timeout, and the connection attempt itself is
+        // bounded before the readiness gate's own retry budget begins.
+        for option in [
+            "ConnectTimeout=10",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=3",
+        ] {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from(option));
         }
 
         Ok(args)

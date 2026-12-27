@@ -163,6 +163,17 @@ fn record_resolved_root(
     zone: &str,
     ledger: &ResourceLedger,
 ) -> Result<(), RecordCreateError> {
+    // A recovered production server starts with the unproven-root guard because
+    // no create body supplied a root identifier. Once the tagged-server
+    // re-read proves the relationship, record that verified identifier and
+    // clear the guard before the owned volume entry and server deletion.
+    if ledger.has_unproven_root() {
+        ledger.resolve_unproven_root(volume_id).map_err(|error| {
+            RecordCreateError::Persist(LedgerError::Persist {
+                message: error.message,
+            })
+        })?;
+    }
     let resource =
         ResourceRef::new(volume_kind(family), volume_id, zone).with_storage_family(family);
     record_entries(

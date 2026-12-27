@@ -12,9 +12,51 @@ use super::{
     deadline::{deadline_after, pause_until_after},
     instances::{ExpectedServer, verify_server_identity},
 };
-use crate::scaleway::{ScalewayBackend, ScalewayBackendError};
+use crate::scaleway::{ScalewayBackend, ScalewayBackendError, types::Zone};
 
 impl ScalewayBackend {
+    /// Powers on a stopped instance only when `poweron` is an allowed action.
+    ///
+    /// # Errors
+    ///
+    /// Returns `PowerOnNotAllowed` when the snapshot is not running and does
+    /// not offer `poweron`, and propagates a provider error from the power-on
+    /// request.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A running snapshot needs no request at all.
+    /// backend.power_on_if_needed(&zone, &running_snapshot).await?;
+    ///
+    /// // A stopped snapshot offering only `reboot` cannot be powered on.
+    /// let err = backend.power_on_if_needed(&zone, &reboot_only).await.unwrap_err();
+    /// assert!(matches!(err, ScalewayBackendError::PowerOnNotAllowed { .. }));
+    /// ```
+    pub(in crate::scaleway) async fn power_on_if_needed(
+        &self,
+        zone: &Zone,
+        snapshot: &InstanceSnapshot,
+    ) -> Result<(), ScalewayBackendError> {
+        if snapshot.state.as_str() == "running" {
+            return Ok(());
+        }
+
+        if snapshot
+            .allowed_actions
+            .iter()
+            .any(|action| action.as_str() == "poweron")
+        {
+            self.power_on_instance(zone, snapshot.id.as_str()).await?;
+            return Ok(());
+        }
+
+        Err(ScalewayBackendError::PowerOnNotAllowed {
+            instance_id: snapshot.id.as_str().to_owned(),
+            state: snapshot.state.as_str().to_owned(),
+        })
+    }
+
     /// Powers a server off when it is not already stopped, then waits.
     ///
     /// # Errors

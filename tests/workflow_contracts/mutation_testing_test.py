@@ -36,7 +36,7 @@ USES_RE = re.compile(
 EXPECTED_WITH = {
     # .cargo/config.toml links with `mold` on Linux; the reusable workflow installs it.
     "install-mold": "true",
-    "exclude-globs": "src/test_support.rs",
+    "exclude-globs": "src/test_support/**",
     "extra-args": "--all-features",
 }
 

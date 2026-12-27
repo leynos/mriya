@@ -10,7 +10,7 @@ use super::{
 };
 
 #[rstest]
-fn run_remote_reports_missing_exit_code(
+fn run_remote_reports_missing_completion_as_transport_failure(
     base_sync_config: mriya::sync::SyncConfig,
     networking: mriya::InstanceNetworking,
 ) {
@@ -19,9 +19,12 @@ fn run_remote_reports_missing_exit_code(
 
     let syncer = Syncer::new(base_sync_config, runner).expect("config should be valid");
 
-    let output = syncer
+    let error = syncer
         .run_remote(&networking, "echo ok")
-        .expect("missing exit code should now be propagated");
+        .expect_err("a missing exit status cannot verify a workload result");
 
-    assert!(output.exit_code.is_none());
+    assert!(
+        matches!(error, mriya::sync::SyncError::Transport { .. }),
+        "expected a transport failure, got {error:?}"
+    );
 }

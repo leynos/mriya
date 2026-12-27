@@ -28,6 +28,8 @@ pub(super) fn create_instance_volume(
         volume_type: String::from("b_ssd"),
         size,
         attached_to: None,
+        tags: Vec::new(),
+        project: String::new(),
     };
     state.instance_volumes.insert(id, volume.clone());
     Response::json(
@@ -69,6 +71,21 @@ fn list_volume_page(
                 .collect::<Vec<_>>(),
         }),
     )
+}
+
+/// Replaces an Instances API volume's tags.
+pub(super) fn patch_instance_volume(
+    state: &mut FakeState,
+    id: &str,
+    request: &Request,
+) -> Response {
+    let tags = request_tags(request);
+    let Some(volume) = state.instance_volumes.get_mut(id) else {
+        return Response::error(404, "no such volume");
+    };
+    volume.tags = tags;
+    let render = volume_json(volume, is_attached(volume, &state.servers));
+    Response::json(200, &json!({ "volume": render }))
 }
 
 /// Returns one Instances API volume.
@@ -115,6 +132,16 @@ pub(super) fn get_ip(state: &FakeState, id: &str) -> Response {
     )
 }
 
+/// Replaces a public IP's tags.
+pub(super) fn patch_ip(state: &mut FakeState, id: &str, request: &Request) -> Response {
+    let tags = request_tags(request);
+    let Some(ip) = state.ips.get_mut(id) else {
+        return Response::error(404, "no such ip");
+    };
+    ip.tags = tags;
+    Response::json(200, &json!({ "ip": ip_json(ip) }))
+}
+
 /// Deletes one IP.
 pub(super) fn delete_ip(state: &mut FakeState, id: &str) -> Response {
     match state.ips.remove(id) {
@@ -133,6 +160,30 @@ pub(super) fn list_block_volumes(state: &FakeState, request: &Request) -> Respon
     )
 }
 
+/// Replaces a Block Storage volume's tags.
+pub(super) fn patch_block_volume(state: &mut FakeState, id: &str, request: &Request) -> Response {
+    let tags = request_tags(request);
+    let Some(volume) = state.block_volumes.get_mut(id) else {
+        return Response::error(404, "no such block volume");
+    };
+    volume.tags = tags;
+    Response::json(200, &block_volume_json(volume))
+}
+
+/// Extracts the replacement tag list from a PATCH body.
+fn request_tags(request: &Request) -> Vec<String> {
+    request
+        .body
+        .get("tags")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
 /// Serializes one Block Storage volume.
 fn block_volume_json(volume: &FakeVolume) -> Value {
     json!({
@@ -140,6 +191,8 @@ fn block_volume_json(volume: &FakeVolume) -> Value {
         "zone": volume.zone,
         "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
         "size": volume.size,
+        "project_id": if volume.project.is_empty() { Value::Null } else { Value::String(volume.project.clone()) },
+        "tags": volume.tags,
     })
 }
 
@@ -201,12 +254,12 @@ pub(super) fn volume_json(volume: &FakeVolume, attached: bool) -> Value {
         "zone": volume.zone,
         // The provider reports an absent project as `null`, so the decoder
         // must read it as omitted rather than failing an attached volume.
-        "project": null,
+        "project": if volume.project.is_empty() { Value::Null } else { Value::String(volume.project.clone()) },
         "volume_type": volume.volume_type,
         "size": volume.size,
         "state": if attached { "attached" } else { "available" },
         "server": server,
-        "tags": [],
+        "tags": volume.tags,
     })
 }
 
@@ -216,5 +269,8 @@ pub(super) fn ip_json(ip: &FakeIp) -> Value {
         "id": ip.id,
         "address": ip.address,
         "dynamic": ip.dynamic,
+        "tags": ip.tags,
+        "project": if ip.project.is_empty() { Value::Null } else { Value::String(ip.project.clone()) },
+        "zone": if ip.zone.is_empty() { Value::Null } else { Value::String(ip.zone.clone()) },
     })
 }

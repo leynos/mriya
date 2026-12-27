@@ -164,15 +164,40 @@ Use `mriya run -- <command>` to provision a VM, sync the working tree, and run
 the provided command over SSH. Output streams live to the local terminal using
 the system `ssh` client and the configured `rsync` binary. When teardown
 succeeds, the CLI exits with the remote command's status code; a teardown
-failure exits 1 and reports the teardown error together with the remote status
-it preserved. Two less common cases are different. When a remote command is
-killed by a signal, the status depends on how the remote shell ran it: with the
-default cache-routing preamble the shell forks and reports 128 plus the signal
-number (143 for `SIGTERM`, 139 for `SIGSEGV`), and Mriya returns that
-unchanged; when the shell instead replaces itself with the command, OpenSSH
-reports 255, and Mriya returns 255. If the local `ssh` process itself ends
-without an exit status — for example, because a signal terminates it — Mriya
-exits with code 1 and reports the missing status.
+failure after a run that was not stopped exits 1 and reports the teardown error
+together with the remote status it preserved.
+
+A run has one finite work budget covering allocation through workload
+completion, with a separate 120-second budget for teardown. The default is one
+hour (3,600 seconds). Set it with `--timeout-seconds SECONDS`,
+`MRIYA_RUN_TIMEOUT_SECONDS`, or `[run].timeout_seconds` in `mriya.toml`, in
+that order of precedence. Existing phase limits still apply when they are
+shorter than the run budget. A value of zero, or one that cannot be represented
+as a deadline, is rejected before any provider request.
+
+The workload runs inside a child shell that emits a per-invocation completion
+record after it exits. Mriya accepts a remote status only when SSH itself
+succeeded and exactly one matching record arrived. That lets a workload's own
+exit status of 255 remain distinct from OpenSSH's transport status of 255, and
+it means a disconnect, a missing record, or a malformed record is reported as
+an infrastructure transport failure with exit status 255. The completion record
+is withheld from displayed stderr, while the workload's own output is
+preserved. Readiness probes, cache mounts, and cloud-init checks use raw SSH
+and do not use this protocol.
+
+Direct SSH and rsync's `--rsh` share keepalive options: `ConnectTimeout=10`,
+`ServerAliveInterval=15`, and `ServerAliveCountMax=3`. They reuse the existing
+identity, host-key, and port settings.
+
+Local signal and timeout outcomes use conventional statuses: 130 for `SIGINT`,
+143 for `SIGTERM`, and 124 for the run budget expiring. A verified remote exit
+keeps its numeric value even if it collides with one of those values, and a
+transport failure uses 255. The CLI labels infrastructure outcomes on stderr so
+a remote status can be told apart from a stop. A run killed by a remote signal
+still reports the status its remote shell or workload returned (for example,
+143 for `SIGTERM` or 139 for `SIGSEGV`, or 255 from a shell that replaces
+itself with the command and exits through that path), because that status was
+verified through the completion record rather than guessed.
 
 To override the Scaleway instance type or image for a single run, pass
 `--instance-type` and/or `--image`:
@@ -568,7 +593,10 @@ run owns the allocation, rather than looking for a bare volume. The
 reference. The tag-scoped janitor belongs to the live test suite: it deletes
 each tagged server, then that server's implicit root volume (an SBS root
 included), then the tagged volumes, and it does not sweep resources a run
-created outside that test run; see
+created outside that test run. The production `mriya-janitor --production` mode
+described under [Production expiry sweep](#production-expiry-sweep) sweeps only
+expired production-tagged resources in explicitly configured projects and
+zones; see
 [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
@@ -1016,12 +1044,17 @@ those fields is unusable six months later and misleading immediately.
 Each `mriya run` and `mriya init` records every allocation it makes in an
 ownership ledger, and persists that ledger to a journal before the provider can
 create anything. Cleanup works from the ledger rather than from one server
-handle, and it verifies the state it leaves behind. The guarantee covers
-resolved outcomes only: a future cancelled at an await, a panic, or a process
-signal can end the scope before cleanup runs, and a provider that deletes a
-resource for its own reasons is not observable here. A teardown that resolves
-successfully is only as strong as the backend's contract that the provider
-confirmed the resource is gone.
+handle, and it verifies the state it leaves behind. `mriya run` installs its
+signal supervisor before the first allocation request, so a first `SIGINT` or
+`SIGTERM` records a stop, stops admission to new work, and lets the run reach
+teardown instead of dropping the lifecycle future. A second signal can force an
+exit after one bounded attempt to stop the active local process group and
+prints the residual resource identifiers; the scheduled production sweep is the
+backstop for a process that dies unreported. A panic, a provider that deletes a
+resource for its own reasons, or a client killed abruptly before teardown still
+needs the sweep or `mriya recover`, because those events are not observable
+here. A teardown that resolves successfully is only as strong as the backend's
+contract that the provider confirmed the resource is gone.
 
 - **Owned** resources — the server, the root volume its create response
   reported, a cache volume `init` created, and every public address the create
@@ -1283,11 +1316,91 @@ and retry.
 
 #### Cancellation
 
-`SIGINT` (Ctrl+C) and `SIGTERM` cancel the run. Mriya stops the SSH children it
-started, runs the same ownership-aware cleanup, and exits with the conventional
-signal status — 130 for `SIGINT`, 143 for `SIGTERM` — when cleanup completed. A
-second signal stops cleanup early and leaves the journal for `mriya recover`;
-the exit status is then 1 because the resources may remain.
+`SIGINT` (Ctrl+C), `SIGTERM`, and the run timeout stop a run. Mriya stops the
+local rsync and SSH process groups it started — including descendants holding
+their output pipes — runs the same ownership-aware cleanup with its separate
+120-second budget, and exits with the conventional status: 130 for `SIGINT`,
+143 for `SIGTERM`, and 124 for a timeout, when cleanup completed. The first
+signal records the stop reason and lets the run reach teardown; cleanup is not
+aborted by dropping an in-flight request. A second signal makes one bounded
+attempt to stop the active local process group, prints the first stop reason,
+run tag, project, zone, and known residual resource identifiers to stderr, and
+exits with the first stop status. Teardown has its own budget, so a second
+signal during teardown may force that exit while the first signal leaves
+cleanup running and keeps the first status. When teardown reports a failure or
+residual resource after a stop, the CLI still exits with that stop status, and
+the message names the identifiers that may remain together with the journal
+path for `mriya recover`. A teardown failure after a run that was not stopped
+exits 1.
+
+Every production run generates a UUID before allocation and tags the server,
+its root volume, and any dynamic public address with the exact run tag
+(`mriya-run-<uuid>`) and an absolute expiry tag
+(`mriya-expires-<unix-seconds>`) derived from the run budget. An independently
+scheduled `mriya-janitor --production` sweep uses those tags to remove
+resources left by a dead client; its deployment and operator recovery are
+covered in the next section.
+
+#### Production expiry sweep
+
+The default `mriya-janitor` mode belongs to the live test suite and deletes
+resources tagged for one `MRIYA_TEST_RUN_ID` through the `scw` CLI. Production
+runs need a sweep that works when the client, its journal, and the guest are
+all gone. `mriya-janitor --production` is that sweep.
+
+Run it once per minute on an always-on runner that is independent of the CLI
+and of the target VM, under a monitored scheduler. The scheduler must alert
+when a run fails or is missed; the sweep itself also prints an alert and a
+missed-window line to stderr when a pass leaves residual resources or overruns
+its interval. A one-shot pass exits non-zero and reports residual resources
+when cleanup is not clean.
+
+<!-- tested-example: production-janitor-invocation -->
+```bash
+mriya-janitor --production \
+  --project-id "$SCW_DEFAULT_PROJECT_ID" \
+  --zone fr-par-1 \
+  --secret-key "$SCW_SECRET_KEY" \
+  --interval-seconds 60
+```
+
+`--project-id` and `SCW_DEFAULT_PROJECT_ID` select the one project the sweep
+may inspect. `--zone` may be repeated or comma-separated and bounds discovery
+to those zones. `--secret-key` (or `SCW_SECRET_KEY`) must be a project-scoped
+Scaleway API key allowed to list, tag, stop, and delete instances, volumes,
+block volumes, and public IPs in those zones. The sweep never lists a whole
+organization, never deletes by project alone, and never guesses volume
+ownership; it requires the exact production tag pair from a resource and
+re-reads fresh provider state before acting. It selects an expired resource
+only after the 120-second cleanup grace that follows its expiry tag. The
+presentation, inventory, and deletion logic is the same ownership-aware cleanup
+used by `mriya run`: a server is powered off and confirmed stopped, persistent
+cache volumes are detached and verified absent from attachment before a server
+is deleted, owned root and dynamic-address resources are deleted and verified
+absent, and an already-absent resource counts as success. Repeated sweeps are
+idempotent, and one failed run does not stop the sweep of the remaining runs.
+
+The sweep never changes the cloud-init payload and never gives Scaleway
+credentials to the guest. A retained cache volume is preserved, not deleted.
+Resources that are untagged, carry only one production tag or malformed tags,
+belong to another project, are tagged for the test-run mode, or have not yet
+expired are ignored. If listing one resource kind fails in a zone, the sweep
+reports the failure and continues with the kinds it can read; if the provider
+is unavailable, the sweep reports the failure and retries on its next scheduled
+pass, so billing can continue for the outage interval until the sweep again has
+provider access. Keep the scheduler monitored for missed passes so that
+interval is visible.
+
+To recover an individual run by exact tag, look for resources in the configured
+project and zones carrying `mriya-run-<uuid>` and its matching
+`mriya-expires-<unix-seconds>` tag, then either let the production sweep remove
+them once expired or remove them through the provider console after confirming
+the tag pair. If a `mriya recover` journal still exists on the host, replay it
+first; the sweep is a backstop, not a substitute for the journal. Never delete
+a volume attached to a server by hand before detaching it, and confirm both the
+compute and independently billable storage and address resources are gone: the
+disappearance of a server or a guest shutdown does not prove that owned storage
+or a dynamic address stopped billing.
 
 #### Limits of the verification
 
@@ -1301,7 +1414,8 @@ repository. Treat them as the check to run before relying on cleanup for an
 account with resources you care about.
 
 The janitor used by the live test suite remains tag-scoped to one test run and
-does not cover resources created outside it.
+does not sweep resources created outside it, unless you run it with
+`--production`.
 
 ### Concurrency
 

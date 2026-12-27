@@ -2,10 +2,17 @@
 
 use rstest::rstest;
 
-use super::super::{
-    RemoteCommandOutput,
-    remote_command::{release_cache_command, remote_status_detail},
+use super::{
+    super::{
+        RemoteCommandOutput,
+        SyncConfig,
+        SyncError,
+        Syncer,
+        remote_command::{release_cache_command, remote_status_detail},
+    },
+    fixtures::{base_config, networking},
 };
+use crate::{backend::InstanceNetworking, test_support::ScriptedRunner};
 
 #[rstest]
 #[case("/mriya", "sync; if mountpoint -q /mriya; then sudo umount /mriya; fi")]
@@ -38,4 +45,22 @@ fn remote_status_detail_describes_every_outcome(
         stderr: stderr.to_owned(),
     };
     assert_eq!(remote_status_detail(&output), expected);
+}
+
+#[rstest]
+fn run_remote_without_a_completion_record_is_a_transport_failure(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_missing_exit_code();
+    let syncer = Syncer::new(base_config, runner).expect("the config should validate");
+    let error = syncer
+        .run_remote(&networking, "echo ok")
+        .expect_err("a missing completion record cannot verify a status");
+
+    assert!(
+        matches!(error, SyncError::Transport { .. }),
+        "expected a transport failure, got {error:?}"
+    );
 }

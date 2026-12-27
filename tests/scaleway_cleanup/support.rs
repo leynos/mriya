@@ -200,9 +200,13 @@ pub(super) fn classify_backend_error(error: &ScalewayBackendError) -> LiveOutcom
 /// skip.
 fn carries_cleanup(error: &mriya::RunError<ScalewayBackendError>) -> bool {
     match error {
-        mriya::RunError::Cleanup { .. } | mriya::RunError::Teardown { .. } => true,
+        mriya::RunError::Cleanup { .. }
+        | mriya::RunError::Teardown { .. }
+        | mriya::RunError::TeardownRetained { .. } => true,
         mriya::RunError::Cancelled(cancelled) => cancelled.cleanup.is_some(),
         mriya::RunError::Provision(_)
+        | mriya::RunError::Stopped { .. }
+        | mriya::RunError::Transport { .. }
         | mriya::RunError::Wait { .. }
         | mriya::RunError::SshReadiness { .. }
         | mriya::RunError::BootstrapTimeout { .. }

@@ -8,10 +8,18 @@
 
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
-    backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{
+        Backend,
+        BackendFuture,
+        InstanceHandle,
+        InstanceNetworking,
+        InstanceRequest,
+        ReadinessWait,
+    },
     boot_volume::BootVolumePlan,
     cleanup::{CleanupFailure, CleanupReport},
     ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
+    run_control::RunControl,
     volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
@@ -36,12 +44,18 @@ impl Backend for ScalewayBackend {
             // scope. A mismatch would create a server the journal cannot find,
             // so it is refused before the catalogue or any provider request.
             ensure_request_scope(request, ledger)?;
+            if let Some(reason) = self.work_stopped_reason() {
+                return Err(ScalewayBackendError::Stopped(reason));
+            }
 
             // Resolve once per create: the plan and the image ID come from the
             // same reading of the catalogue. A separate preflight reads again,
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
+            if let Some(reason) = self.work_stopped_reason() {
+                return Err(ScalewayBackendError::Stopped(reason));
+            }
 
             // Nothing has been created yet, so the journal's in-flight marker
             // is written only once the request is about to be sent.
@@ -89,6 +103,17 @@ impl Backend for ScalewayBackend {
         })
     }
 
+    fn wait_for_ready_controlled<'a>(
+        &'a self,
+        handle: &'a InstanceHandle,
+        budget: std::time::Duration,
+        control: &'a RunControl,
+    ) -> BackendFuture<'a, ReadinessWait, Self::Error> {
+        Box::pin(
+            async move { Self::wait_for_ready_controlled(self, handle, budget, control).await },
+        )
+    }
+
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async move {
             use crate::bench::lifecycle::LifecycleEvent;
@@ -129,7 +154,30 @@ impl Backend for ScalewayBackend {
         &'a self,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
-        Box::pin(async move { super::cleanup::cleanup_ledger(self, ledger).await })
+        Box::pin(async move {
+            let backend = self.without_work_deadline();
+            super::cleanup::cleanup_ledger(&backend, ledger).await
+        })
+    }
+
+    fn cleanup_until<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+        deadline: Option<std::time::Instant>,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        Box::pin(async move {
+            // Clamp provider polling waits to the teardown budget so a wait
+            // for a server to stop or disappear cannot outlive it. Cleanup's
+            // cooperative deadline stops new work; this keeps any single
+            // reconciliation or power-off wait bounded by the same budget.
+            let mut backend = self.without_work_deadline();
+            if let Some(teardown_deadline) = deadline {
+                let remaining =
+                    teardown_deadline.saturating_duration_since(std::time::Instant::now());
+                backend.wait_timeout = backend.wait_timeout.min(remaining);
+            }
+            super::cleanup::cleanup_ledger_until(&backend, ledger, deadline).await
+        })
     }
 }
 

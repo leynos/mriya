@@ -11,6 +11,7 @@ mod invocation_steps;
 mod mount_observation;
 
 mod cleanup_signal;
+mod controlled_stop;
 mod owned_execution;
 mod reporting;
 mod rsync_operands;

@@ -286,7 +286,7 @@ impl ScalewayBackend {
         self.http_client
             .request(method, url)
             .header("X-Auth-Token", &self.config.secret_key)
-            .timeout(super::HTTP_TIMEOUT)
+            .timeout(self.request_timeout())
     }
 
     /// Reads one instance through the substitutable HTTP boundary.

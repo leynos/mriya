@@ -51,6 +51,8 @@ mod boot_plan_defaults;
 
 mod cache_family;
 
+mod cancelled_create;
+
 mod cleanup_ambiguous_attachment;
 
 mod cleanup_detach_verification;
@@ -154,6 +156,9 @@ mod create_workflow;
 
 mod decode;
 mod decode_cleanup;
+mod expiry_sweep;
+mod expiry_sweep_delete;
+mod expiry_sweep_support;
 
 mod image;
 

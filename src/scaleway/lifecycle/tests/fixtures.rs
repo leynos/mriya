@@ -208,6 +208,9 @@ pub(crate) fn backend_fixture() -> ScalewayBackend {
         wait_timeout: Duration::from_secs(5),
         http_client: super::super::default_http_client(),
         lifecycle_sink: None,
+        run_identity: None,
+        control: None,
+        enforce_work_deadline: true,
     }
 }
 

@@ -21,6 +21,9 @@ pub enum ScalewayBackendError {
     /// Raised when a request is missing a required field.
     #[error("invalid instance request: {0}")]
     Validation(String),
+    /// Raised when the shared run control stopped before a mutation.
+    #[error("run stopped: {0}")]
+    Stopped(crate::run_control::StopReason),
     /// Raised when the requested image label cannot be resolved.
     #[error("image '{label}' (arch {arch}) not found in zone {zone}")]
     ImageNotFound {

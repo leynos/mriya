@@ -23,6 +23,7 @@ mod addresses;
 mod reconcile;
 mod root_evidence;
 mod server;
+mod teardown;
 
 use addresses::{address_retention, clean_owned_ips};
 use reconcile::{reconcile_missing_server, reconcile_missing_volume};
@@ -81,6 +82,24 @@ pub(in crate::scaleway) async fn cleanup_ledger<P: CleanupProvider>(
     cleanup_ledger_with(provider, ledger, &AmbientProtection).await
 }
 
+/// Removes every owned resource, stopping new work once `deadline` passes.
+///
+/// The budget is cooperative: a provider request already in flight is awaited
+/// to its bounded response, and resources not reached are reported residual
+/// rather than abandoned.
+///
+/// # Errors
+///
+/// Returns [`CleanupFailure`] naming the residual resources and the causes
+/// that prevented verification.
+pub(in crate::scaleway) async fn cleanup_ledger_until<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    deadline: Option<std::time::Instant>,
+) -> Result<CleanupReport, CleanupFailure> {
+    cleanup_ledger_inner(provider, ledger, &AmbientProtection, deadline).await
+}
+
 /// Removes every owned resource using an injected volume protection.
 ///
 /// # Errors
@@ -92,7 +111,18 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     ledger: &ResourceLedger,
     protection: &impl VolumeProtection,
 ) -> Result<CleanupReport, CleanupFailure> {
+    cleanup_ledger_inner(provider, ledger, protection, None).await
+}
+
+/// Shared cleanup implementation with an optional cooperative deadline.
+async fn cleanup_ledger_inner<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    protection: &impl VolumeProtection,
+    deadline: Option<std::time::Instant>,
+) -> Result<CleanupReport, CleanupFailure> {
     let mut acc = CleanupAccumulator::new(ledger.scope().project_id);
+    acc.set_deadline(deadline);
 
     reconcile_missing_server(provider, ledger, &mut acc).await;
     reconcile_missing_volume(provider, ledger, &mut acc).await;
@@ -137,6 +167,10 @@ async fn resolve_reported_root<P: CleanupProvider>(
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
 ) -> bool {
+    if acc.deadline_expired() {
+        acc.add_cause("teardown budget expired before the reported root was settled");
+        return false;
+    }
     apply_reported_root(ledger, acc, settle_reported_root(provider, ledger).await)
 }
 
@@ -212,6 +246,10 @@ async fn clean_owned_servers<P: CleanupProvider>(
                 "the server is retained while a reported public address is unaccounted for",
             );
         }
+        if acc.deadline_expired() {
+            acc.budget_expired(server);
+            continue;
+        }
         clean_owned_server(provider, &server, ledger, acc).await;
     }
 }
@@ -245,6 +283,10 @@ async fn verify_preserved<P: CleanupProvider>(
         .collect::<Vec<_>>();
 
     for resource in preserved {
+        if acc.deadline_expired() {
+            acc.budget_expired(resource);
+            continue;
+        }
         match volume_state(provider, &resource, &acc.project_id).await {
             Ok(VolumeState::Detached) => acc.preserved(resource),
             Ok(VolumeState::AttachedTo(server)) => acc.add(

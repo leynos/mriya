@@ -36,7 +36,24 @@ use super::{CommandRunner, Syncer};
 use crate::{
     backend::InstanceNetworking,
     readiness::{AccessReadiness, AccessReadinessFailure},
+    run_control::{RunControl, StopReason},
 };
+
+/// The environment and optional shared control for a readiness call.
+pub(crate) struct ReadinessCall<'a, E: Env + ?Sized> {
+    /// Environment supplying `HOME` for a `~/` identity.
+    pub(crate) env: &'a E,
+    /// Shared run control when the call belongs to a controlled run.
+    pub(crate) control: Option<&'a RunControl>,
+}
+
+/// Why a controlled authenticated-readiness wait did not complete.
+pub(crate) enum ControlledReadinessFailure {
+    /// The run control recorded a stop before authentication completed.
+    Stopped(StopReason),
+    /// Authentication did not succeed before the readiness budget expired.
+    Failure(AccessReadinessFailure),
+}
 
 impl<R: CommandRunner> Syncer<R> {
     /// Waits until the configured user can authenticate over SSH.
@@ -122,5 +139,32 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<(), SshReadinessError> {
         self.run_readiness_gate_with_policy_and_env(networking, policy, env)
             .await
+    }
+
+    /// Waits for authentication under an optional shared run control.
+    ///
+    /// A stop recorded on `control` ends the gate before another probe or
+    /// retry wait begins and is reported as
+    /// [`ControlledReadinessFailure::Stopped`]; authentication failures keep
+    /// their existing diagnostic.
+    pub(crate) async fn wait_for_authenticated_ssh_controlled_with_env<E: Env + ?Sized>(
+        &self,
+        networking: &InstanceNetworking,
+        readiness: AccessReadiness,
+        call: &ReadinessCall<'_, E>,
+    ) -> Result<(), ControlledReadinessFailure> {
+        let policy = SshReadinessPolicy::new(DEFAULT_SSH_READINESS_INTERVAL, readiness.budget());
+        match self
+            .run_readiness_gate_controlled(networking, policy, call)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(gate::GateError::Stopped(reason)) => {
+                Err(ControlledReadinessFailure::Stopped(reason))
+            }
+            Err(gate::GateError::Readiness(error)) => {
+                Err(ControlledReadinessFailure::Failure(error.into()))
+            }
+        }
     }
 }

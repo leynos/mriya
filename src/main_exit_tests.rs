@@ -9,7 +9,9 @@ use mriya::{
     RunError,
     ScalewayBackendError,
     Signal,
+    SyncError,
     init::InitRecovery,
+    run_control::StopReason,
 };
 use rstest::rstest;
 
@@ -102,6 +104,64 @@ fn run_exit_code_reports_only_a_clean_cancellation(
     #[case] expected: i32,
 ) {
     assert_eq!(run_exit_code(&error), expected);
+}
+
+/// Builds a controlled stop failure.
+fn stopped(reason: StopReason) -> RunError<ScalewayBackendError> {
+    RunError::Stopped {
+        reason,
+        message: String::from("stopped"),
+    }
+}
+
+/// Builds an unverified workload transport failure.
+fn transport_failure() -> RunError<ScalewayBackendError> {
+    RunError::Transport {
+        message: String::from("completion record missing"),
+        source: SyncError::Transport {
+            message: String::from("completion record missing"),
+        },
+    }
+}
+
+/// Wraps `primary` in a cleanup failure so the precedence stays visible.
+fn with_failed_cleanup(primary: RunError<ScalewayBackendError>) -> RunError<ScalewayBackendError> {
+    RunError::Cleanup {
+        failure: Box::new(RunCleanupFailure {
+            primary: Some(Box::new(primary)),
+            output: None,
+            cleanup: Some(CleanupFailure::new()),
+            cleanup_verified: false,
+            recovery: None,
+            interrupted: false,
+            signal: None,
+            warnings: Vec::new(),
+        }),
+    }
+}
+
+#[rstest]
+#[case::sigint(stopped(StopReason::Interrupted), 130)]
+#[case::sigterm(stopped(StopReason::Terminated), 143)]
+#[case::timeout(stopped(StopReason::TimedOut), 124)]
+#[case::transport(transport_failure(), 255)]
+#[case::stopped_with_residual(stopped_cleanup(StopReason::Interrupted), 130)]
+#[case::transport_with_residual(transport_cleanup(), 255)]
+fn run_exit_code_keeps_infrastructure_statuses(
+    #[case] error: RunError<ScalewayBackendError>,
+    #[case] expected: i32,
+) {
+    assert_eq!(run_exit_code(&error), expected);
+}
+
+/// A stopped run whose cleanup reported residual resources.
+fn stopped_cleanup(reason: StopReason) -> RunError<ScalewayBackendError> {
+    with_failed_cleanup(stopped(reason))
+}
+
+/// A transport failure whose cleanup also reported residual resources.
+fn transport_cleanup() -> RunError<ScalewayBackendError> {
+    with_failed_cleanup(transport_failure())
 }
 
 #[rstest]

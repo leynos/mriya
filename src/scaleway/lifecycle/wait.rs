@@ -19,7 +19,7 @@ use super::{
 use crate::backend::{InstanceHandle, InstanceNetworking};
 
 /// Limit for a single TCP connection attempt when probing SSH readiness.
-const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl ScalewayBackend {
     /// Maps the selected provider instance into the snapshot used by lifecycle

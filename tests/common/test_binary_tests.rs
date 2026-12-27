@@ -1,8 +1,14 @@
 //! Verifies Cargo output handling and the selected test binary.
 
-use std::{process::Command, sync::mpsc, thread, time::Duration};
+use std::{ffi::OsStr, path::Path, process::Command, sync::mpsc, thread, time::Duration};
 
-use super::{BuildError, build_binary_with_command, executable_from_cargo_messages};
+use super::{
+    BuildError,
+    CALLING_BUILD_VARIABLES,
+    build_binary_with_command,
+    configure_build_command,
+    executable_from_cargo_messages,
+};
 
 /// Creates one valid JSON artefact line using Cargo's exact protocol reason.
 fn artefact_message(name: &str, kind: &[&str], executable: &str) -> String {
@@ -19,6 +25,41 @@ fn shell_command(script: &str) -> Command {
     let mut command = Command::new("sh");
     command.args(["-c", script]);
     command
+}
+
+/// Checks that the nested build runs offline in the repository root and
+/// removes every Cargo variable inherited from the calling build.
+///
+/// Those variables reach dependency build scripts, whose
+/// `rerun-if-env-changed` fingerprints would otherwise differ from the warmed
+/// workspace build and force a cold rebuild of the TLS and HTTP stack.
+#[test]
+fn nested_build_removes_the_calling_build_variables_and_runs_offline() {
+    let mut command = Command::new(env!("CARGO"));
+    let _configured = configure_build_command(&mut command);
+
+    assert_eq!(
+        command.get_current_dir(),
+        Some(Path::new(env!("CARGO_MANIFEST_DIR")))
+    );
+    let expected_args: Vec<&OsStr> = [
+        "build",
+        "--bin",
+        "mriya",
+        "--message-format=json-render-diagnostics",
+    ]
+    .map(OsStr::new)
+    .to_vec();
+    assert_eq!(command.get_args().collect::<Vec<_>>(), expected_args);
+
+    let environment: Vec<_> = command.get_envs().collect();
+    assert!(environment.contains(&(OsStr::new("CARGO_NET_OFFLINE"), Some(OsStr::new("true")))));
+    for variable in CALLING_BUILD_VARIABLES {
+        assert!(
+            environment.contains(&(OsStr::new(variable), None)),
+            "{variable} must be removed from the nested build"
+        );
+    }
 }
 
 /// Emits stderr beyond pipe capacity before a valid artefact record and

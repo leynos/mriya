@@ -46,7 +46,7 @@ pub(in crate::scaleway) struct ServerModel {
     #[serde(default)]
     pub(in crate::scaleway) zone: String,
     /// Project that owns the server.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) project: String,
     /// Provider-reported state, such as `running` or `stopped`.
     #[serde(default)]
@@ -191,6 +191,15 @@ pub(in crate::scaleway) struct PublicIpModel {
     /// Whether the provider treats this as a dynamic address.
     #[serde(default)]
     pub(in crate::scaleway) dynamic: bool,
+    /// Tags attached to the address.
+    #[serde(default)]
+    pub(in crate::scaleway) tags: Vec<String>,
+    /// Project that owns the address, when the provider reports it.
+    #[serde(default, deserialize_with = "super::null_as_default")]
+    pub(in crate::scaleway) project: String,
+    /// Zone that holds the address, when the provider reports it.
+    #[serde(default, deserialize_with = "super::null_as_default")]
+    pub(in crate::scaleway) zone: String,
 }
 
 /// Response wrapper for a single IP.
@@ -284,10 +293,10 @@ pub(in crate::scaleway) struct BlockVolumeModel {
     #[serde(default)]
     pub(in crate::scaleway) status: String,
     /// Zone that holds the volume.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) zone: String,
     /// Project that owns the volume.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) project_id: String,
     /// Tags attached to the volume.
     #[serde(default)]

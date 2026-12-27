@@ -180,9 +180,15 @@ impl ScalewayBackend {
             .await
             .map_err(|error| fail(error, &handle))?;
         handle.boot_volume = Some(allocation);
+        if self.work_stopped_reason().is_some() {
+            return Ok(handle);
+        }
 
         self.attach_cache_for_request(request, &handle, ledger)
             .await?;
+        if self.work_stopped_reason().is_some() {
+            return Ok(handle);
+        }
 
         let zone = crate::scaleway::types::Zone::from(request.zone.as_str());
         if let Err(power_error) = self.power_on_if_needed(&zone, &server.snapshot_ref()).await {

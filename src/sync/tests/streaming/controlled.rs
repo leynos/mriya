@@ -1,0 +1,189 @@
+//! Real-child tests for the controlled process runner.
+//!
+//! Each case starts a real shell through `StreamingCommandRunner`, waits for a
+//! ready marker written by a descendant that holds the inherited stderr pipe,
+//! and then records the stop on a shared `RunControl`. The assertions cover the
+//! bounded return, the typed error, and the disappearance of the recorded
+//! child and descendant process identifiers.
+
+use std::{
+    ffi::OsString,
+    time::{Duration, Instant},
+};
+
+use tempfile::TempDir;
+
+use super::super::controlled_helpers::{read_pid, wait_for_file, wait_for_pid_gone};
+use crate::{
+    run_control::RunControl,
+    sync::{CommandRunner as _, ControlledCommand, StreamingCommandRunner, SyncError},
+};
+
+/// Builds a script whose leader spawns a descendant that records its PID,
+/// writes a ready marker while holding stderr open, and sleeps.
+fn holding_descendant_script(marker: &TempDir) -> (String, std::path::PathBuf, std::path::PathBuf) {
+    let ready = marker.path().join("ready");
+    let child_pid = marker.path().join("child.pid");
+    let script = format!(
+        "sh -c 'printf %s $$ > \"$0\"; printf ready > \"$1\"; sleep 60' \
+         \"{pids}\" \"{ready}\" & wait",
+        pids = child_pid.display(),
+        ready = ready.display(),
+    );
+    (script, ready, child_pid)
+}
+
+/// Returns an instant a millisecond in the past.
+fn past_deadline() -> Instant {
+    Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .expect("the instant stays representable")
+}
+
+/// A stop recorded while a descendant holds the output pipe bounds the return,
+/// returns `Cancelled`, and leaves neither process alive.
+#[test]
+fn a_stop_bounds_a_run_and_removes_a_descendant_holding_the_pipe() {
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let (script, ready, child_pid) = holding_descendant_script(&sandbox);
+    let control = RunControl::new();
+    let stop_control = control.clone();
+    let stopper = std::thread::spawn(move || {
+        let observed = wait_for_file(&ready, Duration::from_secs(5));
+        let _recorded = stop_control.request_stop(crate::run_control::StopReason::Interrupted);
+        observed
+    });
+    let runner = StreamingCommandRunner::default();
+    let started = Instant::now();
+
+    let result = runner.run_controlled(
+        &ControlledCommand {
+            program: "sh",
+            args: &[OsString::from("-c"), OsString::from(script)],
+            deadline: None,
+        },
+        &control,
+    );
+    let elapsed = started.elapsed();
+    let observed = stopper.join().expect("the stopper thread should finish");
+
+    assert!(observed, "the descendant must write its ready marker");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the controlled run must return promptly, took {elapsed:?}"
+    );
+    match result {
+        Err(SyncError::Cancelled { .. }) => {}
+        other => panic!("expected SyncError::Cancelled, got {other:?}"),
+    }
+    let descendant = read_pid(&child_pid);
+    wait_for_pid_gone(descendant);
+}
+
+/// An expired per-call deadline stops the group and removes the descendant.
+#[test]
+fn a_deadline_stops_the_group_and_removes_the_descendant() {
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let (script, _ready, child_pid) = holding_descendant_script(&sandbox);
+    let control = RunControl::new();
+    let runner = StreamingCommandRunner::default();
+    let deadline = Instant::now() + Duration::from_millis(250);
+
+    let result = runner.run_controlled(
+        &ControlledCommand {
+            program: "sh",
+            args: &[OsString::from("-c"), OsString::from(script)],
+            deadline: Some(deadline),
+        },
+        &control,
+    );
+
+    match result {
+        Err(SyncError::DeadlineExceeded { .. }) => {}
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+    if child_pid.is_file() {
+        let descendant = read_pid(&child_pid);
+        wait_for_pid_gone(descendant);
+    }
+}
+
+/// A stop recorded before the child starts means no process is spawned.
+#[test]
+fn an_already_recorded_stop_spawns_no_child() {
+    let control = RunControl::new();
+    let _recorded = control.request_stop(crate::run_control::StopReason::Terminated);
+    let runner = StreamingCommandRunner::default();
+
+    let result = runner.run_controlled(
+        &ControlledCommand {
+            program: "/bin/true",
+            args: &[],
+            deadline: None,
+        },
+        &control,
+    );
+
+    match result {
+        Err(SyncError::Cancelled { reason, .. }) => {
+            assert_eq!(reason, crate::run_control::StopReason::Terminated);
+        }
+        other => panic!("expected SyncError::Cancelled, got {other:?}"),
+    }
+}
+
+/// An expired per-call deadline before spawn returns without starting a child.
+#[test]
+fn a_deadline_before_spawn_starts_no_child() {
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let marker = sandbox.path().join("spawned");
+    let script = format!("printf spawned > '{}'", marker.display());
+    let control = RunControl::new();
+    let runner = StreamingCommandRunner::default();
+    let deadline = past_deadline();
+
+    let result = runner.run_controlled(
+        &ControlledCommand {
+            program: "sh",
+            args: &[OsString::from("-c"), OsString::from(script)],
+            deadline: Some(deadline),
+        },
+        &control,
+    );
+
+    assert!(matches!(result, Err(SyncError::DeadlineExceeded { .. })));
+    assert!(
+        !marker.exists(),
+        "no child may run after the deadline passed"
+    );
+}
+
+/// An expired run deadline before spawn reports the recorded timeout without a child.
+#[test]
+fn a_control_timeout_before_spawn_starts_no_child() {
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let marker = sandbox.path().join("spawned");
+    let script = format!("printf spawned > '{}'", marker.display());
+    let control = RunControl::with_deadline(past_deadline());
+    let runner = StreamingCommandRunner::default();
+
+    let result = runner.run_controlled(
+        &ControlledCommand {
+            program: "sh",
+            args: &[OsString::from("-c"), OsString::from(script)],
+            deadline: None,
+        },
+        &control,
+    );
+
+    match result {
+        Err(SyncError::Cancelled { reason, .. }) => {
+            assert_eq!(reason, crate::run_control::StopReason::TimedOut);
+        }
+        other => panic!("expected SyncError::Cancelled, got {other:?}"),
+    }
+    assert!(
+        !marker.exists(),
+        "no child may run after the run timeout passed"
+    );
+}

@@ -10,6 +10,8 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+mod controlled;
+mod outcome;
 mod scratch;
 mod steps;
 
@@ -325,6 +327,9 @@ where
         &self,
         inputs: RunInputs<'_>,
     ) -> Result<(ObservedRun, Vec<RunWarning>), RunError<B::Error>> {
+        if let Some(control) = self.control.clone() {
+            return self.execute_controlled_observed(inputs, &control).await;
+        }
         let RunInputs {
             request,
             ledger,
@@ -357,7 +362,7 @@ where
                               _cause: TeardownCause|
                -> Result<(), RunTeardownError> {
             let networking = lock_state(&state).networking.clone();
-            let mut warnings = self.release_cache(request, networking.as_ref());
+            let mut warnings = self.release_cache_until(request, networking.as_ref(), None);
             let result = self.teardown_step(ledger, cancellation, &report).await;
             lock_state(&state).warnings.append(&mut warnings);
             result

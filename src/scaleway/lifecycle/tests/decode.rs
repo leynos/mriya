@@ -307,6 +307,7 @@ async fn a_blank_decoded_id_is_reconciled_by_tag(
         tag: &tag,
         scope: &scope,
         ledger: &ledger,
+        run_identity: None,
     };
     let (result, requests) = with_stub(
         backend_fixture,
@@ -358,6 +359,7 @@ async fn an_unsafe_decoded_id_is_reconciled_by_tag(
         tag: &tag,
         scope: &scope,
         ledger: &ledger,
+        run_identity: None,
     };
     let (result, requests) = with_stub(
         backend_fixture,

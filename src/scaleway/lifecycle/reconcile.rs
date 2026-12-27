@@ -91,7 +91,10 @@ impl ScalewayBackend {
             };
             match matches.as_slice() {
                 [] => {}
-                [server] => return Ok(Some(server.clone())),
+                [server] => {
+                    self.record_resource("instance", &server.id);
+                    return Ok(Some(server.clone()));
+                }
                 several => {
                     return Err(ScalewayBackendError::AmbiguousOutcome {
                         operation: String::from("reconcile server"),
@@ -107,8 +110,47 @@ impl ScalewayBackend {
             let Some(delay) = pause_before(deadline, self.poll_interval) else {
                 return Ok(None);
             };
+            if self.work_stopped_reason().is_some() {
+                return Ok(None);
+            }
             sleep(delay).await;
         }
+    }
+
+    /// Finds a server carrying the production run identity with one listing.
+    ///
+    /// A cancelled create that is reconciled by the exact run tag uses one
+    /// listing: retrying the create would risk a duplicate billable server.
+    pub(in crate::scaleway) async fn find_server_by_identity(
+        &self,
+        identity: &crate::scaleway::RunIdentity,
+        scope: &AllocationScope,
+    ) -> Result<Option<ServerModel>, ScalewayBackendError> {
+        let matches = self
+            .list_servers(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: Some(identity.run_tag()),
+            })
+            .await?;
+        let mut matching = matches
+            .into_iter()
+            .filter(|server| server.has_tag(identity.run_tag()));
+        let Some(first) = matching.next() else {
+            return Ok(None);
+        };
+        if matching.next().is_some() {
+            return Err(ScalewayBackendError::AmbiguousOutcome {
+                operation: String::from("reconcile server by run tag"),
+                message: format!(
+                    "more than one server carries run tag {} in zone {}",
+                    identity.run_tag(),
+                    scope.zone
+                ),
+            });
+        }
+        self.record_resource("instance", &first.id);
+        Ok(Some(first))
     }
 
     /// Polls for a volume carrying `tag` within the backend's wait window.
@@ -144,7 +186,10 @@ impl ScalewayBackend {
             };
             match matches.as_slice() {
                 [] => {}
-                [volume] => return Ok(Some(volume.clone())),
+                [volume] => {
+                    self.record_resource("volume", &volume.id);
+                    return Ok(Some(volume.clone()));
+                }
                 several => {
                     return Err(ScalewayBackendError::AmbiguousOutcome {
                         operation: String::from("reconcile volume"),

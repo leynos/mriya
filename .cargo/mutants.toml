@@ -1,12 +1,12 @@
 # cargo-mutants configuration. These pattern exclusions complement the
-# `exclude-globs: "src/test_support.rs"` input passed by
+# `exclude-globs: "src/test_support/**"` input passed by
 # .github/workflows/mutation-testing.yml; cargo-mutants merges both.
 
 exclude_re = [
     # Test-only fake-run scaffolding in src/test_backdoors.rs, compiled only
     # under cfg(test) for the binary's unit tests. No Cargo feature enables
     # it, so no production path executes these functions and their mutants are
-    # noise (mirrors the existing src/test_support.rs exclusion). These are
+    # noise (mirrors the existing src/test_support/ exclusion). These are
     # function-name patterns, not a module exclusion: rename or add a fake-run
     # function here as well.
     "enable_fake_modes",
@@ -38,5 +38,5 @@ exclude_re = [
     # The pattern is anchored to this file and this function and tolerates
     # only a moved line and column; tests/mutants_config_contract.rs holds it
     # to that scope.
-    '^src/sync/types/mod\.rs:[0-9]+:[0-9]+: replace == with != in forward_stream$',
+    '^src/sync/types/process/forwarding/mod\.rs:[0-9]+:[0-9]+: replace == with != in forward_stream$',
 ]

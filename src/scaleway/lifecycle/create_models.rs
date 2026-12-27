@@ -13,7 +13,7 @@ use super::{InstanceSnapshot, create_request::CreateBootVolume};
 use crate::{
     boot_volume::BootVolumeType,
     ownership::{AllocationScope, UnaccountedPublicAddress},
-    scaleway::types::Action,
+    scaleway::{RunIdentity, run_identity::parse_production_tags, types::Action},
 };
 
 /// Wrapper for the server object returned by a successful create call.
@@ -56,6 +56,14 @@ pub(in crate::scaleway) struct CreatedServer {
     /// Actions the provider currently permits.
     #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) allowed_actions: Vec<String>,
+    /// Tags attached to the server.
+    ///
+    /// A server recovered by an exact production run tag carries the identity
+    /// and expiry tags in the same request; reading them back lets recovery
+    /// verify that the server still belongs to this run before recording its
+    /// attached root as owned.
+    #[serde(default)]
+    pub(in crate::scaleway) tags: Vec<String>,
     /// Legacy single public IPv4 address, if one was reported.
     #[serde(default)]
     pub(in crate::scaleway) public_ip: Option<CreatedPublicIp>,
@@ -140,6 +148,22 @@ impl CreatedServer {
     #[must_use]
     pub(in crate::scaleway) fn is_in_project(&self, project: &str) -> bool {
         self.project.trim().is_empty() || self.project == project
+    }
+
+    /// Reports whether the server carries exactly `identity`'s production tag
+    /// pair.
+    ///
+    /// A production create puts the run tag and expiry tag in the request, so
+    /// the pair is the durable proof that a reconciled server belongs to this
+    /// run. Missing, duplicated, or malformed production-like tags do not
+    /// match.
+    #[must_use]
+    pub(in crate::scaleway) fn has_production_identity(&self, identity: &RunIdentity) -> bool {
+        let Ok(Some(parsed)) = parse_production_tags(&self.tags) else {
+            return false;
+        };
+        parsed.run_tag == identity.run_tag()
+            && parsed.expires_at_epoch_secs == identity.expires_at_epoch_secs()
     }
 
     /// Rejects a re-read server the reconciled allocation did not name.
@@ -271,4 +295,17 @@ pub(in crate::scaleway) fn reported_volume_type(volume: &CreatedVolume) -> Optio
         .volume_type
         .as_deref()
         .and_then(|value| crate::scaleway::parse_volume_type(value).ok())
+}
+
+/// One create reply: a received response, or a server found by reconciliation.
+pub(in crate::scaleway) enum CreateReply<Server> {
+    /// The provider answered; the body still needs classification.
+    Received {
+        /// HTTP status returned.
+        status: reqwest::StatusCode,
+        /// Response body bytes.
+        body: Vec<u8>,
+    },
+    /// Reconciliation found the allocated server.
+    Reconciled(Server),
 }

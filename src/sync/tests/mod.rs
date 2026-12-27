@@ -4,6 +4,8 @@
 //! below the 400-line guideline while remaining easy to navigate.
 
 mod config;
+mod controlled_helpers;
+mod controlled_sessions;
 pub(super) mod fixtures;
 #[cfg(unix)]
 mod mount_shell;

@@ -71,7 +71,8 @@ pub(crate) fn mriya_cmd() -> Result<assert_cmd::Command, &'static BuildError> {
 }
 
 /// Builds the ordinary `mriya` binary using the Cargo executable and
-/// environment inherited by the integration-test process.
+/// the test process's environment, with the calling build's Cargo variables
+/// removed so the nested build reuses the warmed dependency graph.
 ///
 /// Cargo's configured target directory and shared cache remain in effect, so
 /// the reported executable is the one Cargo actually produced for this build.
@@ -82,10 +83,7 @@ fn build_test_binary() -> Result<TestBinary, BuildError> {
     // The dependencies are fetched before the tests start, so this build needs
     // no network and must not wait on the index. The command is built and run
     // in one chain so the offline setting is visible where cargo starts.
-    let output = Command::new(env!("CARGO"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .env("CARGO_NET_OFFLINE", "true")
-        .args(BUILD_ARGS)
+    let output = configure_build_command(&mut Command::new(env!("CARGO")))
         .output()
         .map_err(BuildError::Spawn)?;
 
@@ -103,6 +101,60 @@ const BUILD_ARGS: [&str; 4] = [
     "--message-format=json-render-diagnostics",
 ];
 
+/// Cargo variables supplied by the test process's own compilation.
+///
+/// A nested Cargo build inherits them from the running test binary and passes
+/// them to dependency build scripts, whose `rerun-if-env-changed` fingerprints
+/// then differ from a plain `cargo build`. `ring` is one such script, and its
+/// rebuilt fingerprint cascades through the TLS and HTTP stack on every
+/// alternating nested build. Removing the variables keeps the nested build on
+/// the same cached dependency graph as the workspace warm-up.
+const CALLING_BUILD_VARIABLES: &[&str] = &[
+    "CARGO_BIN_EXE_mriya",
+    "CARGO_BIN_EXE_mriya-bench",
+    "CARGO_BIN_EXE_mriya-janitor",
+    "CARGO_CRATE_NAME",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_MANIFEST_PATH",
+    "CARGO_MAKEFLAGS",
+    "CARGO_PKG_AUTHORS",
+    "CARGO_PKG_DESCRIPTION",
+    "CARGO_PKG_HOMEPAGE",
+    "CARGO_PKG_LICENSE",
+    "CARGO_PKG_LICENSE_FILE",
+    "CARGO_PKG_NAME",
+    "CARGO_PKG_README",
+    "CARGO_PKG_REPOSITORY",
+    "CARGO_PKG_RUST_VERSION",
+    "CARGO_PKG_VERSION",
+    "CARGO_PKG_VERSION_MAJOR",
+    "CARGO_PKG_VERSION_MINOR",
+    "CARGO_PKG_VERSION_PATCH",
+    "CARGO_PKG_VERSION_PRE",
+    "OUT_DIR",
+];
+
+/// Configures a command as the nested Cargo build of the ordinary binary.
+///
+/// The manifest directory, offline setting, build arguments and the removal of
+/// [`CALLING_BUILD_VARIABLES`] are applied together so every route that starts
+/// the nested build sees the same environment.
+///
+/// For example, a command prepared here runs in the repository root with
+/// `CARGO_NET_OFFLINE=true` and without the calling crate's `OUT_DIR`.
+fn configure_build_command(command: &mut Command) -> &mut Command {
+    command
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        // The dependencies are fetched before the tests start, so this build
+        // needs no network and must not wait on the index.
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(BUILD_ARGS);
+    for variable in CALLING_BUILD_VARIABLES {
+        command.env_remove(variable);
+    }
+    command
+}
+
 /// Adds the CLI-test build request to a command and captures its completed
 /// process output.
 ///
@@ -113,12 +165,7 @@ const BUILD_ARGS: [&str; 4] = [
 /// For example, a missing program returns `Spawn`, while a process that exits
 /// unsuccessfully returns `CargoFailed` with both streams retained.
 fn build_binary_with_command(command: &mut Command) -> Result<TestBinary, BuildError> {
-    let output = command
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        // The dependencies are fetched before the tests start, so this build
-        // needs no network and must not wait on the index.
-        .env("CARGO_NET_OFFLINE", "true")
-        .args(BUILD_ARGS)
+    let output = configure_build_command(command)
         .output()
         .map_err(BuildError::Spawn)?;
 

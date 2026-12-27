@@ -231,7 +231,6 @@ pub(in crate::scaleway) async fn checked_response(
     request: RequestBuilder,
 ) -> Result<Response, ScalewayBackendError> {
     let response = request
-        .timeout(super::HTTP_TIMEOUT)
         .send()
         .await
         .map_err(|error| request_error(operation, &error))?;
@@ -280,7 +279,9 @@ impl ScalewayBackend {
 
     /// Adds the authentication header every provider call needs.
     pub(in crate::scaleway) fn authorized(&self, request: RequestBuilder) -> RequestBuilder {
-        request.header("X-Auth-Token", &self.config.secret_key)
+        request
+            .header("X-Auth-Token", &self.config.secret_key)
+            .timeout(self.request_timeout())
     }
 }
 
@@ -357,7 +358,13 @@ mod tests {
             .build()
             .expect("test client should build without a total timeout");
         let mut request_task = tokio::spawn(async move {
-            checked_response(Operation("probe"), client.get(format!("http://{address}/"))).await
+            checked_response(
+                Operation("probe"),
+                client
+                    .get(format!("http://{address}/"))
+                    .timeout(super::super::HTTP_TIMEOUT),
+            )
+            .await
         });
 
         let (server_stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())

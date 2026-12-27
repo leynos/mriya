@@ -248,6 +248,8 @@ fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKi
     }
     match err {
         mriya::RunError::Provision(_) => RunFailureKind::Provision,
+        mriya::RunError::Stopped { .. } => RunFailureKind::Stopped,
+        mriya::RunError::Transport { .. } => RunFailureKind::Transport,
         mriya::RunError::Wait { .. } | mriya::RunError::BootstrapTimeout { .. } => {
             RunFailureKind::Wait
         }
@@ -258,7 +260,9 @@ fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKi
         mriya::RunError::Mount { .. } => RunFailureKind::Mount,
         mriya::RunError::CacheMount { .. } => RunFailureKind::CacheMount,
         mriya::RunError::Remote { .. } => RunFailureKind::Remote,
-        mriya::RunError::Teardown { .. } => RunFailureKind::Teardown,
+        mriya::RunError::Teardown { .. } | mriya::RunError::TeardownRetained { .. } => {
+            RunFailureKind::Teardown
+        }
         mriya::RunError::Cleanup { .. } | mriya::RunError::Cancelled(_) => RunFailureKind::Cleanup,
     }
 }

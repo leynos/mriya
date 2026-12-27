@@ -85,6 +85,8 @@ pub(in crate::scaleway) struct CreateRecovery<'a> {
     pub(in crate::scaleway) scope: &'a AllocationScope,
     /// Ledger that durably records a recovered allocation.
     pub(in crate::scaleway) ledger: &'a ResourceLedger,
+    /// Production run identity, when the create was part of a tagged run.
+    pub(in crate::scaleway) run_identity: Option<&'a crate::scaleway::RunIdentity>,
 }
 
 impl ScalewayBackend {
@@ -192,7 +194,7 @@ impl ScalewayBackend {
                 format!("{message}; the recovered server {id} could not be recorded: {error}"),
             ));
         }
-        let root = match recover_root(self, &scope, server).await {
+        let root = match recover_root(self, &scope, server, self.run_identity.as_ref()).await {
             Ok(root) => root,
             Err(error) => {
                 return Err(recovered_unknown(
@@ -235,6 +237,7 @@ impl ScalewayBackend {
                 super::reconcile_create::ReconcileTarget {
                     tag: recovery.tag,
                     scope: recovery.scope,
+                    run_identity: recovery.run_identity,
                     detail: format!(
                         "the provider reported a successful create but its response body could \
                          not be read ({error}); no identifier was recovered from the {received} \
@@ -296,6 +299,7 @@ impl ScalewayBackend {
                     super::reconcile_create::ReconcileTarget {
                         tag: recovery.tag,
                         scope: recovery.scope,
+                        run_identity: recovery.run_identity,
                         detail: String::from(
                             "created server response carried a blank or unusable id",
                         ),
@@ -336,6 +340,7 @@ impl ScalewayBackend {
                     super::reconcile_create::ReconcileTarget {
                         tag: recovery.tag,
                         scope: recovery.scope,
+                        run_identity: recovery.run_identity,
                         detail: format!(
                             "created server response could not be read ({message}) and its id \
                          could not be extracted"

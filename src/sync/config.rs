@@ -200,6 +200,8 @@ pub enum SyncError {
         program: String,
         /// Operating system or forwarder error string.
         message: String,
+        /// Bytes captured before the forwarding failure.
+        captured: String,
     },
     /// Raised when waiting for a started command failed.
     ///
@@ -240,15 +242,27 @@ pub enum SyncError {
     /// declared, so the stop was requested rather than caused by an expired
     /// budget. `stop_note` carries a surviving-descendant warning when an
     /// output drain had to be detached.
-    #[error("{program} was stopped because the operation was cancelled{stop_note}")]
+    #[error("{program} was stopped because the run was {reason}{stop_note}")]
     Cancelled {
         /// Command that was stopped.
         program: String,
+        /// Why the run stopped.
+        reason: crate::run_control::StopReason,
         /// Why output collection had to be detached, when it did.
         ///
         /// Empty when the drain finished within its grace period. A non-empty
         /// note means a descendant may still hold an output pipe.
         stop_note: String,
+    },
+    /// Raised when a workload's exit status could not be verified.
+    ///
+    /// SSH status 255 or a missing, duplicate, or malformed completion record
+    /// means the workload's own result is unknown; it is never reported as a
+    /// verified exit status.
+    #[error("{message}")]
+    Transport {
+        /// Human-readable description of the transport or protocol failure.
+        message: String,
     },
     /// Raised when `rsync` completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]
@@ -262,4 +276,32 @@ pub enum SyncError {
         /// Stderr captured from the process.
         stderr: String,
     },
+}
+
+impl SyncError {
+    /// Returns the bytes captured before a forwarding failure, if any.
+    #[must_use]
+    pub(crate) fn captured(&self) -> &str {
+        match self {
+            Self::Forwarding { captured, .. } => captured,
+            _ => "",
+        }
+    }
+
+    /// Attaches captured bytes to a forwarding failure that has none yet.
+    #[must_use]
+    pub(crate) fn with_captured(self, bytes: &[u8]) -> Self {
+        match self {
+            Self::Forwarding {
+                program,
+                message,
+                captured,
+            } if captured.is_empty() => Self::Forwarding {
+                program,
+                message,
+                captured: String::from_utf8_lossy(bytes).into_owned(),
+            },
+            other => other,
+        }
+    }
 }

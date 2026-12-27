@@ -332,6 +332,7 @@ where
                 syncer: &self.syncer,
                 handle,
                 readiness: self.access_readiness,
+                control: None,
             },
             self.env.as_ref(),
         );
@@ -343,9 +344,11 @@ where
                     message: stop.message,
                     source,
                 },
-                BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
-                    message: stop.message,
-                },
+                BootstrapFailure::BackendTimeout | BootstrapFailure::Stopped(_) => {
+                    InitError::BootstrapTimeout {
+                        message: stop.message,
+                    }
+                }
                 BootstrapFailure::Authentication(source) => InitError::SshReadiness {
                     message: stop.message,
                     source,
