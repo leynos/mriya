@@ -79,7 +79,7 @@ fn a_failed_run_is_reported_even_when_the_manifest_was_written() {
     )
     .expect_err("the run failure must surface");
 
-    assert!(matches!(err, CliError::Run(_)), "{err:?}");
+    assert!(matches!(err, CliError::Run { .. }), "{err:?}");
 }
 
 #[test]

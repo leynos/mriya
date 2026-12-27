@@ -9,16 +9,14 @@
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
-    boot_volume::{BootVolumePlan, BootVolumeType},
-    volume::{VolumeBackend, VolumeHandle, VolumeRequest},
+    boot_volume::BootVolumePlan,
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
+    volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
-
-    fn volume_type_name(&self, volume_type: BootVolumeType) -> String {
-        crate::scaleway::provider_id(volume_type).to_owned()
-    }
 
     fn preflight<'a>(
         &'a self,
@@ -30,14 +28,53 @@ impl Backend for ScalewayBackend {
     fn create<'a>(
         &'a self,
         request: &'a InstanceRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
+            // The POST and reconciliation must use the same scope: the request
+            // names the zone and project, while recovery lists by the ledger's
+            // scope. A mismatch would create a server the journal cannot find,
+            // so it is refused before the catalogue or any provider request.
+            ensure_request_scope(request, ledger)?;
+
             // Resolve once per create: the plan and the image ID come from the
             // same reading of the catalogue. A separate preflight reads again,
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
-            self.create_with_resolved_image(request, &resolved).await
+
+            // Nothing has been created yet, so the journal's in-flight marker
+            // is written only once the request is about to be sent.
+            ledger
+                .persist_initial()
+                .map_err(|error| journal_error(&error))?;
+            ledger
+                .mark_pending_create(PendingCreate::Server)
+                .map_err(|error| journal_error(&error))?;
+            // The image is borrowed, so a journal entry for it never drives a
+            // deletion; a failed write is collected as a warning. The in-flight
+            // marker written above is what keeps recovery looking for a server
+            // whose create might reach the provider.
+            ledger.record_tolerant(
+                ResourceRef::image(&resolved.image_id, &request.zone),
+                Disposition::Borrowed,
+            );
+
+            match self
+                .create_with_resolved_image(request, &resolved, ledger)
+                .await
+            {
+                Ok(handle) => Ok(handle),
+                Err(error) => {
+                    // Only a refusal the provider actually made proves nothing
+                    // was allocated. Every other failure - a transport error, a
+                    // journal failure, an unreadable or malformed success, or a
+                    // failed reconciliation - keeps the in-flight marker and
+                    // marks the outcome unknown so recovery reconciles the tag.
+                    settle_failed_create(ledger, &error);
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -87,22 +124,160 @@ impl Backend for ScalewayBackend {
             }
         })
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        Box::pin(async move { super::cleanup::cleanup_ledger(self, ledger).await })
+    }
 }
 
+/// Guest device path prefix under which Scaleway exposes a Block Storage
+/// volume; the volume identifier completes it.
+const DISK_BY_ID_PREFIX: &str = "/dev/disk/by-id/scsi-0SCW_BSSD_";
+
 impl VolumeBackend for ScalewayBackend {
+    fn device_ref(&self, volume_id: &str) -> DeviceRef {
+        DeviceRef::new(format!("{DISK_BY_ID_PREFIX}{}", volume_id.trim()))
+    }
+
     fn create_volume<'a>(
         &'a self,
         request: &'a VolumeRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        Box::pin(async move { Self::create_volume(self, request).await })
+        Box::pin(async move { Self::create_volume(self, request, ledger).await })
     }
+}
 
-    fn detach_volume<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-        volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move { Self::detach_volume(self, handle, volume_id).await })
+impl ScalewayBackend {
+    /// Picks the provider action that stops a server, preferring immediate
+    /// power-off over the graceful stop.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // The immediate power-off is preferred when both are advertised.
+    /// let actions = vec![String::from("stop"), String::from("poweroff")];
+    /// assert_eq!(ScalewayBackend::stop_action(&actions), Some("poweroff"));
+    ///
+    /// // A server with no advertised stop action yields none.
+    /// assert_eq!(ScalewayBackend::stop_action(&[]), None);
+    /// ```
+    pub(super) fn stop_action(allowed_actions: &[String]) -> Option<&'static str> {
+        ["poweroff", "stop"].into_iter().find(|candidate| {
+            allowed_actions
+                .iter()
+                .any(|allowed| allowed.as_str() == *candidate)
+        })
+    }
+}
+
+/// Maps a journal persistence failure onto the backend error.
+fn journal_error(error: &crate::ownership::LedgerPersistError) -> ScalewayBackendError {
+    ScalewayBackendError::Journal {
+        message: error.to_string(),
+    }
+}
+
+/// Refuses a request whose zone or project differs from the ledger's scope.
+///
+/// The provider request is addressed by the request's zone and project, while
+/// recovery lists by the ledger's scope. A mismatch would create a resource the
+/// durable tag cannot find, so it is refused before any journal write or
+/// provider request.
+///
+/// # Errors
+///
+/// Returns [`ScalewayBackendError::Validation`] naming the first field that
+/// differs.
+pub(in crate::scaleway) fn ensure_scope_matches(
+    zone: &str,
+    project_id: &str,
+    ledger: &ResourceLedger,
+    resource: &str,
+) -> Result<(), ScalewayBackendError> {
+    let scope = ledger.scope();
+    if zone != scope.zone {
+        return Err(ScalewayBackendError::Validation(format!(
+            concat!(
+                "request zone {request_zone} does not match the ownership ledger scope ",
+                "{ledger_zone}; refusing to create a {resource} reconciliation cannot find",
+            ),
+            request_zone = zone,
+            ledger_zone = scope.zone,
+            resource = resource,
+        )));
+    }
+    if project_id != scope.project_id {
+        return Err(ScalewayBackendError::Validation(format!(
+            concat!(
+                "request project {request_project} does not match the ownership ledger ",
+                "scope {ledger_project}; refusing to create a {resource} reconciliation ",
+                "cannot find",
+            ),
+            request_project = project_id,
+            ledger_project = scope.project_id,
+            resource = resource,
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a server create whose request scope differs from the ledger's.
+///
+/// # Errors
+///
+/// Returns [`ScalewayBackendError::Validation`] naming the first field that
+/// differs.
+fn ensure_request_scope(
+    request: &InstanceRequest,
+    ledger: &ResourceLedger,
+) -> Result<(), ScalewayBackendError> {
+    ensure_scope_matches(&request.zone, &request.project_id, ledger, "server")
+}
+
+/// Reports whether `error` proves the provider created nothing.
+///
+/// A validation refusal never reached the provider, and a rejection or an
+/// unavailable instance type is the provider's own 4xx decision. Every other
+/// failure may have left an allocation behind, so it must not settle the
+/// pending marker.
+pub(super) const fn settles_create(error: &ScalewayBackendError) -> bool {
+    matches!(
+        error,
+        ScalewayBackendError::Validation(_)
+            | ScalewayBackendError::Rejected { .. }
+            | ScalewayBackendError::InstanceTypeUnavailable { .. }
+    )
+}
+
+/// Settles or keeps the in-flight marker after a failed create.
+///
+/// A definite refusal settles the marker; every other failure keeps it and
+/// marks the outcome unknown, so recovery reconciles the allocation tag. The
+/// unknown-outcome write is tolerant: a journal that cannot take it also could
+/// not take the clear, and the durable in-flight marker still tells recovery
+/// to reconcile the tag, while the failed write is reported as a warning.
+fn settle_failed_create(ledger: &ResourceLedger, error: &ScalewayBackendError) {
+    if settles_create(error) {
+        settle_create(ledger);
+    } else {
+        ledger.mark_outcome_unknown_tolerant();
+    }
+}
+
+/// Clears the in-flight create marker, keeping the journal unresolved on
+/// failure.
+///
+/// The marker is cleared only once the create's resources are durable. A clear
+/// that cannot be written is followed by a tolerant unknown-outcome mark: the
+/// previous marker is still recorded, and the failed write is reported as a
+/// warning.
+pub(super) fn settle_create(ledger: &ResourceLedger) {
+    if ledger.clear_pending_create().is_err() {
+        ledger.mark_outcome_unknown_tolerant();
     }
 }
 
@@ -122,5 +297,3 @@ pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
 #[cfg(test)]
 #[path = "backend_impl_tests.rs"]
 mod tests;
-// weave: run 'weave explain src/scaleway/backend_impl.rs' for per-hunk detail, 'weave check' to
-// verify your resolution

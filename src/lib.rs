@@ -4,14 +4,21 @@
 //! compute instances and a Scaleway implementation that powers the MVP
 //! lifecycle (create → wait for SSH readiness → destroy).
 
+#![cfg_attr(target_os = "linux", feature(linux_pidfd))]
+
 pub mod backend;
 pub mod bench;
 pub mod boot_volume;
 mod bootstrap;
+pub mod cancel;
+pub mod cleanup;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
 pub mod init;
+pub mod ownership;
+pub mod presentation;
+pub mod recovery;
 
 mod config_diagnostics;
 mod init_composition;
@@ -47,15 +54,23 @@ pub use boot_volume::{
     CompatibilityDefault,
     RootVolume,
 };
+pub use cancel::{CancelHandle, Cancellation, Signal, until_cancelled};
+pub use cleanup::{CleanupFailure, CleanupReport, ResidualResource};
 pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
 pub use init::{
+    ConfigLocation,
+    InitCancelState,
+    InitCancellation,
     InitConfig,
     InitError,
+    InitErrorKind,
+    InitNote,
     InitOrchestrator,
     InitOutcome,
     InitRequest,
     InitRequestInputs,
+    InitWarning,
     VolumeIdSource,
 };
 pub use init_composition::{
@@ -73,6 +88,18 @@ pub use janitor::{
     SweepSummary,
     TEST_RUN_ID_ENV,
     TEST_RUN_TAG_PREFIX,
+};
+pub use ownership::{
+    AllocationScope,
+    AllocationTag,
+    ClearOutcome,
+    Disposition,
+    LedgerEntry,
+    LedgerSink,
+    ResourceKind,
+    ResourceLedger,
+    ResourceRef,
+    StorageFamily,
 };
 pub use provenance::{
     CacheRecord,
@@ -96,8 +123,8 @@ pub use provenance::{
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
+pub use recovery::{JournalError, JournalRecord, JournalStore, RecoveryJournal};
 pub use run::{
-    Cancellation,
     MonotonicClock,
     ObservedRun,
     PairedArm,
@@ -105,19 +132,28 @@ pub use run::{
     PairedOutcome,
     PairedRequest,
     RequestDeadlineError,
+    RunCancellation,
+    RunCleanupFailure,
     RunError,
     RunGate,
     RunInputs,
     RunOrchestrator,
+    RunOutcome,
     RunRecorder,
     RunStop,
+    RunWarning,
     SYSTEM_MONOTONIC_CLOCK,
     ScheduledInvocation,
     SystemMonotonicClock,
     default_command_deadline,
     request_deadline,
 };
-pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
+pub use scaleway::{
+    ResourceInventory,
+    ScalewayBackend,
+    ScalewayBackendError,
+    UnreadableCreateResponseDetails,
+};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
@@ -142,4 +178,4 @@ pub use sync::{
     probe_host,
     probe_host_with_env,
 };
-pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+pub use volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest};

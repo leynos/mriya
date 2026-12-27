@@ -135,7 +135,8 @@ fn sync_and_teardown_cases() -> Vec<Case> {
         Case {
             error: RunError::Teardown {
                 completed: None,
-                source: BackendError::Validation(String::from("delete")),
+                source: Box::new(BackendError::Validation(String::from("delete"))),
+                warnings: Vec::new(),
             },
             status: RunStatus::Failed,
             fragment: "teardown",
@@ -152,7 +153,8 @@ fn sync_and_teardown_cases() -> Vec<Case> {
                     pre_stdout: None,
                     post_stdout: None,
                 })),
-                source: BackendError::Validation(String::from("delete failed")),
+                source: Box::new(BackendError::Validation(String::from("delete failed"))),
+                warnings: Vec::new(),
             },
             status: RunStatus::Failed,
             fragment: "teardown",

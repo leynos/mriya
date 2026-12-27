@@ -36,6 +36,7 @@ use super::{
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::record::PhaseKind,
+    ownership::{AllocationScope, ResourceLedger},
     provenance::StagedSource,
     sync::CommandRunner,
 };
@@ -54,6 +55,17 @@ pub struct PairedArm {
 pub struct PairedOutcome {
     /// Process exit code the comparison should return.
     pub exit_code: i32,
+}
+
+/// The request, ledger and deadline one paired instance is created under.
+#[derive(Clone, Copy, Debug)]
+struct PairedProvision<'a> {
+    /// The instance request to submit.
+    request: &'a InstanceRequest,
+    /// The ownership ledger recording the instance and any attached volume.
+    ledger: &'a ResourceLedger,
+    /// The effective comparison deadline resolved once at the start.
+    deadline: Option<Instant>,
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -89,10 +101,16 @@ where
             ));
         }
 
-        let (handle, networking) = match self
-            .create_paired_instance(spec.request, deadline, recorder)
-            .await
-        {
+        let ledger = ResourceLedger::in_memory(AllocationScope::new(
+            spec.request.zone.clone(),
+            spec.request.project_id.clone(),
+        ));
+        let provision = PairedProvision {
+            request: spec.request,
+            ledger: &ledger,
+            deadline,
+        };
+        let (handle, networking) = match self.create_paired_instance(provision, recorder).await {
             Ok(created) => created,
             Err(err) => {
                 recorder.finish(
@@ -110,7 +128,7 @@ where
             handle: &handle,
             networking: &networking,
             arms: spec.arms,
-            request: spec.request,
+            ledger: &ledger,
             deadline,
         };
         if let Err(err) = self
@@ -179,12 +197,16 @@ where
     /// Creates the instance and waits for readiness.
     async fn create_paired_instance(
         &self,
-        request: &InstanceRequest,
-        deadline: Option<Instant>,
+        provision: PairedProvision<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(InstanceHandle, InstanceNetworking), RunError<B::Error>> {
+        let PairedProvision {
+            request,
+            ledger,
+            deadline,
+        } = provision;
         let handle = self
-            .observe_async(PhaseKind::Allocate, self.backend.create(request))
+            .observe_async(PhaseKind::Allocate, self.backend.create(request, ledger))
             .await
             .map_err(RunError::Provision)?;
         self.report_created(&handle, request);
@@ -199,7 +221,7 @@ where
         if let Some(stop) = self.stop_now(deadline) {
             let message = self
                 .destroy_with_note(
-                    ComparisonTarget::new(&handle, request.volume_id.as_deref()),
+                    ComparisonTarget::new(ledger),
                     &stop.message("after provisioning"),
                     Some(&mut *recorder),
                 )
@@ -217,7 +239,7 @@ where
                 });
                 return Err(self
                     .fail_after_teardown(
-                        ComparisonTarget::new(&handle, request.volume_id.as_deref()),
+                        ComparisonTarget::new(ledger),
                         stopped,
                         Some(&mut *recorder),
                     )
@@ -228,7 +250,7 @@ where
         if let Some(stop) = self.stop_now(deadline) {
             let message = self
                 .destroy_with_note(
-                    ComparisonTarget::new(&handle, request.volume_id.as_deref()),
+                    ComparisonTarget::new(ledger),
                     &stop.message("after readiness"),
                     Some(&mut *recorder),
                 )

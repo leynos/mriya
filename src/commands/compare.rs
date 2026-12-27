@@ -1,9 +1,10 @@
 //! The `mriya compare` command.
 //!
-//! [`exec_compare`] is the composition root: it installs the signal listener
-//! and supplies the production seams. [`prepare_compare`] builds the request,
-//! manifest and bounded syncer without side effects beyond failure recording,
-//! and [`dispatch_compare`] stages the arms and runs the paired schedule.
+//! [`exec_compare`] is the composition root: it supplies the production seams
+//! and hands the cancellation channel the binary installed its signal handlers
+//! on to the comparison. [`prepare_compare`] builds the request, manifest and
+//! bounded syncer without side effects beyond failure recording, and
+//! [`dispatch_compare`] stages the arms and runs the paired schedule.
 
 use std::sync::Arc;
 
@@ -33,7 +34,6 @@ use super::{
     build_syncer_from_config,
     finish_setup_failure,
     finish_staging_failure,
-    install_signal_stop,
     record_manifest_cache,
     record_manifest_request,
     resolve_command_deadline,
@@ -58,10 +58,11 @@ use crate::{
 ///
 /// For example, two arms named `baseline` and `candidate` run in the order
 /// A/B, B/A, A/B, B/A, A/B for five pairs on one instance.
-pub(crate) async fn exec_compare(command: CompareCommand) -> Result<i32, CliError> {
-    let signals = Cancellation::new();
-    install_signal_stop(&signals);
-    compare_command_with(command, &CliSeams::production(signals)).await
+pub(crate) async fn exec_compare(
+    command: CompareCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
+    compare_command_with(command, &CliSeams::production(cancellation.clone())).await
 }
 
 /// Runs the comparison workflow with its external dependencies supplied.
@@ -144,7 +145,7 @@ pub(super) fn prepare_compare(
         .config
         .sync()
         .map_err(|err| finish_setup_failure(&args.manifest, &mut manifest, err, seams.clock))?;
-    let syncer = build_syncer_from_config(sync_config, command_deadline)
+    let syncer = build_syncer_from_config(sync_config, command_deadline, seams.signals.scope())
         .map_err(|err| finish_setup_failure(&args.manifest, &mut manifest, err, seams.clock))?;
     record_manifest_cache(
         &mut manifest,

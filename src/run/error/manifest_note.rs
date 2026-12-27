@@ -28,6 +28,9 @@ pub(crate) fn sync_problem(err: &SyncError) -> String {
         ),
         SyncError::MissingSource { path } => format!("sync source missing: {path}"),
         SyncError::Spawn { program, .. } => format!("{program} could not start"),
+        SyncError::Forwarding { program, .. } => format!("{program} output could not be forwarded"),
+        SyncError::Wait { program, .. } => format!("waiting for {program} failed"),
+        SyncError::Cancelled { .. } => String::from("stopped because the operation was cancelled"),
         SyncError::DeadlineExceeded { .. } => String::from("stopped at the declared lifetime"),
         SyncError::DeadlineUnsupported { program } => {
             format!("{program} cannot be bounded by a deadline")
@@ -67,19 +70,4 @@ pub(super) fn teardown_manifest_message(completed: Option<&ObservedRun>) -> Stri
             )
         },
     )
-}
-
-/// Describes the status a completed workload reported.
-///
-/// A teardown failure after a completed workload keeps the status visible even
-/// though the CLI exits 1. An absent status uses the same wording as
-/// `CliError::MissingExitCode`, so the two paths cannot describe the same
-/// condition differently.
-pub(super) fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
-    completed.map_or_else(String::new, |run| {
-        run.output.exit_code.map_or_else(
-            || String::from(" (remote command terminated without an exit status)"),
-            |code| format!(" (remote command exited with status {code})"),
-        )
-    })
 }

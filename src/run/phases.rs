@@ -1,89 +1,36 @@
-//! The individual phases of a run.
+//! The individual phases of a run, each reporting its own observation.
 //!
-//! Every helper here reports its own failure and returns it. None of them
-//! destroys the instance: a resolved error leaves the work closure, and the
-//! provisioned scope runs teardown once for every outcome. Keeping that rule
-//! here makes it visible that no phase can skip or duplicate cleanup.
+//! No helper here cleans anything up: every failure returns to the one
+//! top-level exit, which runs the run's ownership-aware cleanup from the
+//! ledger. Keeping them together makes that invariant reviewable in one place.
 
-use std::time::Instant;
+use std::{fmt::Display, time::Instant};
 
-use camino::Utf8Path;
-
-use super::{RunError, RunOrchestrator, RunRecorder, RunStop};
+use super::{RunError, RunOrchestrator, RunRecorder, StepFailure};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
-    bench::{observe::Observation, record::PhaseKind},
-    bootstrap::{self, BootstrapFailure, BootstrapInputs},
+    bench::record::PhaseKind,
+    bootstrap::BootstrapFailure,
     run::record::InvocationTiming,
-    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, SyncError},
+    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, SyncError, WorkspaceSource},
     volume::VolumeBackend,
 };
 
-/// One workspace transfer's destination and exactness.
+/// The inputs one workspace-synchronization step takes.
 #[derive(Clone, Copy)]
-pub(super) struct SyncTarget<'a> {
-    /// Where the transfer lands.
-    pub(super) destination: &'a SyncDestination,
-    /// Whether the staged tree must be sent exactly.
+pub(super) struct SyncStep<'source, 'dest> {
+    /// The workspace to send.
+    pub(super) source: WorkspaceSource<'source>,
+    /// Where on the guest the workspace lands.
+    pub(super) dest: &'dest SyncDestination,
+    /// Whether the transfer must be exact.
     pub(super) exact: bool,
-}
-
-/// Why cloud-init polling did not finish.
-enum CloudInitFailure {
-    /// A poll command could not run.
-    Command(SyncError),
-    /// The wait timed out before the marker appeared.
-    Timeout,
-    /// The run gate fired during the wait.
-    Stopped(RunStop),
-    /// The guest deadline wrapper could not run the probe.
-    WrapperFailed,
-}
-
-/// Reports whether one cloud-init probe found the completion marker.
-///
-/// The guest stopping the probe at the lifetime ends the wait immediately:
-/// polling again would only repeat the same stop.
-fn cloud_init_finished(
-    result: Result<RemoteCommandOutput, SyncError>,
-) -> Result<bool, CloudInitFailure> {
-    match result {
-        Ok(output) if output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded => {
-            Err(CloudInitFailure::Stopped(RunStop::Expired))
-        }
-        Ok(output) if output.wrapper == crate::sync::WrapperOutcome::WrapperFailed => {
-            Err(CloudInitFailure::WrapperFailed)
-        }
-        Ok(output) => Ok(output.exit_code == Some(0)),
-        // The local runner stopped the probe at the shared deadline before any
-        // wrapper result arrived. That is an expiry, not a provisioning
-        // failure; other runner errors stay provisioning failures.
-        Err(SyncError::DeadlineExceeded { .. }) => Err(CloudInitFailure::Stopped(RunStop::Expired)),
-        Err(err) => Err(CloudInitFailure::Command(err)),
-    }
-}
-
-/// Returns the workload status and safe failure reason for one wrapper result.
-fn invocation_status(
-    wrapper: crate::sync::WrapperOutcome,
-    exit_code: Option<i32>,
-) -> (Option<i32>, Option<String>) {
-    match wrapper {
-        crate::sync::WrapperOutcome::WorkloadFinished => (exit_code, None),
-        crate::sync::WrapperOutcome::DeadlineExceeded => {
-            (None, Some(String::from("stopped at the declared lifetime")))
-        }
-        crate::sync::WrapperOutcome::WrapperFailed => (
-            None,
-            Some(String::from(crate::run::error::WRAPPER_FAILED_REASON)),
-        ),
-    }
 }
 
 impl<B, R> RunOrchestrator<B, R>
 where
     B: Backend + VolumeBackend,
-    B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
+    B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
     /// Waits for TCP reachability and then authenticated SSH.
@@ -106,8 +53,8 @@ where
         let readiness = self
             .observe_async(
                 PhaseKind::Bootstrap,
-                bootstrap::wait_for_readiness(
-                    BootstrapInputs {
+                crate::bootstrap::wait_for_readiness(
+                    crate::bootstrap::BootstrapInputs {
                         backend: &self.backend,
                         syncer: &self.syncer,
                         handle,
@@ -119,19 +66,22 @@ where
             )
             .await;
 
-        readiness.map_err(|stop| match stop.failure {
-            BootstrapFailure::Backend(source) => RunError::Wait {
-                message: stop.message,
-                source,
-            },
-            BootstrapFailure::BackendTimeout => RunError::BootstrapTimeout {
-                message: stop.message,
-            },
-            BootstrapFailure::Authentication(source) => RunError::SshReadiness {
-                message: stop.message,
-                source,
-            },
-        })
+        match readiness {
+            Ok(networking) => Ok(networking),
+            Err(stop) => Err(match stop.failure {
+                BootstrapFailure::Backend(source) => RunError::Wait {
+                    message: stop.message,
+                    source,
+                },
+                BootstrapFailure::BackendTimeout => RunError::BootstrapTimeout {
+                    message: stop.message,
+                },
+                BootstrapFailure::Authentication(source) => RunError::SshReadiness {
+                    message: stop.message,
+                    source,
+                },
+            }),
+        }
     }
 
     /// Syncs the workspace to `dest`, recording the completed transfer.
@@ -140,19 +90,23 @@ where
     /// `.gitignore` filter. For example, a failed rsync returns the sync error
     /// unchanged; the provisioned scope appends the teardown outcome if
     /// teardown also fails.
-    pub(super) fn sync(
+    pub(super) fn sync_step(
         &self,
-        source: &Utf8Path,
-        target: SyncTarget<'_>,
+        step: SyncStep<'_, '_>,
         recorder: Option<&mut RunRecorder<'_>>,
-    ) -> Result<(), RunError<B::Error>> {
-        let dest = target.destination;
+    ) -> Result<(), StepFailure<B::Error>> {
+        let SyncStep {
+            source,
+            dest,
+            exact,
+        } = step;
         let result = self.observe_sync(PhaseKind::Sync, || {
-            if target.exact {
+            if exact {
                 self.syncer
-                    .sync_exact_with_env(source, dest, self.env.as_ref())
+                    .sync_exact_with_env(source.as_path(), dest, self.env.as_ref())
             } else {
-                self.syncer.sync_with_env(source, dest, self.env.as_ref())
+                self.syncer
+                    .sync_workspace_with_env(source, dest, self.env.as_ref())
             }
         });
         match result {
@@ -162,10 +116,10 @@ where
                 }
                 Ok(())
             }
-            Err(failure) => Err(RunError::Sync {
-                message: failure.to_string(),
-                source: failure,
-            }),
+            Err(err) => Err(StepFailure::Error(RunError::Sync {
+                message: err.to_string(),
+                source: err,
+            })),
         }
     }
 
@@ -181,7 +135,7 @@ where
         networking: &InstanceNetworking,
         remote_command: &str,
         recorder: Option<&mut RunRecorder<'_>>,
-    ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
+    ) -> Result<RemoteCommandOutput, StepFailure<B::Error>> {
         let started_at = self.clock.as_ref().now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer
@@ -196,93 +150,12 @@ where
             &result,
             recorder,
         );
-        result.map_err(|err| RunError::Remote {
-            message: err.to_string(),
-            source: err,
+        result.map_err(|err| {
+            StepFailure::Error(RunError::Remote {
+                message: err.to_string(),
+                source: err,
+            })
         })
-    }
-
-    /// Polls for cloud-init's `boot-finished` marker until it appears or the
-    /// timeout elapses.
-    ///
-    /// A gate stop or wrapper failure during the wait returns its own error so
-    /// the run is not reported as a provisioning failure. For example, the
-    /// marker `/var/lib/cloud/instance/boot-finished` appearing ends the wait
-    /// successfully, while the deadline passing reports
-    /// [`RunError::ProvisioningTimeout`].
-    pub(super) async fn wait_for_cloud_init(
-        &self,
-        networking: &InstanceNetworking,
-    ) -> Result<(), RunError<B::Error>> {
-        // Cloud-init readiness is part of bootstrap: it is the guest still
-        // becoming usable, and the protocol times it there rather than opening
-        // an eighth phase for a wait that only some runs perform. The
-        // observation ends before failure cleanup, so teardown is not counted
-        // as bootstrap time.
-        self.observer
-            .observe(Observation::PhaseStarted(PhaseKind::Bootstrap));
-        let started = Instant::now();
-        let outcome = self.poll_cloud_init(networking).await;
-        let succeeded = outcome.is_ok();
-        self.observer.observe(Observation::PhaseFinished {
-            phase: PhaseKind::Bootstrap,
-            duration: started.elapsed(),
-            succeeded,
-        });
-        match outcome {
-            Ok(()) => Ok(()),
-            Err(CloudInitFailure::Command(source)) => Err(RunError::Provisioning {
-                message: source.to_string(),
-                source,
-            }),
-            Err(CloudInitFailure::Timeout) => Err(RunError::ProvisioningTimeout {
-                message: format!(
-                    "cloud-init did not finish within {} seconds",
-                    self.cloud_init_wait_timeout.as_secs()
-                ),
-            }),
-            Err(CloudInitFailure::Stopped(stop)) => {
-                Err(stop.into_error(stop.message("during the cloud-init wait")))
-            }
-            Err(CloudInitFailure::WrapperFailed) => Err(RunError::WrapperFailed {
-                message: String::from(crate::run::error::WRAPPER_FAILED_REASON),
-            }),
-        }
-    }
-
-    /// Polls for cloud-init's completion marker.
-    ///
-    /// Split from [`RunOrchestrator::wait_for_cloud_init`] so the observation
-    /// ends before failure cleanup begins and teardown gets its own span. The
-    /// deadline and sleep use Tokio's clock, so a test on a paused runtime can
-    /// drive the timeout without waiting in real time, while a probe that
-    /// succeeds at the last moment is still accepted because the timeout is
-    /// checked only after a failed probe.
-    async fn poll_cloud_init(
-        &self,
-        networking: &InstanceNetworking,
-    ) -> Result<(), CloudInitFailure> {
-        let deadline = tokio::time::Instant::now() + self.cloud_init_wait_timeout;
-        let cloud_init_finished_marker = "/var/lib/cloud/instance/boot-finished";
-        let command = format!("sudo test -f {cloud_init_finished_marker}");
-
-        loop {
-            if let Some(stop) = self.gate.stop() {
-                return Err(CloudInitFailure::Stopped(stop));
-            }
-            if cloud_init_finished(self.syncer.run_remote_with_env(
-                networking,
-                &command,
-                self.env.as_ref(),
-            ))? {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(CloudInitFailure::Timeout);
-            }
-
-            tokio::time::sleep(self.cloud_init_poll_interval).await;
-        }
     }
 }
 
@@ -292,6 +165,23 @@ struct InvocationTimes<'a> {
     started_at: &'a str,
     /// When it finished.
     finished_at: &'a str,
+}
+
+/// Returns the workload status and safe failure reason for one wrapper result.
+fn invocation_status(
+    wrapper: crate::sync::WrapperOutcome,
+    exit_code: Option<i32>,
+) -> (Option<i32>, Option<String>) {
+    match wrapper {
+        crate::sync::WrapperOutcome::WorkloadFinished => (exit_code, None),
+        crate::sync::WrapperOutcome::DeadlineExceeded => {
+            (None, Some(String::from("stopped at the declared lifetime")))
+        }
+        crate::sync::WrapperOutcome::WrapperFailed => (
+            None,
+            Some(String::from(crate::run::error::WRAPPER_FAILED_REASON)),
+        ),
+    }
 }
 
 /// Records one remote invocation, success or failure, for the manifest.
@@ -307,10 +197,7 @@ fn record_remote_invocation(
         return;
     };
     let (exit_code, error) = match result {
-        Ok(output) => {
-            let (exit_code, error) = invocation_status(output.wrapper, output.exit_code);
-            (exit_code, error)
-        }
+        Ok(output) => invocation_status(output.wrapper, output.exit_code),
         Err(err) => (None, Some(crate::run::error::sync_problem(err))),
     };
     let invocation = active.single_invocation(InvocationTiming {

@@ -62,11 +62,18 @@ fn run_staged(
     request: &mriya::InstanceRequest,
     source: &camino::Utf8Path,
 ) -> Result<mriya::RemoteCommandOutput, RunError<super::test_doubles::ScriptedBackendError>> {
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
     runtime.block_on(orchestrator.execute_inputs(&RunInputs {
         request,
-        source,
+        ledger: &ledger,
+        source: source.into(),
         remote_command: "echo ok",
+        cancellation: &cancellation,
         staged: true,
     }))
 }
@@ -283,6 +290,11 @@ fn a_recorded_run_stopped_resolving_paths_records_expired_and_tears_down() {
         RequestRecord::from_request(&context.request, |kind| kind.label().to_owned()),
         String::from("2026-01-01T00:00:00Z"),
     );
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        context.request.zone.clone(),
+        context.request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
     let result = {
         let mut recorder = RunRecorder::new(
@@ -292,8 +304,10 @@ fn a_recorded_run_stopped_resolving_paths_records_expired_and_tears_down() {
         runtime.block_on(orchestrator.execute_recorded(
             &RunInputs {
                 request: &context.request,
-                source: &context.source,
+                ledger: &ledger,
+                source: (&context.source).into(),
                 remote_command: "echo ok",
+                cancellation: &cancellation,
                 staged: true,
             },
             &mut recorder,
@@ -311,8 +325,8 @@ fn a_recorded_run_stopped_resolving_paths_records_expired_and_tears_down() {
     );
     assert_eq!(
         context.backend.events(),
-        vec!["detach_volume", "destroy"],
-        "the cache volume must be detached and the instance destroyed"
+        vec!["destroy"],
+        "ownership-aware cleanup must remove the instance"
     );
     assert!(!mount_ran(&runner), "the mount must not run after a stop");
     assert!(!transfer_ran(&runner), "no transfer may run after a stop");

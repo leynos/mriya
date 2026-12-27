@@ -1,22 +1,27 @@
-//! Errors surfaced while performing a remote run.
+//! Errors and structured cleanup reporting for the run workflow.
 //!
 //! Kept apart from the orchestrator so the failure vocabulary is reviewable in
-//! one place and each variant can say what failed without the reader following
-//! a cause chain.
-
-use std::fmt::Display;
+//! one place. A cleanup failure must not hide the failure that triggered it,
+//! nor the remote command's own status, so the types here keep all three parts
+//! — primary error, completed remote output, and typed cleanup failure with
+//! residual resource identifiers — for the CLI to print together.
 
 use thiserror::Error;
 
+mod accessors;
 mod manifest_note;
+mod warning;
 
 use super::ObservedRun;
+pub use super::cancel_error::RunCancellation;
 use crate::{
-    provenance::RunStatus,
     readiness::AccessReadinessFailure,
-    sync::SyncError,
-    teardown::append_teardown_note,
+    sync::{RemoteCommandOutput, SyncError},
 };
+
+mod cleanup_failure;
+pub use cleanup_failure::RunCleanupFailure;
+pub use warning::RunWarning;
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -108,15 +113,15 @@ where
         #[source]
         source: SyncError,
     },
-    /// Raised when teardown fails.
+    /// Raised when teardown fails after the workload completed.
     ///
-    /// When the workload itself completed, the result is carried so the caller
-    /// can report the remote exit status even though the process still exits
-    /// with a failure.
-    #[error(
-        "failed to destroy instance: {source}{status}",
-        status = teardown_status_note(completed.as_deref())
-    )]
+    /// The workload's own result and warnings are carried so the presentation
+    /// layer can report the remote exit status and notes even though the
+    /// process still exits with a failure. The source is boxed because the
+    /// failure may come either from the provider's destroy call or from
+    /// ownership-aware cleanup, which reports a
+    /// [`crate::cleanup::CleanupFailure`] rather than a backend error.
+    #[error("failed to destroy instance: {source}")]
     Teardown {
         /// The completed workload, when the teardown followed successful work.
         ///
@@ -124,9 +129,12 @@ where
         /// as the benchmark's split lifecycle does. Boxed because the workload
         /// output is large and this error travels by value through the CLI.
         completed: Option<Box<ObservedRun>>,
-        /// Provider-specific teardown error.
+        /// The provider or cleanup error that stopped teardown.
         #[source]
-        source: BackendError,
+        source: Box<dyn std::error::Error + Send + Sync>,
+        /// Non-fatal notes gathered before and during teardown, such as a
+        /// cache volume that could not be unmounted.
+        warnings: Vec<RunWarning>,
     },
     /// Raised when the guest-side deadline wrapper could not run the workload.
     #[error("the guest deadline wrapper failed: {message}")]
@@ -173,6 +181,23 @@ where
         /// Which step was stopped and why.
         message: String,
     },
+    /// Raised when ownership-aware cleanup cannot verify its postconditions.
+    ///
+    /// The wrapper is its own source, so a chain walker reaches the typed
+    /// [`crate::cleanup::CleanupFailure`] rather than stopping at the outer
+    /// error. `Display` is the wrapper's message, which already renders the
+    /// primary error.
+    #[error("{failure}")]
+    Cleanup {
+        /// Everything known when cleanup could not verify its postconditions.
+        #[source]
+        failure: Box<RunCleanupFailure<BackendError>>,
+    },
+    /// Raised when a signal interrupted the run.
+    ///
+    /// The variant is distinct so the CLI can exit 130 or 143 rather than 1.
+    #[error("{0}")]
+    Cancelled(#[source] Box<RunCancellation<BackendError>>),
 }
 
 /// The manifest-safe reason a guest wrapper could not run the workload.
@@ -189,204 +214,19 @@ pub(crate) const DEADLINE_UNRESOLVED_MANIFEST_MESSAGE: &str =
 pub(crate) const TEARDOWN_FAILED_NOTE: &str = "the instance may still exist";
 
 pub(crate) use manifest_note::sync_problem;
-use manifest_note::{teardown_manifest_message, teardown_status_note, without_teardown_note};
 
-impl<BackendError> RunError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Returns the workload that completed before a teardown failure.
-    ///
-    /// For example, a run whose remote command exited 7 and whose teardown
-    /// then failed returns that completed run here.
-    ///
-    /// # Returns
-    ///
-    /// The completed workload, or `None` when the failure was not a teardown
-    /// failure or no workload value was available.
-    #[must_use]
-    pub const fn completed_run(&self) -> Option<&ObservedRun> {
-        match self {
-            Self::Teardown {
-                completed: Some(run),
-                ..
-            } => Some(run),
-            _ => None,
-        }
-    }
-
-    /// Returns the remote exit status preserved through a teardown failure.
-    ///
-    /// For example, exit status 7 is returned even though the CLI exits 1
-    /// because teardown failed.
-    ///
-    /// # Returns
-    ///
-    /// The preserved remote status. `None` means either no workload completed
-    /// or the completed workload reported no status.
-    #[must_use]
-    pub fn exit_code(&self) -> Option<i32> {
-        self.completed_run()
-            .and_then(|completed| completed.output.exit_code)
-    }
-
-    /// Returns the manifest status this error records.
-    ///
-    /// A stop has its own status so a reader can tell an operator interrupt
-    /// from a remote failure that happened to arrive at the same time.
-    #[must_use]
-    pub const fn status(&self) -> RunStatus {
-        match self {
-            Self::Interrupted { .. } => RunStatus::Interrupted,
-            // A command the local runner stopped at the shared deadline is an
-            // expiry even when it reached the sync, mount or remote layer.
-            Self::Expired { .. }
-            | Self::Sync {
-                source: SyncError::DeadlineExceeded { .. },
-                ..
-            }
-            | Self::Mount {
-                source: SyncError::DeadlineExceeded { .. },
-                ..
-            }
-            | Self::Remote {
-                source: SyncError::DeadlineExceeded { .. },
-                ..
-            } => RunStatus::Expired,
-            Self::Provision(_)
-            | Self::Wait { .. }
-            | Self::SshReadiness { .. }
-            | Self::BootstrapTimeout { .. }
-            | Self::Provisioning { .. }
-            | Self::ProvisioningTimeout { .. }
-            | Self::Sync { .. }
-            | Self::Mount { .. }
-            | Self::CacheMount { .. }
-            | Self::Remote { .. }
-            | Self::Teardown { .. }
-            | Self::WrapperFailed { .. }
-            | Self::InvalidCompare { .. }
-            | Self::InvalidDestination { .. }
-            | Self::DeadlineUnresolved { .. } => RunStatus::Failed,
-        }
-    }
-
-    /// Returns a manifest-safe description of this error.
-    ///
-    /// Provider identities and command output are omitted; the category and
-    /// any controlled stop message are enough for a reader to interpret the
-    /// manifest without leaking a credential.
-    #[must_use]
-    pub fn manifest_message(&self) -> String {
-        match self {
-            Self::Provision(_) => String::from("instance provisioning failed"),
-            Self::Wait { .. } => String::from("instance did not become ready"),
-            // The readiness and mount diagnostics are adapter text: an SSH
-            // failure quotes the identity it attempted, and a transport
-            // failure quotes stderr. Neither belongs in the saved record, so
-            // the manifest names the failed step and the CLI keeps the detail.
-            Self::SshReadiness { .. } => String::from("SSH readiness failed"),
-            Self::CacheMount { .. } => {
-                String::from("cache volume mount failed: the SSH call did not complete")
-            }
-            // Every failure that `with_teardown_note` can reach keeps its
-            // controlled text only: the manifest note already records that
-            // teardown failed, so the appended provider diagnostic is dropped
-            // rather than copied into the saved outcome.
-            Self::BootstrapTimeout { message }
-            | Self::WrapperFailed { message }
-            | Self::InvalidCompare { message }
-            | Self::InvalidDestination { message }
-            | Self::Interrupted { message }
-            | Self::Expired { message } => without_teardown_note(message),
-            // A clock can return arbitrary text in its error, including a
-            // credential, so the manifest records only the fixed category. The
-            // operator's diagnostic keeps the clock's own detail.
-            Self::DeadlineUnresolved { .. } => {
-                without_teardown_note(DEADLINE_UNRESOLVED_MANIFEST_MESSAGE)
-            }
-            Self::Provisioning { source, .. } => {
-                format!("cloud-init provisioning failed: {}", sync_problem(source))
-            }
-            Self::ProvisioningTimeout { .. } => String::from("cloud-init provisioning timed out"),
-            Self::Sync { source, .. } => {
-                format!("workspace synchronization failed: {}", sync_problem(source))
-            }
-            Self::Mount { source, .. } => {
-                format!("cache volume mount failed: {}", sync_problem(source))
-            }
-            Self::Remote { source, .. } => {
-                format!("remote command failed: {}", sync_problem(source))
-            }
-            Self::Teardown { completed, .. } => teardown_manifest_message(completed.as_deref()),
-        }
-    }
-
-    /// Appends the shared teardown note to this error's own diagnostic.
-    ///
-    /// The provisioned scope calls this after the handle has passed to
-    /// teardown, so the note lands on the primary message while the variant
-    /// and its source survive. Formatting the note from the base message,
-    /// rather than from this error's display, keeps a variant's prefix from
-    /// being repeated inside its own field.
-    ///
-    /// For example, a sync failure whose teardown also failed with
-    /// `"network down"` displays as `"workspace sync failed: <reason>
-    /// (teardown also failed: network down)"`.
-    pub(crate) fn with_teardown_note<D: Display>(self, teardown: Option<&D>) -> Self {
-        let message = append_teardown_note(self.base_message(), teardown);
-        self.with_message(message)
-    }
-
-    /// Returns the diagnostic this variant carries before its prefix.
-    fn base_message(&self) -> String {
-        match self {
-            Self::Wait { message, .. }
-            | Self::SshReadiness { message, .. }
-            | Self::BootstrapTimeout { message }
-            | Self::Provisioning { message, .. }
-            | Self::ProvisioningTimeout { message }
-            | Self::Sync { message, .. }
-            | Self::Mount { message, .. }
-            | Self::CacheMount { message }
-            | Self::Remote { message, .. }
-            | Self::WrapperFailed { message }
-            | Self::InvalidCompare { message }
-            | Self::InvalidDestination { message }
-            | Self::DeadlineUnresolved { message }
-            | Self::Interrupted { message }
-            | Self::Expired { message } => message.clone(),
-            provision @ Self::Provision(_) => provision.to_string(),
-            teardown @ Self::Teardown { .. } => teardown.to_string(),
-        }
-    }
-
-    /// Rebuilds this error with `message` as its diagnostic.
-    ///
-    /// A provisioning failure and a teardown failure have no work message to
-    /// replace and are returned unchanged.
-    fn with_message(self, message: String) -> Self {
-        match self {
-            Self::Wait { source, .. } => Self::Wait { message, source },
-            Self::SshReadiness { source, .. } => Self::SshReadiness { message, source },
-            Self::BootstrapTimeout { .. } => Self::BootstrapTimeout { message },
-            Self::Provisioning { source, .. } => Self::Provisioning { message, source },
-            Self::ProvisioningTimeout { .. } => Self::ProvisioningTimeout { message },
-            Self::Sync { source, .. } => Self::Sync { message, source },
-            Self::Mount { source, .. } => Self::Mount { message, source },
-            Self::CacheMount { .. } => Self::CacheMount { message },
-            Self::Remote { source, .. } => Self::Remote { message, source },
-            Self::WrapperFailed { .. } => Self::WrapperFailed { message },
-            Self::InvalidCompare { .. } => Self::InvalidCompare { message },
-            Self::InvalidDestination { .. } => Self::InvalidDestination { message },
-            Self::DeadlineUnresolved { .. } => Self::DeadlineUnresolved { message },
-            Self::Interrupted { .. } => Self::Interrupted { message },
-            Self::Expired { .. } => Self::Expired { message },
-            provision @ Self::Provision(_) => provision,
-            teardown @ Self::Teardown { .. } => teardown,
-        }
-    }
+/// Successful run result, including notes the CLI prints on standard error.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RunOutcome {
+    /// Output of the remote command.
+    pub output: RemoteCommandOutput,
+    /// Non-fatal notes, such as a cache volume that could not be unmounted.
+    pub warnings: Vec<RunWarning>,
 }
+
+#[cfg(test)]
+#[path = "composition_tests.rs"]
+mod composition_tests;
 
 #[cfg(test)]
 #[path = "../error_tests.rs"]

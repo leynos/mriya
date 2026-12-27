@@ -12,11 +12,7 @@ use super::{
     compare_support::{PairedResources, StopReport},
     compare_teardown::ComparisonTarget,
 };
-use crate::{
-    backend::{Backend, InstanceHandle},
-    provenance::RunStatus,
-    sync::CommandRunner,
-};
+use crate::{backend::Backend, provenance::RunStatus, sync::CommandRunner};
 
 impl<B, R> RunOrchestrator<B, R>
 where
@@ -34,7 +30,7 @@ where
         let stop_message = report.stop.message(report.stage);
         let message = self
             .destroy_with_note(
-                ComparisonTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                ComparisonTarget::new(resources.ledger),
                 &stop_message,
                 Some(&mut *recorder),
             )
@@ -53,7 +49,11 @@ where
         recorder: &mut RunRecorder<'_>,
         exit_code: i32,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        match self.teardown_observed(resources.handle.clone()).await {
+        let cancellation = self.scratch_cancellation();
+        match self
+            .teardown_with_cancellation(resources.handle.clone(), resources.ledger, &cancellation)
+            .await
+        {
             Ok(()) => {
                 recorder.record_teardown(true, None, self.clock.as_ref());
                 recorder.finish(
@@ -110,6 +110,7 @@ where
                         post_stdout: None,
                     })),
                     source,
+                    warnings: Vec::new(),
                 })
             }
         }
@@ -121,8 +122,7 @@ where
         resources: &PairedResources<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        self.teardown_after_schedule(resources.handle.clone(), recorder)
-            .await?;
+        self.teardown_after_schedule(resources, recorder).await?;
         recorder.finish(
             crate::provenance::OutcomeRecord::new(RunStatus::Completed, Some(0), None),
             self.clock.as_ref(),
@@ -133,10 +133,14 @@ where
     /// Tears down and records the result, returning a failure when it fails.
     async fn teardown_after_schedule(
         &self,
-        handle: InstanceHandle,
+        resources: &PairedResources<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(), RunError<B::Error>> {
-        match self.teardown_observed(handle).await {
+        let cancellation = self.scratch_cancellation();
+        match self
+            .teardown_with_cancellation(resources.handle.clone(), resources.ledger, &cancellation)
+            .await
+        {
             Ok(()) => {
                 recorder.record_teardown(true, None, self.clock.as_ref());
                 Ok(())

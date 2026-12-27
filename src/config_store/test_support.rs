@@ -80,7 +80,7 @@ pub(super) fn temp_config_path(tmp: &TempDir) -> anyhow::Result<Utf8PathBuf> {
 
 /// Builds a store whose discovery selects `name` inside `root`, with the
 /// fixture root as the only working directory and XDG location.
-pub(super) fn store_selecting(root: &Utf8Path, name: &str) -> ConfigStore {
+pub(crate) fn store_selecting(root: &Utf8Path, name: &str) -> ConfigStore {
     let selected = root.join(name);
     let env = Arc::new(
         MapEnv::new()

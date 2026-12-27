@@ -13,6 +13,18 @@
 //! nothing else, so a caller that skips the guard does not compile.
 //! `tests/ui.rs` pins that with `trybuild`.
 //!
+//! [`PinnedLeader`] adds a second, race-free route on Linux. The child must
+//! have been spawned with a pidfd bound at creation, and [`PinnedLeader::pin`]
+//! accepts only that spawn-time pidfd, which the kernel bound to the original
+//! child. [`PinnedLeader::kill_group`] and [`PinnedLeader::kill_leader`] then
+//! signal the original leader and its process group through the spawn-time
+//! pidfd even if another reaper or automatic child reaping has already
+//! collected the leader, so a reused numeric PID or process-group ID cannot
+//! redirect the signal. Platforms without pidfds, or a child without a
+//! spawn-time pidfd, return `None` from [`PinnedLeader::pin`], and callers
+//! must refuse the signal with a survivor warning rather than fall back to a
+//! numeric ID.
+//!
 //! ```
 //! use mriya_process_group::{SignallableGroup, group_kill_args};
 //!
@@ -21,12 +33,17 @@
 //! assert_eq!(group_kill_args(group), ["-KILL", "-4242"]);
 //! ```
 
+#![cfg_attr(target_os = "linux", feature(linux_pidfd, unix_send_signal))]
 #![forbid(unsafe_code)]
 
 use std::{
     io,
     process::{Command, Stdio},
 };
+
+mod leader;
+
+pub use leader::PinnedLeader;
 
 /// A process-group ID that `kill -KILL -<id>` confines to that one group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

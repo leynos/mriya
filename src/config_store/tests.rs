@@ -158,6 +158,87 @@ fn write_volume_id_overwrites_when_forced(
     Ok(())
 }
 
+/// Builds a target for `path` marked absent, as a first-time writer resolves
+/// it before the competing write lands.
+///
+/// This is the state the store holds between `resolve_target` and the lock:
+/// the file did not exist when discovery ran. Passing it straight to the
+/// post-lock write exercises the refresh without depending on thread timing.
+fn resolved_absent_target(path: &Utf8Path) -> ConfigTarget {
+    ConfigTarget {
+        path: path.to_path_buf(),
+        exists: false,
+    }
+}
+
+/// A target resolved before a competing write must be re-read under the lock.
+///
+/// The caller holds a target whose `exists` flag says the file was absent.
+/// `write_after_lock` must ignore that flag, see the file the other writer
+/// created, and refuse an unforced replacement — restoring the old pre-lock
+/// `exists` branch would instead treat the file as empty and overwrite it.
+/// `_tmp` keeps the directory alive for both writes.
+#[rstest]
+fn the_post_lock_write_refreshes_a_target_resolved_before_the_competing_write(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    // The target is resolved while the file is still absent; the write that
+    // creates vol-first lands after that resolution, as an overlapping
+    // first-time writer would.
+    let stale = resolved_absent_target(&fixture.path);
+    fixture
+        .store
+        .write_volume_id("vol-first", true)
+        .context("the first write should create the file")?;
+
+    let Err(err) = write_after_lock(&stale, "vol-second", false) else {
+        bail!("the unforced write must refuse the id the file now holds");
+    };
+
+    let ConfigStoreError::VolumeAlreadyConfigured { volume_id } = err else {
+        bail!("expected VolumeAlreadyConfigured, got {err:?}");
+    };
+    ensure!(
+        volume_id == "vol-first",
+        "the refusal should name vol-first"
+    );
+
+    let contents = read_config(&fixture.path).context("read config should succeed")?;
+    let value = parse_toml(&fixture.path, &contents).context("parse config should succeed")?;
+    let stored = read_volume_id(&fixture.path, &value).context("extract volume id")?;
+    ensure!(
+        stored.as_deref() == Some("vol-first"),
+        "the refused write must not replace the existing id: {stored:?}"
+    );
+    Ok(())
+}
+
+/// Forcing a replacement through a stale target still replaces the ID, so the
+/// refresh keeps the documented `force` escape.
+#[rstest]
+fn the_post_lock_write_force_replaces_a_freshly_created_id(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    let stale = resolved_absent_target(&fixture.path);
+    fixture
+        .store
+        .write_volume_id("vol-first", true)
+        .context("the first write should create the file")?;
+
+    write_after_lock(&stale, "vol-second", true).context("a forced write should replace the id")?;
+
+    let contents = read_config(&fixture.path).context("read config should succeed")?;
+    let value = parse_toml(&fixture.path, &contents).context("parse config should succeed")?;
+    let stored = read_volume_id(&fixture.path, &value).context("extract volume id")?;
+    ensure!(
+        stored.as_deref() == Some("vol-second"),
+        "force must replace"
+    );
+    Ok(())
+}
+
 #[rstest]
 #[case("not = [")]
 #[case("scaleway =")]
@@ -291,33 +372,5 @@ fn current_volume_id_is_read_only(
         .read_to_string(name)
         .context("the file should still be readable")?;
     ensure!(before == after, "the query must not rewrite the file");
-    Ok(())
-}
-
-/// Checks that probing through a regular-file parent preserves the I/O error.
-#[rstest]
-fn path_exists_reports_non_directory_parent(
-    config_fixture: anyhow::Result<ConfigFixture>,
-) -> anyhow::Result<()> {
-    let fixture = config_fixture?;
-    // Seed a regular file, then probe a path that uses it as a parent
-    // directory: opening it fails with NotADirectory, which must surface
-    // as an Io error rather than being swallowed as "does not exist".
-    fixture
-        .store
-        .write_volume_id("vol-123", true)
-        .context("seed config should succeed")?;
-    let nested = fixture.path.join("mriya.toml");
-
-    let Err(err) = path_exists(&nested) else {
-        bail!("probe through a file should fail");
-    };
-    let ConfigStoreError::Io { path, .. } = err else {
-        bail!("expected io error, got {err:?}");
-    };
-    ensure!(
-        path == fixture.path,
-        "error should cite the non-directory parent"
-    );
     Ok(())
 }

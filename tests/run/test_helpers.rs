@@ -61,6 +61,7 @@ pub enum RunFailureKind {
     Remote,
     Teardown,
     Other,
+    Cleanup,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

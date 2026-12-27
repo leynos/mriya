@@ -81,3 +81,56 @@ fn the_orchestrator_expands_the_identity_through_its_injected_home() {
         "the remote command must be one of the SSH calls"
     );
 }
+
+/// The cache release that precedes cleanup uses the injected environment too.
+///
+/// A release that read the process `HOME` would expand the identity
+/// differently from the mount and workload on the same run, so the unmount
+/// could fail for a reason unrelated to the cache.
+#[test]
+fn the_cache_release_expands_the_identity_through_the_injected_home() {
+    let context = build_run_context().expect("the run fixture should build");
+    // The fixture queues the readiness probe; mount, rsync, workload and the
+    // cache release each need one success.
+    for _ in 0..4 {
+        context.runner.push_success();
+    }
+    let mut request = context.request.clone();
+    request.volume_id = Some(String::from("vol-cache"));
+    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
+        .expect("the sync configuration should validate");
+    let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer)
+        .with_env(home_environment("/home/tester"));
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
+
+    runtime
+        .block_on(async {
+            orchestrator
+                .execute(&request, &context.source, "echo ok")
+                .await
+        })
+        .expect("the run should succeed");
+
+    let ssh: Vec<String> = context
+        .runner
+        .invocations()
+        .iter()
+        .filter(|invocation| invocation.program == context.sync_config.ssh_bin)
+        .map(mriya::test_support::CommandInvocation::command_string)
+        .collect();
+    assert_eq!(
+        ssh.len(),
+        4,
+        "probe, mount, workload and cache release each use SSH"
+    );
+    for command in &ssh {
+        assert!(
+            command.contains("/home/tester/.ssh/id_ed25519"),
+            "every SSH call, including the release, must expand the injected identity: {command}"
+        );
+    }
+    assert!(
+        ssh.iter().any(|command| command.contains("umount")),
+        "the cache release must be one of the SSH calls"
+    );
+}

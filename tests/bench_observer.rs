@@ -77,6 +77,7 @@ impl Backend for ScriptedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        _ledger: &'a mriya::ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async {
             Ok(InstanceHandle {
@@ -107,6 +108,22 @@ impl Backend for ScriptedBackend {
                 Err(ScriptedError::Teardown)
             } else {
                 Ok(())
+            }
+        })
+    }
+
+    fn cleanup<'a>(
+        &'a self,
+        _ledger: &'a mriya::ResourceLedger,
+    ) -> BackendFuture<'a, mriya::CleanupReport, mriya::CleanupFailure> {
+        let fail = self.fail_teardown;
+        Box::pin(async move {
+            if fail {
+                let mut failure = mriya::CleanupFailure::new();
+                failure.add_cause("teardown failed");
+                Err(failure)
+            } else {
+                Ok(mriya::CleanupReport::default())
             }
         })
     }
@@ -239,12 +256,19 @@ fn run_once(
 
     let runtime = tokio::runtime::Runtime::new().context("a runtime")?;
     let request = request(volume_id).context("a valid instance request")?;
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     let result = runtime.block_on(async {
         orchestrator
             .execute_inputs(&mriya::RunInputs {
                 request: &request,
-                source: &fixture.source,
+                ledger: &ledger,
+                source: (&fixture.source).into(),
                 remote_command: "cargo test",
+                cancellation: &cancellation,
                 staged: false,
             })
             .await
@@ -342,13 +366,20 @@ fn the_default_observer_changes_nothing_about_the_result() {
 
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let request = request(None).expect("a valid instance request");
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     let result = runtime
         .block_on(async {
             orchestrator
                 .execute_inputs(&mriya::RunInputs {
                     request: &request,
-                    source: &fixture.source,
+                    ledger: &ledger,
+                    source: (&fixture.source).into(),
                     remote_command: "cargo test",
+                    cancellation: &cancellation,
                     staged: false,
                 })
                 .await
@@ -369,12 +400,19 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
 
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let request = request(None).expect("a valid instance request");
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     let result = runtime.block_on(async {
         orchestrator
             .execute_inputs(&mriya::RunInputs {
                 request: &request,
-                source: &fixture.source,
+                ledger: &ledger,
+                source: (&fixture.source).into(),
                 remote_command: "cargo test",
+                cancellation: &cancellation,
                 staged: false,
             })
             .await
@@ -386,18 +424,15 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
 }
 
 impl VolumeBackend for ScriptedBackend {
+    fn device_ref(&self, volume_id: &str) -> mriya::DeviceRef {
+        mriya::DeviceRef::new(format!("/dev/disk/by-id/scsi-0SCW_BSSD_{volume_id}"))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        _ledger: &'a mriya::ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async { Err(ScriptedError::VolumeUnsupported) })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async { Ok(()) })
     }
 }

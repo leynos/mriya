@@ -1,10 +1,10 @@
 //! The `mriya init` command.
 //!
 //! This module implements the `mriya init` workflow: it composes the
-//! provisioning backend and syncer, runs the initialized run, and reports the
-//! result to the operator. It relies on `src/init/` for the request, errors and
-//! config-store helpers, while keeping CLI wiring and output inside the
-//! command layer.
+//! provisioning backend and syncer, opens the journal-backed ownership ledger,
+//! runs the initialized run, and reports the result to the operator. It relies
+//! on `src/init/` for the request, errors and config-store helpers, while
+//! keeping CLI wiring and output inside the command layer.
 
 use std::{
     io::{self, Write as _},
@@ -13,6 +13,8 @@ use std::{
 
 use camino::Utf8PathBuf;
 use mriya::{
+    AllocationScope,
+    Cancellation,
     ConfigStore,
     InitConfig,
     InitOrchestrator,
@@ -26,14 +28,18 @@ use mriya::{
     request_from_loaded_config,
 };
 
+use super::{report_pending_journals, report_warnings};
 use crate::{CliError, cli::InitCommand};
 
 /// Runs the `init` subcommand.
 ///
 /// For example, a successful init yields 0, while an invalid configuration
 /// yields [`CliError::Config`] for the caller to report.
-pub(crate) async fn exec_init(command: InitCommand) -> Result<i32, CliError> {
-    init_command(command).await
+pub(crate) async fn exec_init(
+    command: InitCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
+    init_command(command, cancellation).await
 }
 
 /// Creates a cache volume for the current project and records it in the
@@ -45,7 +51,10 @@ pub(crate) async fn exec_init(command: InitCommand) -> Result<i32, CliError> {
 /// For example, running in `/home/ada/work` creates a cache volume named
 /// `work` and reports success, while a provider rejection becomes the
 /// corresponding [`CliError`].
-pub(crate) async fn init_command(args: InitCommand) -> Result<i32, CliError> {
+pub(crate) async fn init_command(
+    args: InitCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
     let scaleway_config =
         ScalewayConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     let init_config =
@@ -59,9 +68,9 @@ pub(crate) async fn init_command(args: InitCommand) -> Result<i32, CliError> {
     // probe must stay in the foreground process group when batch mode is off.
     // Batch mode keeps full descendant cleanup under the deadline.
     let runner = if sync_config.ssh_batch_mode {
-        StreamingCommandRunner::default()
+        StreamingCommandRunner::new(cancellation.scope())
     } else {
-        StreamingCommandRunner::without_process_group_isolation()
+        StreamingCommandRunner::new(cancellation.scope()).without_process_group_isolation()
     };
     let syncer = Syncer::new(sync_config, runner).map_err(|err| CliError::Sync(err.to_string()))?;
 
@@ -84,15 +93,27 @@ pub(crate) async fn init_command(args: InitCommand) -> Result<i32, CliError> {
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
 
+    report_pending_journals(&mockable::DefaultEnv);
+    let ledger = crate::cli_state::open_ledger(
+        AllocationScope::new(
+            request.volume.zone.clone(),
+            request.volume.project_id.clone(),
+        ),
+        &mockable::DefaultEnv,
+    )?;
+
     let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new())
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
-    let outcome = orchestrator.execute(&request).await?;
+    let outcome = orchestrator
+        .execute(&request, &ledger, cancellation)
+        .await?;
 
+    report_warnings(&outcome.warnings);
     writeln!(
         io::stdout(),
         "created cache volume {} and updated {}",
         outcome.volume_id,
-        outcome.config_path
+        outcome.config_path.as_str()
     )
     .ok();
 

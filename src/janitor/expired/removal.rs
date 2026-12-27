@@ -194,6 +194,10 @@ impl<R: CommandRunner> Janitor<R> {
             id: root_id.to_owned(),
             zone: server.zone.clone(),
             tags: Vec::new(),
+            volume_type: kind.map(|root_kind| match root_kind {
+                RootKind::Local => String::from("l_ssd"),
+                RootKind::Block => String::from("sbs_volume"),
+            }),
         };
         // The adapter has already mapped the provider's type name onto the
         // API that addresses it; an unknown type is Block Storage, the

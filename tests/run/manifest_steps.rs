@@ -1,8 +1,12 @@
 //! Step definitions for the recorded-run manifest.
 
 use mriya::{
+    AllocationScope,
+    CancelHandle,
+    Cancellation,
     ManifestMode,
     RequestRecord,
+    ResourceLedger,
     RunManifest,
     RunOrchestrator,
     RunRecorder,
@@ -66,6 +70,11 @@ fn recorded_run(
     let orchestrator = orchestrator_for(&run_context)?;
     let request = run_context.request.clone();
     let source = run_context.source.clone();
+    let ledger = ResourceLedger::in_memory(AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = Cancellation::never();
     let mut manifest = RunManifest::new_at(
         "run-1",
         ManifestMode::Run,
@@ -81,8 +90,10 @@ fn recorded_run(
         runtime.block_on(orchestrator.execute_recorded(
             &mriya::RunInputs {
                 request: &request,
-                source: &source,
+                ledger: &ledger,
+                source: (&source).into(),
                 remote_command: &command,
+                cancellation: &cancellation,
                 staged: true,
             },
             &mut recorder,
@@ -110,8 +121,8 @@ fn orchestrator_for(
     let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
         RunOrchestrator::new(run_context.backend.clone(), syncer);
     if run_context.cancel_on_ready {
-        let cancellation = mriya::Cancellation::new();
-        run_context.backend.cancel_on_ready(cancellation.clone());
+        let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
+        run_context.backend.cancel_on_ready(handle);
         orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
     }
     if let Some(interval) = run_context.cloud_init_poll_interval_override {

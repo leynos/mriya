@@ -11,10 +11,15 @@ mod default_readiness;
 mod destination_safety;
 mod env_identity;
 mod errors;
+mod invocation_classifier_tests;
 mod invocation_steps;
 mod manifest_steps;
 mod mount_observation;
 mod readiness_deadline;
+
+mod cleanup_signal;
+mod owned_execution;
+mod owned_teardown;
 mod reporting;
 mod rsync_operands;
 mod scenarios;

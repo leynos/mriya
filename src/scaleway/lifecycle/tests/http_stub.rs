@@ -4,7 +4,8 @@
 //! advertises more bytes than it sends, or a withheld response that sends no
 //! headers until the stub is dropped. The listener keeps accepting requests
 //! after its script is exhausted so an observation window can prove that no
-//! further request, such as a cleanup DELETE, arrived.
+//! further request, such as a cleanup DELETE, arrived. A reply may also be
+//! delayed or gated, and an optional observer runs when each request arrives.
 
 use std::{
     collections::VecDeque,
@@ -20,11 +21,30 @@ use tokio::{
     task::{JoinError, JoinHandle, JoinSet},
 };
 
-use super::{http_request::read_request, http_runner::BaseStyle};
 pub(super) use super::{
-    http_request::{CapturedRequest, RequestHeader, only_request, request_body, request_url},
-    http_runner::{with_stub, with_stub_trailing_slash},
+    http_reply::Reply,
+    http_request::{
+        CapturedRequest,
+        RequestHeader,
+        only_request,
+        request_body,
+        request_url,
+        server_read_with_root,
+    },
+    http_runner::{with_stub, with_stub_observed, with_stub_trailing_slash},
 };
+use super::{
+    http_reply::{delay_before_reply, hold_reply},
+    http_request::read_request,
+    http_runner::BaseStyle,
+};
+
+/// Receives each captured request at the moment the stub receives it.
+///
+/// A test can inspect the ledger from here to prove a resource was recorded
+/// before the request that acts on it, rather than only after the whole
+/// lifecycle returned.
+pub(super) type RequestObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// State shared between the test and the stub's connection tasks.
 struct StubState {
@@ -34,6 +54,8 @@ struct StubState {
     notify: Notify,
     /// Replies still to be served, in script order.
     script: Mutex<VecDeque<Reply>>,
+    /// Optional observer invoked for each captured request.
+    observer: Option<RequestObserver>,
     /// First connection-task failure, reported by `finish`.
     error: Mutex<Option<String>>,
 }
@@ -45,6 +67,13 @@ impl StubState {
             .lock()
             .expect("stub request lock should not be poisoned")
             .clone()
+    }
+
+    /// Reports `request` to the observer, when one is installed.
+    fn report(&self, request: &str) {
+        if let Some(observer) = &self.observer {
+            observer(request);
+        }
     }
 
     /// Records a connection-task failure once.
@@ -74,63 +103,32 @@ pub(super) struct StubApi {
     task: Option<JoinHandle<Result<()>>>,
 }
 
-#[derive(Default)]
-pub(super) struct Reply {
-    pub(super) status: u16,
-    pub(super) body: String,
-    /// Bytes the stub advertises beyond `body`, so the client sees an
-    /// incomplete transfer.
-    ///
-    /// Zero for every ordinary reply. A positive value is how a case proves
-    /// the backend keeps bytes from a body read that fails part-way.
-    pub(super) withheld: usize,
-    /// True when the connection should stay open without sending headers.
-    withhold_headers: bool,
-}
-
-impl Reply {
-    /// An ordinary reply carrying `body`.
-    pub(super) fn new(status: u16, body: impl Into<String>) -> Self {
-        Self {
-            status,
-            body: body.into(),
-            withheld: 0,
-            withhold_headers: false,
-        }
-    }
-
-    /// This reply delivered as a body that promises `count` bytes it never
-    /// sends, so the client fails mid-body after receiving everything here.
-    pub(super) fn interrupted(mut self, count: usize) -> Self {
-        self.withheld = count;
-        self
-    }
-
-    /// A reply that reads the request but sends no headers until the stub ends.
-    ///
-    /// Production sees its per-request timeout expire. The connection is held
-    /// open so the test can assert the status before the stub is dropped.
-    pub(super) const fn withheld() -> Self {
-        Self {
-            status: 200,
-            body: String::new(),
-            withheld: 0,
-            withhold_headers: true,
-        }
-    }
-}
-
 impl StubApi {
     /// Starts a loopback API returning each scripted response in order.
     ///
     /// For example, two empty-list replies serve exactly two requests, whose
     /// complete request text is returned by `finish` for assertions.
     pub(super) async fn start(replies: Vec<Reply>) -> Result<Self> {
-        Self::start_with_style(replies, BaseStyle::Plain).await
+        Self::start_with_style_and_observer(replies, BaseStyle::Plain, None).await
     }
 
-    /// Starts a loopback API whose injected bases use `style`.
-    pub(super) async fn start_with_style(replies: Vec<Reply>, style: BaseStyle) -> Result<Self> {
+    /// Starts a loopback API that reports each request to `observer` first.
+    ///
+    /// The observer runs after the request is read and before its reply is
+    /// written, so it sees the state the caller had when it sent the request.
+    pub(super) async fn start_observed(
+        replies: Vec<Reply>,
+        observer: Option<RequestObserver>,
+    ) -> Result<Self> {
+        Self::start_with_style_and_observer(replies, BaseStyle::Plain, observer).await
+    }
+
+    /// Starts a loopback API with both a base style and an optional observer.
+    pub(super) async fn start_with_style_and_observer(
+        replies: Vec<Reply>,
+        style: BaseStyle,
+        observer: Option<RequestObserver>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let script_len = replies.len();
@@ -138,6 +136,7 @@ impl StubApi {
             requests: Mutex::new(Vec::new()),
             notify: Notify::new(),
             script: Mutex::new(VecDeque::from(replies)),
+            observer,
             error: Mutex::new(None),
         });
         let task_state = Arc::clone(&state);
@@ -300,6 +299,7 @@ fn record_connection_join(state: &StubState, joined: Result<(), JoinError>) {
 /// Reads one request and serves the next scripted reply, if any.
 async fn handle_connection(mut stream: TcpStream, state: &StubState) -> Result<()> {
     let request = read_request(&mut stream).await?;
+    state.report(&request);
     {
         let mut requests = state
             .requests
@@ -322,6 +322,8 @@ async fn handle_connection(mut stream: TcpStream, state: &StubState) -> Result<(
         std::future::pending::<()>().await;
         return Ok(());
     }
+    hold_reply(reply.hold_signal, reply.release).await;
+    delay_before_reply(reply.delay).await;
     let content_length = reply.body.len() + reply.withheld;
     let response = format!(
         "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

@@ -7,17 +7,10 @@
 //! are additionally bounded in the guest by `timeout`, which the syncer
 //! applies from the same deadline.
 
-use std::{
-    fmt,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Instant,
-};
+use std::{fmt, sync::Arc, time::Instant};
 
 use super::RunError;
-use crate::provenance::RunStatus;
+use crate::{cancel::Cancellation, provenance::RunStatus};
 
 /// Supplies the monotonic instant a [`RunGate`] compares its deadline against.
 ///
@@ -40,26 +33,6 @@ impl MonotonicClock for SystemMonotonicClock {
 
 /// The process-wide monotonic clock, usable where a `'static` source is needed.
 pub static SYSTEM_MONOTONIC_CLOCK: SystemMonotonicClock = SystemMonotonicClock;
-
-/// A cancellation flag shared by the signal listeners and the orchestrator.
-#[derive(Clone, Debug, Default)]
-pub struct Cancellation {
-    /// Set once a termination signal arrives.
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Cancellation {
-    /// Creates an unset flag.
-    #[must_use]
-    pub fn new() -> Self { Self::default() }
-
-    /// Marks the run as cancelled.
-    pub fn cancel(&self) { self.cancelled.store(true, Ordering::SeqCst); }
-
-    /// Returns whether cancellation was requested.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool { self.cancelled.load(Ordering::SeqCst) }
-}
 
 /// Why a run stopped before finishing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +148,10 @@ impl RunGate {
     #[must_use]
     pub fn now(&self) -> Instant { self.clock.now() }
 
+    /// Returns the cancellation view shared with the signal listener, if any.
+    #[must_use]
+    pub(super) const fn cancellation(&self) -> Option<&Cancellation> { self.cancellation.as_ref() }
+
     /// Returns whether cancellation was requested.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
@@ -216,8 +193,11 @@ mod tests {
 
     use std::time::{Duration, Instant};
 
-    use super::{Cancellation, MonotonicClock, RunGate, RunStop};
-    use crate::provenance::RunStatus;
+    use super::{MonotonicClock, RunGate, RunStop};
+    use crate::{
+        cancel::{CancelHandle, Cancellation, Signal},
+        provenance::RunStatus,
+    };
 
     /// A monotonic source fixed at one instant.
     #[derive(Debug)]
@@ -239,14 +219,14 @@ mod tests {
     }
 
     #[test]
-    fn a_cancellation_flag_is_shared_between_clones() {
-        let cancellation = Cancellation::new();
+    fn a_cancellation_channel_is_shared_between_readers() {
+        let (handle, cancellation) = CancelHandle::channel(|_| {});
         let clone = cancellation.clone();
         assert!(!cancellation.is_cancelled());
 
-        clone.cancel();
+        handle.cancel(Signal::Interrupt);
 
-        assert!(cancellation.is_cancelled());
+        assert!(clone.is_cancelled());
     }
 
     #[test]
@@ -307,8 +287,8 @@ mod tests {
         let past = now
             .checked_sub(Duration::from_secs(1))
             .expect("a past instant");
-        let cancellation = Cancellation::new();
-        cancellation.cancel();
+        let (handle, cancellation) = CancelHandle::channel(|_| {});
+        handle.cancel(Signal::Interrupt);
         let gate = gate_at(now, Some(past), Some(cancellation));
 
         assert_eq!(gate.stop(), Some(RunStop::Interrupted));

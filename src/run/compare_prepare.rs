@@ -108,7 +108,7 @@ where
         recorder: &mut RunRecorder<'_>,
     ) -> RunError<B::Error> {
         self.fail_after_teardown(
-            ComparisonTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+            ComparisonTarget::new(resources.ledger),
             error,
             Some(recorder),
         )
@@ -132,7 +132,19 @@ where
         networking: &InstanceNetworking,
     ) -> Result<(), RunError<B::Error>> {
         if request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(networking).await?;
+            // The comparison checks its gate at each boundary as well as inside
+            // the poll, so a signal during the wait stops it promptly.
+            let cancellation = self.scratch_cancellation();
+            match self.wait_for_cloud_init(networking, &cancellation).await {
+                Ok(()) => {}
+                Err(super::StepFailure::Error(error)) => return Err(error),
+                Err(
+                    super::StepFailure::Cancelled | super::StepFailure::CancelledWithPrimary(_),
+                ) => {
+                    return Err(RunStop::Interrupted
+                        .into_error(String::from("interrupted during the cloud-init wait")));
+                }
+            }
         }
         Ok(())
     }
@@ -153,7 +165,7 @@ where
         let stop_message = stop.message(stage);
         let message = self
             .destroy_with_note(
-                ComparisonTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                ComparisonTarget::new(resources.ledger),
                 &stop_message,
                 Some(&mut *recorder),
             )
@@ -175,7 +187,7 @@ where
         ) {
             let message = self
                 .destroy_with_note(
-                    ComparisonTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                    ComparisonTarget::new(resources.ledger),
                     &err,
                     Some(&mut *recorder),
                 )
@@ -204,10 +216,7 @@ where
             if let Err(err) = synced {
                 let message = self
                     .destroy_with_note(
-                        ComparisonTarget::new(
-                            resources.handle,
-                            resources.request.volume_id.as_deref(),
-                        ),
+                        ComparisonTarget::new(resources.ledger),
                         &err,
                         Some(&mut *recorder),
                     )

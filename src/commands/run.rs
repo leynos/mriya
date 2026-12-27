@@ -1,14 +1,17 @@
 //! The `mriya run` command.
 //!
-//! [`exec_run`] is the composition root: it installs the signal listener and
-//! supplies the production seams. [`prepare_run`] builds the request, manifest
-//! and bounded syncer without performing any side effect beyond recording a
-//! failure, and [`dispatch_run`] hands the prepared run to the orchestrator.
+//! [`exec_run`] is the composition root: it supplies the production seams and
+//! hands the cancellation channel the binary installed its signal handlers on
+//! to the run. [`prepare_run`] builds the request, manifest and bounded syncer
+//! without performing any side effect beyond recording a failure, and
+//! [`dispatch_run`] opens the journal-backed ledger and hands the prepared run
+//! to the orchestrator.
 
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use mriya::{
+    AllocationScope,
     Cancellation,
     InstanceRequest,
     ManifestMode,
@@ -30,9 +33,9 @@ use super::{
     SetupRecord,
     build_backend_and_request_with,
     build_syncer_from_config,
-    install_signal_stop,
     record_manifest_cache,
     record_manifest_request,
+    report_pending_journals,
     resolve_command_deadline,
     resolve_request_deadline,
     run_execution::{RecordedRun, RunSetup, run_recorded, run_unrecorded},
@@ -55,7 +58,10 @@ use crate::{
 /// For example, with no fake outcome selected the command is prepared and
 /// dispatched through the production seams, whose exit status becomes the
 /// process status.
-pub(crate) async fn exec_run(command: RunCommand) -> Result<i32, CliError> {
+pub(crate) async fn exec_run(
+    command: RunCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
     #[cfg(test)]
     {
         if let Some(outcome) = select_fake_outcome(&mockable::DefaultEnv) {
@@ -65,9 +71,7 @@ pub(crate) async fn exec_run(command: RunCommand) -> Result<i32, CliError> {
         }
     }
 
-    let signals = Cancellation::new();
-    install_signal_stop(&signals);
-    run_command_with(command, &CliSeams::production(signals)).await
+    run_command_with(command, &CliSeams::production(cancellation.clone())).await
 }
 
 /// Runs the command workflow with its external dependencies supplied.
@@ -146,7 +150,7 @@ pub(super) fn prepare_run(args: RunCommand, seams: &CliSeams<'_>) -> Result<Prep
         .config
         .sync()
         .map_err(|err| setup.fail(err, seams.clock))?;
-    let syncer = build_syncer_from_config(sync_config, command_deadline)
+    let syncer = build_syncer_from_config(sync_config, command_deadline, seams.signals.scope())
         .map_err(|err| setup.fail(err, seams.clock))?;
     if let Some(active) = setup.manifest_mut() {
         record_manifest_cache(
@@ -221,10 +225,17 @@ async fn dispatch_run(prepared: PreparedRun, seams: &CliSeams<'_>) -> Result<i32
         manifest_path,
         manifest,
     } = prepared;
+    report_pending_journals(seams.env.as_ref());
+    let ledger = crate::cli_state::open_ledger(
+        AllocationScope::new(request.zone.clone(), request.project_id.clone()),
+        seams.env.as_ref(),
+    )?;
     let setup = RunSetup {
         backend,
         syncer,
         request: &request,
+        ledger: &ledger,
+        cancellation: &seams.signals,
         gate,
         source: &source,
         remote_command: &remote_command,

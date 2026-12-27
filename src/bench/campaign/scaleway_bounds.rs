@@ -19,7 +19,6 @@ use super::{
 };
 use crate::{
     ObservedRun,
-    RunInputs,
     RunOrchestrator,
     ScalewayBackend,
     backend::InstanceRequest,
@@ -65,16 +64,12 @@ pub(super) fn run_bounded(
     let body = runtime.block_on(async {
         tokio::time::timeout(
             body_limit,
-            call.orchestrator.execute_phases_inputs(&RunInputs {
-                request: call.request,
-                source: call.source,
-                remote_command: call.rendered,
-                staged: false,
-            }),
+            call.orchestrator
+                .execute_phases(call.request, call.source, call.rendered),
         )
         .await
     });
-    let (handle, observed) = match body {
+    let (handle, ledger, observed) = match body {
         Ok(Ok(completed)) => completed,
         Ok(Err(err)) => return Err(BoundedOutcome::Failed(format!("run failed: {err}"))),
         Err(_elapsed) => return Err(BoundedOutcome::Expired { observed: None }),
@@ -85,7 +80,7 @@ pub(super) fn run_bounded(
         .unwrap_or(call.deadline);
     let grace = teardown_deadline.saturating_duration_since(Instant::now());
     match runtime.block_on(async {
-        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle)).await
+        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle, &ledger)).await
     }) {
         Ok(Ok(())) => Ok(observed),
         Ok(Err(err)) => Err(BoundedOutcome::TeardownFailed {

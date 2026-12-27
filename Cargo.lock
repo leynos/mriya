@@ -1768,6 +1768,7 @@ dependencies = [
 name = "mriya-process-group"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "proptest",
  "rstest",
  "trybuild",

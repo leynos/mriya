@@ -283,7 +283,7 @@ impl ScalewayBackend {
     /// client fell back to an unconfigured client, and covers body reads as
     /// documented by `reqwest` 0.12.
     pub(super) fn request(&self, method: Method, url: &str) -> RequestBuilder {
-        super::HTTP_CLIENT
+        self.http_client
             .request(method, url)
             .header("X-Auth-Token", &self.config.secret_key)
             .timeout(super::HTTP_TIMEOUT)

@@ -96,7 +96,7 @@ impl<R: CommandRunner> Janitor<R> {
     }
 
     /// Deletes one instance (local) volume by the zone it reports.
-    pub(in crate::janitor) fn delete_local_volume(
+    pub(in crate::janitor) fn delete_instance_volume(
         &self,
         volume: &ScwVolume,
     ) -> Result<CommandOutput, JanitorError> {
@@ -107,7 +107,7 @@ impl<R: CommandRunner> Janitor<R> {
     ///
     /// A local root volume is not a Block Storage volume, so an expired sweep
     /// checks both listings before declaring its root volumes gone.
-    pub(in crate::janitor) fn list_local_volumes(&self) -> Result<Vec<ScwVolume>, JanitorError> {
+    pub(in crate::janitor) fn list_instance_volumes(&self) -> Result<Vec<ScwVolume>, JanitorError> {
         self.list_scw_resources(&["instance", "volume"], ResourceType::LocalVolumes)
     }
 

@@ -4,9 +4,40 @@ use mriya::sync::CACHE_SUBDIRECTORIES;
 use rstest_bdd_macros::{given, then};
 
 use super::{
-    bdd_steps::{StepError, context, last_ssh_remote_command},
+    bdd_steps::{StepError, context},
+    invocation_steps::{InvocationRole, classify_invocation, last_arg},
     test_helpers::{RunContext, RunContextResult},
 };
+
+/// Returns the remote payload of the last SSH invocation classified as the
+/// requested workload.
+///
+/// The shared classifier identifies the probe, mount, cloud-init poll and
+/// cache release by their own structure before matching the requested command,
+/// so a workload named `sync` or `umount` cannot be confused with the cache
+/// release payload that also contains those words.
+fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
+    let Some(requested) = run_context.requested_command.as_deref() else {
+        return Err(StepError::Assertion(String::from(
+            "the scenario never requested a remote command",
+        )));
+    };
+    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
+    run_context
+        .runner
+        .invocations()
+        .into_iter()
+        .rev()
+        .filter(|invocation| {
+            classify_invocation(invocation, ssh_bin, requested) == InvocationRole::RemoteCommand
+        })
+        .find_map(|invocation| last_arg(&invocation))
+        .ok_or_else(|| {
+            StepError::Assertion(format!(
+                "missing ssh invocation for the requested command {requested:?}"
+            ))
+        })
+}
 
 #[given("cache routing is disabled")]
 fn cache_routing_disabled(
@@ -74,26 +105,33 @@ fn remote_command_does_not_route_cargo_caches(
     Ok(())
 }
 
-/// Finds the first SSH command whose payload contains `needle`.
+/// Finds the first SSH command classified as `role`.
 ///
-/// The authenticated readiness probe runs before the mount, so the mount is
-/// identified by its payload rather than by being the first SSH call.
-fn ssh_command_containing(run_context: &RunContext, needle: &str) -> Result<String, StepError> {
+/// Classification uses the shared structural classifier, so a requested
+/// workload that happens to mention a mount path cannot be mistaken for the
+/// mount command.
+fn ssh_command_for_role(
+    run_context: &RunContext,
+    role: InvocationRole,
+) -> Result<String, StepError> {
+    let Some(requested) = run_context.requested_command.as_deref() else {
+        return Err(StepError::Assertion(String::from(
+            "the scenario never requested a remote command",
+        )));
+    };
     let ssh_bin = run_context.sync_config.ssh_bin.as_str();
     run_context
         .runner
         .invocations()
         .into_iter()
         .filter(|invocation| invocation.program == ssh_bin)
-        .find_map(|invocation| {
-            let payload = invocation.args.last()?.to_string_lossy().into_owned();
-            payload.contains(needle).then_some(payload)
-        })
-        .ok_or_else(|| StepError::Assertion(format!("missing ssh command containing '{needle}'")))
+        .filter(|invocation| classify_invocation(invocation, ssh_bin, requested) == role)
+        .find_map(|invocation| last_arg(&invocation))
+        .ok_or_else(|| StepError::Assertion(format!("missing ssh command with role {role:?}")))
 }
 
 fn mount_ssh_command(run_context: &RunContext) -> Result<String, StepError> {
-    ssh_command_containing(run_context, "mount /dev/vdb")
+    ssh_command_for_role(run_context, InvocationRole::Mount)
 }
 
 #[then("the mount command creates cache subdirectories")]

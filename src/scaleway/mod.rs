@@ -3,9 +3,16 @@
 mod api_error;
 mod backend_impl;
 mod boot_volume_mismatch;
+mod cleanup;
+mod cleanup_support;
+mod cleanup_volumes;
 mod create_flow;
 mod error;
+mod image_storage_details;
+mod inventory;
 mod lifecycle;
+mod ports;
+mod tags;
 mod types;
 mod unreadable_create;
 mod volume;
@@ -18,13 +25,7 @@ use backend_impl::{PROVIDER_NAME, may_have_created};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     config::ScalewayConfig,
-    janitor::{
-        EXPIRY_TAG_GRACE_SECONDS,
-        EXPIRY_TAG_PREFIX,
-        RUN_TAG_PREFIX,
-        TEST_RUN_ID_ENV,
-        TEST_RUN_TAG_PREFIX,
-    },
+    janitor::TEST_RUN_ID_ENV,
 };
 
 /// Port assumed for SSH readiness probes and the returned networking details.
@@ -35,6 +36,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub use inventory::ResourceInventory;
 pub use unreadable_create::UnreadableCreateResponseDetails;
 pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
@@ -58,6 +60,11 @@ pub struct ScalewayBackend {
     ssh_port: u16,
     /// Delay between polls while waiting for readiness or deletion.
     poll_interval: Duration,
+    /// HTTP client shared by every direct Scaleway API request.
+    ///
+    /// Injected at construction so tests and future adapters can substitute a
+    /// client without reaching for a process-global static.
+    http_client: reqwest::Client,
     /// Deadline applied to each wait before a timeout error is returned.
     wait_timeout: Duration,
     /// Optional benchmark sink that receives the identifiers of the resources
@@ -117,6 +124,7 @@ impl ScalewayBackend {
             ssh_port: DEFAULT_SSH_PORT,
             poll_interval: POLL_INTERVAL,
             wait_timeout: WAIT_TIMEOUT,
+            http_client: lifecycle::default_http_client(),
             lifecycle_sink: None,
         })
     }
@@ -151,9 +159,42 @@ impl ScalewayBackend {
         self
     }
 
+    /// Replaces the HTTP client used for direct Scaleway API requests.
+    ///
+    /// # Parameters
+    ///
+    /// - `client`: the client every later request through this backend uses.
+    ///
+    /// # Returns
+    ///
+    /// This backend with the client attached.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let backend = ScalewayBackend::new(config)?.with_http_client(reqwest::Client::new());
+    /// ```
+    #[must_use]
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http_client = client;
+        self
+    }
+
     /// Reports an event to the configured sink, if any.
     fn notify_lifecycle(&self, event: &crate::bench::lifecycle::LifecycleEvent) {
         crate::bench::lifecycle::notify(self.lifecycle_sink.as_ref(), event);
+    }
+
+    /// Reports an allocation whose outcome could not be settled.
+    fn report_allocation_uncertain(&self, scope: &crate::ownership::AllocationScope, detail: &str) {
+        self.notify_lifecycle(
+            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider: String::from(backend_impl::PROVIDER_NAME),
+                location: scope.zone.clone(),
+                reason: detail.to_owned(),
+                resource_id: None,
+            },
+        );
     }
 
     /// Builds an instance request using the backend's defaults.
@@ -221,97 +262,6 @@ impl ScalewayBackend {
         Ok(())
     }
 
-    /// Appends the test-run tag to `base_tags` when `test_run_id` is non-blank.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A blank identifier adds nothing; a real one is appended after a trim.
-    /// assert_eq!(
-    ///     ScalewayBackend::build_tags(vec![String::from("mriya")], None),
-    ///     vec![String::from("mriya")]
-    /// );
-    /// assert_eq!(
-    ///     ScalewayBackend::build_tags(vec![String::from("mriya")], Some(" abc ")),
-    ///     vec![String::from("mriya"), format!("{TEST_RUN_TAG_PREFIX}abc")]
-    /// );
-    /// ```
-    fn build_tags(base_tags: Vec<String>, test_run_id: Option<&str>) -> Vec<String> {
-        let mut tags = base_tags;
-        let Some(id) = test_run_id else {
-            return tags;
-        };
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            return tags;
-        }
-        tags.push(format!("{TEST_RUN_TAG_PREFIX}{trimmed}"));
-        tags
-    }
-
-    /// Tags applied to created instances: `mriya`, `ephemeral`, the optional
-    /// test-run tag, and the run and expiry tags the request carries.
-    ///
-    /// The run tag is what lets an operator attribute an instance to a
-    /// manifest; the expiry tag is what lets an externally scheduled janitor
-    /// remove an instance whose local process never finished.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(None, None, None),
-    ///     vec![String::from("mriya"), String::from("ephemeral")]
-    /// );
-    /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(None, Some("run-1"), Some(1_800_000_000)),
-    ///     vec![
-    ///         String::from("mriya"),
-    ///         String::from("ephemeral"),
-    ///         String::from("mriya-run-run-1"),
-    ///         String::from("mriya-expires-1800000600"),
-    ///     ]
-    /// );
-    /// ```
-    fn instance_tags(
-        test_run_id: Option<&str>,
-        run_id: Option<&str>,
-        expires_at_unix_seconds: Option<u64>,
-    ) -> Vec<String> {
-        let mut tags = Self::build_tags(
-            vec![String::from("mriya"), String::from("ephemeral")],
-            test_run_id,
-        );
-        if let Some(request_run_id) = run_id.map(str::trim).filter(|value| !value.is_empty()) {
-            tags.push(format!("{RUN_TAG_PREFIX}{request_run_id}"));
-        }
-        if let Some(expires) = expires_at_unix_seconds {
-            // The tag trails the local deadline by a grace period, so a sweep
-            // cannot race the process's own teardown.
-            let swept_after = expires.saturating_add(EXPIRY_TAG_GRACE_SECONDS);
-            tags.push(format!("{EXPIRY_TAG_PREFIX}{swept_after}"));
-        }
-        tags
-    }
-
-    /// Tags applied to created cache volumes: `mriya`, `cache`, and the
-    /// optional test-run tag.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// assert_eq!(
-    ///     ScalewayBackend::volume_tags(None),
-    ///     vec![String::from("mriya"), String::from("cache")]
-    /// );
-    /// ```
-    fn volume_tags(test_run_id: Option<&str>) -> Vec<String> {
-        Self::build_tags(
-            vec![String::from("mriya"), String::from("cache")],
-            test_run_id,
-        )
-    }
-
     /// Creates a stopped instance and reports the outcome to the sink.
     ///
     /// The provider's create call is the point at which a resource may begin
@@ -321,12 +271,15 @@ impl ScalewayBackend {
     async fn create_instance_stopped_observed(
         &self,
         request: &InstanceRequest,
-        image_id: &str,
-        plan: &crate::boot_volume::BootVolumePlan,
+        resolved: &lifecycle::ResolvedBoot,
+        ledger: &crate::ownership::ResourceLedger,
     ) -> Result<lifecycle::CreatedServer, ScalewayBackendError> {
         use crate::bench::lifecycle::LifecycleEvent;
 
-        match self.create_instance_stopped(request, image_id, plan).await {
+        match self
+            .create_instance_stopped(request, resolved, ledger)
+            .await
+        {
             Ok(server) => {
                 self.notify_lifecycle(&LifecycleEvent::ResourceCreated {
                     provider: String::from(PROVIDER_NAME),

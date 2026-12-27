@@ -8,12 +8,13 @@ use std::{future::Future, net::IpAddr, str::FromStr, time::Duration};
 
 use tokio::{
     net::TcpStream,
-    time::{Instant, sleep, timeout},
+    time::{sleep, timeout},
 };
 
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
+    deadline::{deadline_after, has_passed},
 };
 use crate::backend::{InstanceHandle, InstanceNetworking};
 
@@ -94,8 +95,8 @@ impl ScalewayBackend {
         handle: &InstanceHandle,
         networking: &InstanceNetworking,
     ) -> Result<(), ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
-        while Instant::now() <= deadline {
+        let deadline = deadline_after(self.wait_timeout);
+        while !has_passed(deadline) {
             let addr = (networking.public_ip, networking.ssh_port);
             let connect = timeout(SSH_CONNECT_TIMEOUT, TcpStream::connect(addr)).await;
             if matches!(connect, Ok(Ok(_))) {
@@ -145,8 +146,8 @@ impl ScalewayBackend {
         &self,
         handle: &InstanceHandle,
     ) -> Result<ShutdownOutcome, ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
-        while Instant::now() <= deadline {
+        let deadline = deadline_after(self.wait_timeout);
+        while !has_passed(deadline) {
             match self.fetch_instance(handle).await? {
                 Some(server) if server.state.as_str() == "stopped" => {
                     return Ok(ShutdownOutcome::Stopped);
@@ -227,10 +228,10 @@ where
         poll_interval,
         wait_timeout,
     } = settings;
-    let deadline = Instant::now() + wait_timeout;
+    let deadline = deadline_after(wait_timeout);
     let mut saw_running = false;
 
-    while Instant::now() <= deadline {
+    while !has_passed(deadline) {
         let Some(server) = fetch().await? else {
             sleep(poll_interval).await;
             continue;
@@ -311,8 +312,8 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<InstanceSnapshot>, ScalewayBackendError>>,
 {
-    let deadline = Instant::now() + wait_timeout;
-    while Instant::now() <= deadline {
+    let deadline = deadline_after(wait_timeout);
+    while !has_passed(deadline) {
         if fetch().await?.is_none() {
             return Ok(());
         }

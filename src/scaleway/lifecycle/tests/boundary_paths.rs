@@ -16,10 +16,12 @@ use super::{
     create_flow::{catalogue_reply, empty_image_page, image_page},
     http_stub::{Reply, request_url, with_stub_trailing_slash},
     instances::{created_instance, local_plan},
+    resolved_boot,
     root_volume::{block_volume_reply, sbs_plan, sbs_server},
     snapshot,
+    test_ledger,
     volumes::local_root,
-    volumes_detach::attached_instance,
+    volumes_detach::{attached_instance, detached_instance},
 };
 use crate::{
     backend::InstanceHandle,
@@ -69,7 +71,12 @@ impl Operation for WriteOperation {
             )],
             Self::AttachPatch => vec![Reply::new(200, String::from("{}"))],
             Self::DetachPatch => {
-                vec![attached_instance(), Reply::new(200, String::from("{}"))]
+                let detached = detached_instance().expect("detached instance fixture");
+                vec![
+                    attached_instance(),
+                    Reply::new(200, String::from("{}")),
+                    detached,
+                ]
             }
             Self::InstanceDelete | Self::UserDataUpload => vec![Reply::new(204, String::new())],
             Self::PowerOn => vec![Reply::new(202, String::from("{}"))],
@@ -84,6 +91,7 @@ impl Operation for WriteOperation {
             Self::DetachPatch => &[
                 ("GET", "/instance/v1/zones/zone/servers/id"),
                 ("PATCH", "/instance/v1/zones/zone/servers/id"),
+                ("GET", "/instance/v1/zones/zone/servers/id"),
             ],
             Self::InstanceDelete => &[("DELETE", "/instance/v1/zones/zone/servers/id")],
             Self::PowerOn => &[("POST", "/instance/v1/zones/zone/servers/id/action")],
@@ -97,11 +105,18 @@ impl Operation for WriteOperation {
     async fn run(&self, backend: &ScalewayBackend) -> Result<(), ScalewayBackendError> {
         match self {
             Self::CreateServer => backend
-                .create_instance_stopped(&base_request(), "img-test", &local_plan())
+                .create_instance_stopped(
+                    &base_request(),
+                    &resolved_boot("img-test", &local_plan()),
+                    &test_ledger(),
+                )
                 .await
                 .map(drop),
             Self::CreateVolume => backend
-                .create_volume(&VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"))
+                .create_volume(
+                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
+                    &test_ledger(),
+                )
                 .await
                 .map(drop),
             Self::AttachPatch => {
@@ -109,7 +124,11 @@ impl Operation for WriteOperation {
                     .attach_volume(&instance_handle(), "vol-cache", &local_root())
                     .await
             }
-            Self::DetachPatch => backend.detach_volume(&instance_handle(), "vol-cache").await,
+            Self::DetachPatch => {
+                backend
+                    .detach_volume(&instance_handle(), "vol-cache", "proj")
+                    .await
+            }
             Self::InstanceDelete => backend.delete_instance(&instance_handle()).await,
             Self::PowerOn => {
                 let snapshot = snapshot("id", "stopped", [Action::from("poweron")], None);

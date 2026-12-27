@@ -184,7 +184,7 @@ pub(super) fn seams_with_env(loader: &FixedLoader, env: Arc<dyn mockable::Env>) 
         clock: fixed_clock(),
         run_ids: &FixedRunIds,
         monotonic: Arc::new(FixedMonotonicClock::at(fixed_now())),
-        signals: Cancellation::new(),
+        signals: Cancellation::never(),
         config: loader,
     }
 }

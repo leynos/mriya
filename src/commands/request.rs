@@ -74,7 +74,9 @@ pub(crate) fn resolve_command_deadline(
 /// The caller resolves the request and command deadlines once through the
 /// injected clock and passes the same instant to the runner, the syncer, the
 /// gate and the orchestrator, so they cannot disagree after a wall-clock
-/// second boundary.
+/// second boundary. `scope` registers every child the runner spawns under one
+/// cancellation channel, so a signal stops a blocking `ssh` or `rsync` call as
+/// well as the phases that have not started yet.
 ///
 /// # Errors
 ///
@@ -82,11 +84,13 @@ pub(crate) fn resolve_command_deadline(
 pub(crate) fn build_syncer_from_config(
     sync_config: SyncConfig,
     command_deadline: Instant,
+    scope: Option<u64>,
 ) -> Result<Syncer<DeadlineCommandRunner>, CliError> {
     // Interactive SSH may read the terminal for a passphrase, so it must stay
     // in the foreground process group. Batch mode keeps full descendant
     // cleanup under the deadline.
     let runner = DeadlineCommandRunner::new(command_deadline)
+        .with_scope(scope)
         .with_process_group_isolation(sync_config.ssh_batch_mode);
     let syncer = Syncer::new(sync_config, runner).map_err(|err| CliError::Sync(err.to_string()))?;
     Ok(syncer.with_command_deadline(command_deadline))

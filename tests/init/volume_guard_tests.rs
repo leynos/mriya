@@ -7,7 +7,7 @@
 use mriya::{InitOrchestrator, sync::Syncer};
 use tokio::runtime::Runtime;
 
-use super::bdd_steps::StepError;
+use super::{bdd_steps::StepError, test_helpers::ledger_for};
 
 /// Loads a real configuration from an injected file and environment, then
 /// builds the init request the composition root would use.
@@ -114,7 +114,15 @@ fn init_refuses_an_environment_volume_id(
     let orchestrator = InitOrchestrator::new(backend.clone(), syncer, store);
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
 
-    let result = runtime.block_on(async { orchestrator.execute(&request).await });
+    let result = runtime.block_on(async {
+        orchestrator
+            .execute(
+                &request,
+                &ledger_for(&request),
+                &mriya::Cancellation::never(),
+            )
+            .await
+    });
 
     let refused = match (expected, &result) {
         (
@@ -200,7 +208,11 @@ fn execute_with_store(
 > {
     let (orchestrator, backend) = orchestrator_with_store(existing)?;
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
-    let result = runtime.block_on(async { orchestrator.execute(request).await });
+    let result = runtime.block_on(async {
+        orchestrator
+            .execute(request, &ledger_for(request), &mriya::Cancellation::never())
+            .await
+    });
     Ok((result, backend))
 }
 

@@ -19,7 +19,8 @@ use mockable::{DefaultEnv, Env};
 
 #[expect(
     dead_code,
-    reason = "the build script renders the CLI definition; the binary reads these fields"
+    unused_imports,
+    reason = "the build script renders the CLI definition; the binary reads these fields and re-exports"
 )]
 #[path = "src/cli/mod.rs"]
 mod cli;

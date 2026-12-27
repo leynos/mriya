@@ -5,7 +5,7 @@ use std::env::VarError;
 use mockable::MockEnv;
 use mriya::{InitOrchestrator, sync::Syncer};
 
-use super::test_helpers::build_init_context;
+use super::test_helpers::{build_init_context, ledger_for};
 
 /// Builds an environment that reports only `HOME`.
 fn home_environment(home: &'static str) -> MockEnv {
@@ -39,7 +39,15 @@ fn the_format_command_uses_the_orchestrator_environment() {
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
 
     runtime
-        .block_on(async { orchestrator.execute(&context.request).await })
+        .block_on(async {
+            orchestrator
+                .execute(
+                    &context.request,
+                    &ledger_for(&context.request),
+                    &mriya::Cancellation::never(),
+                )
+                .await
+        })
         .expect("the init workflow should succeed");
 
     let format = context

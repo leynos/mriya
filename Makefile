@@ -106,11 +106,13 @@ check-build-tools: ## Check the `mold` linker, C compiler and toolchain prerequi
 test: check-build-tools ## Run tests with warnings treated as errors
 	$(CARGO) fetch --locked
 	# Pay for the nested builds before the timed run: build the test binaries with
-	# the same flags as the run, then run the trybuild binary once under nextest, so
-	# the per-test limits still bound it, because a plain `--no-run` leaves the
-	# trybuild build tree (target/tests/trybuild) empty.
+	# the same flags as the run, then run the trybuild `ui` tests once with
+	# `cargo test`, because a plain `--no-run` leaves the trybuild build tree
+	# (target/tests/trybuild) empty. The warm-up runs outside nextest so a cold
+	# trybuild build never pays inside a per-test timeout (AGENTS.md, "No cold
+	# compilation in tests"); the timed nextest pass still runs these tests warm.
 	RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) nextest run --no-run --all-targets $(WARM_FLAGS) $(BUILD_JOBS)
-	RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) nextest run --test ui $(WARM_FLAGS) $(BUILD_JOBS)
+	RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --test ui $(WARM_FLAGS) --no-fail-fast $(BUILD_JOBS)
 	# The CLI tests build the ordinary binary themselves
 	# (tests/common/test_binary.rs, BUILD_ARGS): a binary-only build with no
 	# features and no dev-dependencies, whose unit differs from the workspace

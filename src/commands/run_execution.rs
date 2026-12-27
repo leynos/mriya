@@ -9,7 +9,9 @@ use std::{io, sync::Arc};
 
 use camino::Utf8Path;
 use mriya::{
+    Cancellation,
     InstanceRequest,
+    ResourceLedger,
     RunError,
     RunGate,
     RunInputs,
@@ -47,6 +49,10 @@ pub(super) struct RunSetup<'a, B, R: CommandRunner> {
     pub(super) syncer: Syncer<R>,
     /// The request that will create the instance.
     pub(super) request: &'a InstanceRequest,
+    /// The run's journal-backed ownership ledger.
+    pub(super) ledger: &'a ResourceLedger,
+    /// Cancellation view shared with the signal listener.
+    pub(super) cancellation: &'a Cancellation,
     /// The gate bounding the run and carrying its cancellation flag.
     pub(super) gate: RunGate,
     /// The workspace to send.
@@ -77,6 +83,8 @@ pub(super) async fn run_unrecorded(
         backend,
         syncer,
         request,
+        ledger,
+        cancellation,
         gate,
         source,
         remote_command,
@@ -90,12 +98,15 @@ pub(super) async fn run_unrecorded(
         .with_shared_clock(Arc::new(BorrowedClock(clock)));
     let inputs = RunInputs {
         request,
-        source,
+        ledger,
+        source: source.into(),
         remote_command,
+        cancellation,
         staged: false,
     };
-    let output = orchestrator.execute_inputs(&inputs).await?;
-    output.exit_code.ok_or(CliError::MissingExitCode)
+    let outcome = orchestrator.execute_owned(inputs).await?;
+    super::report_warnings(&outcome.warnings);
+    outcome.output.exit_code.ok_or(CliError::MissingExitCode)
 }
 
 /// Returns a syncer that exports a staged source's identity to remote commands.
@@ -128,6 +139,8 @@ where
         backend,
         syncer,
         request,
+        ledger,
+        cancellation,
         gate,
         source,
         remote_command,
@@ -154,8 +167,10 @@ where
         .with_shared_clock(Arc::new(BorrowedClock(clock)));
     let inputs = RunInputs {
         request,
-        source: &staged_root,
+        ledger,
+        source: (&staged_root).into(),
         remote_command,
+        cancellation,
         staged: true,
     };
     let result = {

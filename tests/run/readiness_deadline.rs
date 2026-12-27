@@ -7,8 +7,11 @@
 use std::time::{Duration, Instant};
 
 use mriya::{
+    AllocationScope,
+    Cancellation,
     ManifestMode,
     RequestRecord,
+    ResourceLedger,
     RunError,
     RunGate,
     RunInputs,
@@ -20,6 +23,21 @@ use mriya::{
 };
 
 use super::test_helpers::build_run_context;
+
+/// Builds the manifest and in-memory ledger for the recorded run.
+fn manifest_and_ledger(request: &mriya::InstanceRequest) -> (RunManifest, ResourceLedger) {
+    let manifest = RunManifest::new_at(
+        "run-readiness-deadline",
+        ManifestMode::Run,
+        RequestRecord::from_request(request, |kind| kind.label().to_owned()),
+        String::from("2026-01-01T00:00:00Z"),
+    );
+    let ledger = ResourceLedger::in_memory(AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    (manifest, ledger)
+}
 
 #[test]
 fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
@@ -38,12 +56,8 @@ fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
         .with_gate(RunGate::new(Some(deadline), None));
     let request = context.request.clone();
     let source = context.source.clone();
-    let mut manifest = RunManifest::new_at(
-        "run-readiness-deadline",
-        ManifestMode::Run,
-        RequestRecord::from_request(&request, |kind| kind.label().to_owned()),
-        String::from("2026-01-01T00:00:00Z"),
-    );
+    let (mut manifest, ledger) = manifest_and_ledger(&request);
+    let cancellation = Cancellation::never();
     let started = Instant::now();
     let result = {
         let mut recorder = RunRecorder::new(
@@ -53,8 +67,10 @@ fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
         runtime.block_on(orchestrator.execute_recorded(
             &RunInputs {
                 request: &request,
-                source: &source,
+                ledger: &ledger,
+                source: (&source).into(),
                 remote_command: "echo ok",
+                cancellation: &cancellation,
                 staged: false,
             },
             &mut recorder,
@@ -72,8 +88,8 @@ fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
     );
     assert_eq!(
         context.backend.events(),
-        vec!["detach_volume", "destroy"],
-        "the cache volume must be detached and the instance destroyed"
+        vec!["destroy"],
+        "ownership-aware cleanup must remove the instance"
     );
     assert_eq!(
         context.backend.wait_calls(),

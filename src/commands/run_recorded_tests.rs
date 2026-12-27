@@ -11,13 +11,17 @@ use std::{
 };
 
 use mriya::{
+    AllocationScope,
     Backend,
     BootVolumePlan,
     BootVolumeType,
+    Cancellation,
+    CleanupReport,
     CompatibilityDefault,
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ResourceLedger,
     RunGate,
     RunManifest,
     ScalewayBackendError,
@@ -25,6 +29,7 @@ use mriya::{
     VolumeHandle,
     VolumeRequest,
     backend::BackendFuture,
+    ownership::{Disposition, ResourceRef},
     provenance::{Clock, ClockError},
     sync::{SyncConfig, Syncer},
     test_support::ScriptedRunner,
@@ -55,14 +60,22 @@ impl Backend for NoopBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
-        Box::pin(async {
-            Ok(InstanceHandle {
+        Box::pin(async move {
+            let handle = InstanceHandle {
                 id: String::from("scripted-id"),
                 zone: String::from("fr-par-1"),
                 boot_volume: None,
                 provisioned: None,
-            })
+            };
+            ledger
+                .record(
+                    ResourceRef::server(&handle.id, &handle.zone),
+                    Disposition::Owned,
+                )
+                .map_err(|error| ScalewayBackendError::Validation(error.to_string()))?;
+            Ok(handle)
         })
     }
 
@@ -81,26 +94,32 @@ impl Backend for NoopBackend {
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async { Ok(()) })
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        _ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, mriya::CleanupFailure> {
+        Box::pin(async { Ok(CleanupReport::default()) })
+    }
 }
 
 impl VolumeBackend for NoopBackend {
+    fn device_ref(&self, volume_id: &str) -> mriya::DeviceRef {
+        mriya::DeviceRef::new(format!(
+            "/dev/disk/by-id/scsi-0SCW_b_ssd_volume-{volume_id}"
+        ))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        _ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async {
             Err(ScalewayBackendError::Validation(String::from(
                 "unused in recorded run test",
             )))
         })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -224,10 +243,14 @@ fn run_recorded_exports_the_staged_source_identity_to_the_workload() {
         mriya::RequestRecord::from_request(&request, |kind| kind.label().to_owned()),
         String::from("2026-02-03T04:05:06Z"),
     );
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+    let cancellation = Cancellation::never();
     let setup = RunSetup {
         backend: NoopBackend,
         syncer,
         request: &request,
+        ledger: &ledger,
+        cancellation: &cancellation,
         gate: RunGate::new(None, None),
         source: &source,
         remote_command: "echo ok",

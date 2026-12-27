@@ -6,6 +6,9 @@
 use std::time::{Duration, Instant};
 
 use shell_escape::unix::escape;
+use thiserror::Error;
+
+use super::RemoteCommandOutput;
 
 mod build;
 
@@ -17,6 +20,52 @@ pub(crate) use build::{
     mount_cache_command,
 };
 pub use build::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+
+/// Why releasing the cache volume before cleanup failed.
+#[derive(Debug, Error)]
+pub(crate) enum CacheReleaseError {
+    /// The remote release command ran but did not exit successfully.
+    #[error("{detail}")]
+    CommandFailed {
+        /// Human-readable status description including stderr when present.
+        detail: String,
+    },
+    /// The SSH call itself could not run or was stopped at its deadline.
+    #[error("{message}")]
+    Transport {
+        /// Transport failure rendered by the command runner.
+        message: String,
+    },
+}
+
+/// Builds the shell command that flushes and unmounts the cache volume.
+///
+/// The mount path is shell-escaped because it is interpolated into the remote
+/// command sent over SSH. The command flushes dirty data before unmounting so
+/// a successfully released volume is consistent for cleanup to detach.
+///
+/// For example, `/mriya` yields
+/// `sync; if mountpoint -q /mriya; then sudo umount /mriya; fi`, while a path
+/// containing spaces is quoted as a single shell word.
+#[must_use]
+pub(crate) fn release_cache_command(mount_path: &str) -> String {
+    let escaped = escape(mount_path.into());
+    format!("sync; if mountpoint -q {escaped}; then sudo umount {escaped}; fi")
+}
+
+/// Describes a non-success remote status, including trimmed stderr when there
+/// is any.
+pub(crate) fn remote_status_detail(output: &RemoteCommandOutput) -> String {
+    let stderr = output.stderr.trim();
+    match (output.exit_code, stderr.is_empty()) {
+        (Some(code), true) => format!("remote command exited with status {code}"),
+        (Some(code), false) => format!("remote command exited with status {code}: {stderr}"),
+        (None, true) => String::from("remote command terminated without an exit status"),
+        (None, false) => {
+            format!("remote command terminated without an exit status: {stderr}")
+        }
+    }
+}
 
 /// The exit status the bounded wrapper reports when *it* stopped the workload.
 ///

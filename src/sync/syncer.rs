@@ -213,6 +213,25 @@ impl<R: CommandRunner> Syncer<R> {
         self.sync_with_env(source, destination, &DefaultEnv)
     }
 
+    /// Copies a workspace reference, reading `HOME` from `env` for the `--rsh`
+    /// identity.
+    ///
+    /// The run domain carries only the domain-neutral
+    /// [`crate::sync::WorkspaceSource`]; this
+    /// adapter edge resolves it to the path rsync receives.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::sync`].
+    pub fn sync_workspace_with_env(
+        &self,
+        source: crate::sync::WorkspaceSource<'_>,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
+        self.sync_with_env(source.as_path(), destination, env)
+    }
+
     /// Runs git-aware rsync, reading `HOME` from `env` for the `--rsh` identity.
     ///
     /// The branch stages a working tree and asks for `.gitignore` filtering; a

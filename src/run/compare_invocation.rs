@@ -42,10 +42,7 @@ where
                         let reason = crate::run::error::WRAPPER_FAILED_REASON;
                         let message = self
                             .destroy_with_note(
-                                ComparisonTarget::new(
-                                    invocation.resources.handle,
-                                    invocation.resources.request.volume_id.as_deref(),
-                                ),
+                                ComparisonTarget::new(invocation.resources.ledger),
                                 &reason,
                                 Some(&mut *recorder),
                             )
@@ -55,10 +52,7 @@ where
                     crate::sync::WrapperOutcome::DeadlineExceeded => {
                         let message = self
                             .destroy_with_note(
-                                ComparisonTarget::new(
-                                    invocation.resources.handle,
-                                    invocation.resources.request.volume_id.as_deref(),
-                                ),
+                                ComparisonTarget::new(invocation.resources.ledger),
                                 &"the declared lifetime expired during the invocation",
                                 Some(&mut *recorder),
                             )
@@ -73,10 +67,7 @@ where
                 let deadline_stop = matches!(&err, crate::sync::SyncError::DeadlineExceeded { .. });
                 let message = self
                     .destroy_with_note(
-                        ComparisonTarget::new(
-                            invocation.resources.handle,
-                            invocation.resources.request.volume_id.as_deref(),
-                        ),
+                        ComparisonTarget::new(invocation.resources.ledger),
                         &err,
                         Some(&mut *recorder),
                     )

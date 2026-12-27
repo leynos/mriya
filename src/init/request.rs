@@ -188,10 +188,5 @@ impl InitRequest {
 ///
 /// A blank value records nothing and is ignored.
 fn usable_volume_id(scaleway: &ScalewayConfig) -> Option<String> {
-    scaleway
-        .default_volume_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|volume_id| !volume_id.is_empty())
-        .map(str::to_owned)
+    scaleway.configured_volume_id().map(str::to_owned)
 }

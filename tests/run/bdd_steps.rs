@@ -6,7 +6,10 @@
 use std::time::Duration;
 
 use mriya::{
+    AllocationScope,
+    CancelHandle,
     Cancellation,
+    ResourceLedger,
     RunGate,
     RunInputs,
     RunOrchestrator,
@@ -164,27 +167,6 @@ fn remote_command_exit_code(
     Ok(Ok(run_context))
 }
 
-#[given("the backend readiness wait fails")]
-fn backend_readiness_fails(
-    run_context_result: RunContextResult,
-) -> Result<RunContextResult, StepError> {
-    let run_context = run_context_result?;
-    run_context.backend.fail_on_wait();
-    Ok(Ok(run_context))
-}
-
-#[given("the remote command terminates without an exit status")]
-fn remote_command_terminates_without_status(
-    run_context_result: RunContextResult,
-) -> Result<RunContextResult, StepError> {
-    let run_context = run_context_result?;
-    // The rsync precedes the workload and still succeeds; the workload itself
-    // reports no status, as a command killed by a signal would.
-    run_context.runner.push_success();
-    run_context.runner.push_output(None, "", "");
-    Ok(Ok(run_context))
-}
-
 #[when("I orchestrate a remote run for \"{command}\"")]
 fn outcome(
     run_context_result: RunContextResult,
@@ -196,12 +178,19 @@ fn outcome(
     let request = run_context.request.clone();
     let source = run_context.source.clone();
     let requested_command = command.clone();
-    let result = runtime.block_on(async move {
+    let ledger = ResourceLedger::in_memory(AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = Cancellation::never();
+    let result = runtime.block_on(async {
         orchestrator
             .execute_inputs(&RunInputs {
                 request: &request,
-                source: &source,
+                ledger: &ledger,
+                source: (&source).into(),
                 remote_command: command.as_str(),
+                cancellation: &cancellation,
                 staged: false,
             })
             .await
@@ -221,8 +210,8 @@ fn orchestrator_for(
     let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
         RunOrchestrator::new(run_context.backend.clone(), syncer);
     if run_context.cancel_on_ready {
-        let cancellation = Cancellation::new();
-        run_context.backend.cancel_on_ready(cancellation.clone());
+        let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
+        run_context.backend.cancel_on_ready(handle);
         orchestrator = orchestrator.with_gate(RunGate::new(None, Some(cancellation)));
     }
     if let Some(interval) = run_context.cloud_init_poll_interval_override {
@@ -245,7 +234,7 @@ fn run_result(
         Ok(output) => RunResult::Success(output),
         Err(err) => RunResult::Failure(RunFailure {
             kind: run_failure_kind(&err),
-            message: err.to_string(),
+            message: mriya::presentation::run::render_run_error(&err),
             exit_code: err.exit_code(),
         }),
     }
@@ -253,6 +242,15 @@ fn run_result(
 
 /// Maps a run error to the scenario-level failure kind.
 fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
+    if let mriya::RunError::Cleanup { failure } = err {
+        // Cleanup keeps the primary failure inside its report. A scenario
+        // that failed at a specific step still names that step, while a run
+        // that only failed to clean up reports `Cleanup`.
+        if let Some(primary) = failure.primary.as_deref() {
+            return run_failure_kind(primary);
+        }
+        return RunFailureKind::Cleanup;
+    }
     match err {
         mriya::RunError::Provision(_) => RunFailureKind::Provision,
         mriya::RunError::Wait { .. } | mriya::RunError::BootstrapTimeout { .. } => {
@@ -272,6 +270,7 @@ fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKi
         | mriya::RunError::DeadlineUnresolved { .. }
         | mriya::RunError::Interrupted { .. }
         | mriya::RunError::Expired { .. } => RunFailureKind::Other,
+        mriya::RunError::Cleanup { .. } | mriya::RunError::Cancelled(_) => RunFailureKind::Cleanup,
     }
 }
 
@@ -295,6 +294,26 @@ fn run_exit_code(run_context_result: &RunContextResult, code: i32) -> Result<(),
             "run failed unexpectedly: {}",
             err.message
         ))),
+    }
+}
+
+/// Requires a destroy that actually succeeded, not merely an attempted one.
+///
+/// The scripted backend increments its attempt counter before returning a
+/// scripted failure, so asserting `destroy_calls() > 0` would pass for a
+/// teardown that failed. Scenarios that script a failing destroy assert that
+/// failure separately instead of using this step.
+#[then("the instance is cleaned up")]
+fn instance_cleaned_up(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    if run_context.backend.successful_destroy_calls() > 0 {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "backend.cleanup must destroy the instance successfully; attempts: {}, events: {:?}",
+            run_context.backend.destroy_calls(),
+            run_context.backend.events()
+        )))
     }
 }
 
@@ -336,31 +355,9 @@ fn provisioning_timeout(run_context_result: &RunContextResult) -> Result<(), Ste
     }
 }
 
-#[then("the run error includes a teardown failure note")]
-fn teardown_failure_note_present(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    assert_failure_contains(run_context, "teardown also failed")
-}
-
-/// Returns the remote payload of the last SSH invocation.
-///
-/// The workload is the final SSH call in a successful run, so this is the
-/// command whose wrapping or cache routing a scenario asserts.
-pub fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
-    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
-    let invocation = run_context
-        .runner
-        .invocations()
-        .into_iter()
-        .rev()
-        .find(|inv| inv.program == ssh_bin)
-        .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))?;
-
-    let command = invocation.args.last().ok_or_else(|| {
-        StepError::Assertion(String::from("ssh invocation missing remote command"))
-    })?;
-
-    Ok(command.to_string_lossy().into_owned())
+#[then("the run error includes a cleanup failure note")]
+fn cleanup_failure_note_present(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    cleanup_failure_reported(run_context_result)
 }
 
 #[then("the run error mentions sync failure")]
@@ -377,6 +374,27 @@ fn provisioning_failure_reported(run_context_result: &RunContextResult) -> Resul
 
 #[then("teardown failure is reported")]
 fn teardown_failure_reported(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    cleanup_failure_reported(run_context_result)
+}
+
+/// Requires the run failure to report that cleanup failed or could not verify.
+///
+/// Cleanup with residual resources renders `cleanup could not verify`, while a
+/// failure with only causes renders `cleanup failed`; either satisfies the
+/// scenarios that assert teardown was reported.
+fn cleanup_failure_reported(run_context_result: &RunContextResult) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
-    assert_failure_contains(run_context, "failed to destroy instance")
+    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
+        return Err(StepError::Assertion(String::from("expected a run failure")));
+    };
+    let reports_cleanup = failure.message.contains("cleanup failed")
+        || failure.message.contains("cleanup could not verify");
+    if reports_cleanup {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "the run failure must report cleanup: {}",
+            failure.message
+        )))
+    }
 }

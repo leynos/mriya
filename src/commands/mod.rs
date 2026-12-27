@@ -4,6 +4,8 @@
 //! reporting and request-building modules keep `run` and `compare` on one set
 //! of dependencies and failure rules.
 
+use std::io::{self, Write as _};
+
 #[cfg(test)]
 mod command_seam_tests;
 mod compare;
@@ -13,7 +15,6 @@ mod request;
 mod run;
 mod run_execution;
 mod seams;
-mod signals;
 
 pub(crate) use compare::exec_compare;
 pub(crate) use init::exec_init;
@@ -48,4 +49,33 @@ pub(crate) use request::{
 };
 pub(crate) use run::exec_run;
 pub(crate) use seams::CliSeams;
-pub(crate) use signals::install_signal_stop;
+
+/// Writes the pending-journal warning to standard error, when one exists.
+///
+/// A pending journal means earlier resources still need recovery; a failure to
+/// check is a warning, not a reason to abandon this command.
+pub(crate) fn report_pending_journals(env: &dyn mockable::Env) {
+    let mut stderr = io::stderr();
+    match crate::cli_state::warn_about_pending_journals(env) {
+        Ok(Some(notice)) => {
+            let rendered = mriya::presentation::recovery::render_pending_journals_notice(&notice);
+            stderr.write_all(rendered.as_bytes()).ok();
+        }
+        Ok(None) => {}
+        Err(error) => {
+            writeln!(
+                stderr,
+                "warning: could not check for pending recovery journals: {error}"
+            )
+            .ok();
+        }
+    }
+}
+
+/// Writes each non-fatal note to standard error.
+pub(crate) fn report_warnings<T: std::fmt::Display>(warnings: &[T]) {
+    let mut stderr = io::stderr();
+    for warning in warnings {
+        writeln!(stderr, "warning: {warning}").ok();
+    }
+}

@@ -1,10 +1,8 @@
-//! The instance request and its builder.
+//! Instance request parameters and their builder.
 //!
-//! This module defines `InstanceRequest`, the validated parameters for
-//! creating one disposable instance, and its builder. The request carries the
-//! image, instance type, zone, project and optional cache volume, boot volume,
-//! cloud-init, run identifier and expiry that every backend and manifest
-//! consumes.
+//! Kept separate from the backend port so each file stays within the module
+//! budget: the request describes what to provision, while the port describes
+//! the operations a backend performs.
 
 use super::BackendError;
 use crate::{boot_volume::BootVolumeRequest, cloud_init};
@@ -38,7 +36,7 @@ pub struct InstanceRequest {
     /// Boot-storage settings for the instance's root volume.
     ///
     /// Unset settings follow the backend's documented compatibility default,
-    /// which the resolved [`BootVolumePlan`](crate::boot_volume::BootVolumePlan) records.
+    /// which the resolved [`crate::boot_volume::BootVolumePlan`] records.
     pub boot_volume: BootVolumeRequest,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     ///

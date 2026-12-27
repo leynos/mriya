@@ -7,12 +7,14 @@ mod host_probe;
 mod mount_outcome;
 mod paths;
 mod readiness;
+mod registry;
 mod remote_command;
 mod ssh;
 mod syncer;
 mod transfer;
 mod types;
 mod util;
+mod workspace;
 
 pub use camino::Utf8PathBuf;
 pub use config::{
@@ -39,6 +41,7 @@ pub use readiness::{
     SshReadinessPolicy,
     SshReadinessTimeout,
 };
+pub use registry::kill_active_children;
 #[cfg(test)]
 pub(crate) use remote_command::WRAPPER_TIMEOUT_EXIT_STATUS;
 pub(crate) use remote_command::{
@@ -71,6 +74,7 @@ pub use util::{
     expand_tilde_with_home,
     home_from_env,
 };
+pub use workspace::WorkspaceSource;
 
 #[cfg(test)]
 mod tests;

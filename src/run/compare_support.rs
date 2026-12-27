@@ -43,8 +43,8 @@ pub(super) struct PairedResources<'a> {
     pub(super) networking: &'a InstanceNetworking,
     /// The staged arms.
     pub(super) arms: &'a [PairedArm],
-    /// The request whose lifetime bounds the comparison.
-    pub(super) request: &'a InstanceRequest,
+    /// The ownership ledger recording the instance and any attached volume.
+    pub(super) ledger: &'a crate::ownership::ResourceLedger,
     /// The effective comparison deadline resolved once at the start.
     pub(super) deadline: Option<Instant>,
 }

@@ -16,10 +16,13 @@ use thiserror::Error;
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
     boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
+    cancel::Cancellation,
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::ResourceLedger,
     run::{RunError, RunOrchestrator},
     sync::{SyncConfig, Syncer},
     test_support::ScriptedRunner,
-    volume::{VolumeBackend, VolumeHandle, VolumeRequest},
+    volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
 /// Error type for the backend double; the cloud-init wait never calls it.
@@ -49,6 +52,7 @@ impl Backend for UnusedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        _ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async {
             Ok(InstanceHandle {
@@ -75,22 +79,26 @@ impl Backend for UnusedBackend {
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async { Ok(()) })
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        _ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        Box::pin(async { Ok(CleanupReport::default()) })
+    }
 }
 
 impl VolumeBackend for UnusedBackend {
+    fn device_ref(&self, volume_id: &str) -> DeviceRef {
+        DeviceRef::new(format!("/dev/disk/by-id/unused-{volume_id}"))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        _ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async { Err(UnusedBackendError) })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -140,14 +148,18 @@ async fn a_failed_poll_at_the_deadline_reports_the_provisioning_timeout() {
     let orchestrator = orchestrator(&runner, Duration::from_secs(1), Duration::from_secs(5));
     let started = tokio::time::Instant::now();
 
-    let err = orchestrator
-        .wait_for_cloud_init(&networking())
-        .await
-        .expect_err("a probe that never sees the marker must time out");
+    let result = orchestrator
+        .wait_for_cloud_init(&networking(), &Cancellation::never())
+        .await;
 
     assert!(
-        matches!(err, RunError::ProvisioningTimeout { .. }),
-        "expected a provisioning timeout, got {err:?}"
+        matches!(
+            result,
+            Err(super::StepFailure::Error(
+                RunError::ProvisioningTimeout { .. }
+            ))
+        ),
+        "expected a provisioning timeout"
     );
     assert!(
         started.elapsed() >= Duration::from_secs(5),
@@ -169,8 +181,12 @@ async fn a_poll_that_succeeds_at_the_deadline_is_accepted() {
     runner.push_success();
     let orchestrator = orchestrator(&runner, Duration::from_secs(1), Duration::from_secs(5));
 
-    orchestrator
-        .wait_for_cloud_init(&networking())
-        .await
-        .expect("a marker that appears at the deadline must count as finished");
+    let result = orchestrator
+        .wait_for_cloud_init(&networking(), &Cancellation::never())
+        .await;
+
+    assert!(
+        matches!(result, Ok(())),
+        "a marker at the deadline must count as finished"
+    );
 }

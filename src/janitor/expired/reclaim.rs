@@ -52,7 +52,7 @@ impl<R: CommandRunner> Janitor<R> {
         context: &ReclaimContext<'_>,
         inventory_failures: &[SweepFailure],
     ) -> Result<(Vec<SweepFailure>, usize, usize), JanitorError> {
-        let local = self.list_local_volumes()?;
+        let local = self.list_instance_volumes()?;
         let block = self.list_volumes()?;
         let targets = local
             .iter()
@@ -70,7 +70,7 @@ impl<R: CommandRunner> Janitor<R> {
         let mut deleted_volumes = 0;
         for (kind, volume) in &targets {
             let deleted = match kind {
-                RootKind::Local => self.delete_local_volume(volume),
+                RootKind::Local => self.delete_instance_volume(volume),
                 RootKind::Block => self.delete_volume(volume),
             };
             match deleted {
@@ -88,7 +88,7 @@ impl<R: CommandRunner> Janitor<R> {
 
         // Re-list so the result describes what is present now, not what was
         // present before the delete requests.
-        let after_local = self.list_local_volumes()?;
+        let after_local = self.list_instance_volumes()?;
         let after_block = self.list_volumes()?;
         let mut remaining = after_local
             .iter()
@@ -164,7 +164,7 @@ impl<R: CommandRunner> Janitor<R> {
         now_unix_seconds: u64,
         attached: &BTreeSet<String>,
     ) -> Result<usize, JanitorError> {
-        let local = self.list_local_volumes()?;
+        let local = self.list_instance_volumes()?;
         let block = self.list_volumes()?;
         Ok(local
             .iter()

@@ -1,22 +1,70 @@
-//! The create and user-data sequence for the Scaleway adapter.
+//! The create half of the Scaleway adapter: server creation, user-data,
+//! rollback, and the cheap teardown used when a create fails.
 //!
-//! Kept apart from the port implementation so the ordered provider calls that
-//! finish a created server read as one sequence, and so the create response is
-//! inspected in the same module that acts on it.
+//! Kept apart from the port implementation so each file stays reviewable on its
+//! own: this module owns the order in which a server is created, uploaded,
+//! attached, and powered on; `backend_impl` owns the trait surface.
 
-use super::{ScalewayBackend, ScalewayBackendError, backend_impl::PROVIDER_NAME};
+use super::{
+    ScalewayBackend,
+    ScalewayBackendError,
+    backend_impl::{PROVIDER_NAME, settle_create},
+};
 use crate::{
     backend::{InstanceHandle, InstanceRequest, ProvisionedDetails},
-    scaleway::lifecycle::{CreatedInstance, CreatedServer, ResolvedBoot, ShutdownOutcome},
+    ownership::{ResourceKind, ResourceLedger},
+    scaleway::lifecycle::{
+        CreatedInstance,
+        CreatedServer,
+        ResolvedBoot,
+        ShutdownOutcome,
+        records::{RecordCreateError, created_root, persist_created_server, record_created_root},
+    },
 };
+
+/// Maps a failure to record the created allocation onto a backend error.
+///
+/// A journal failure keeps the pending marker, which `Backend::create` leaves
+/// in place for an unresolved outcome. A root volume that cannot be placed
+/// under an API or whose create-time identity cannot be proven is reported as
+/// an unknown allocation, because the server exists but cleanup cannot yet
+/// say which volume is its root.
+fn record_failure(
+    error: RecordCreateError,
+    request: &InstanceRequest,
+    ledger: &ResourceLedger,
+) -> ScalewayBackendError {
+    match error {
+        RecordCreateError::Persist(failure) => ScalewayBackendError::Journal {
+            message: failure.to_string(),
+        },
+        RecordCreateError::UnresolvedRootFamily { volume_id, reason } => {
+            ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!(
+                    "root volume {volume_id} storage family could not be resolved: {reason}"
+                ),
+            }
+        }
+        RecordCreateError::UnprovenRoot { reason } => {
+            ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!("the create-time root volume could not be proven: {reason}"),
+            }
+        }
+    }
+}
 
 impl ScalewayBackend {
     /// Creates and finishes an instance from an already resolved boot plan.
     ///
-    /// This is the part of
-    /// [`Backend::create`](crate::backend::Backend::create) that follows
+    /// This is the part of [`crate::backend::Backend::create`] that follows
     /// catalogue and image resolution, kept separate so a loopback test can
-    /// drive the lifecycle order without repeating the catalogue and image lookups.
+    /// drive the lifecycle order without the API image lookup.
     ///
     /// The steps run in an order that keeps cleanup safe. The provider creates
     /// the server powered off. When user-data is configured it is uploaded
@@ -33,13 +81,18 @@ impl ScalewayBackend {
     /// # Examples
     ///
     /// ```ignore
+    /// // A scoped ledger bounds the scope every recorded resource belongs to.
+    /// let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "proj-1"));
+    ///
     /// // A stopped server is uploaded, attached, powered on, and returned.
-    /// let handle = backend.create_with_resolved_image(&request, &resolved).await?;
+    /// let handle = backend
+    ///     .create_with_resolved_image(&request, &resolved, &ledger)
+    ///     .await?;
     /// assert_eq!(handle.id, "srv-1");
     ///
     /// // A running server cannot take user-data before boot, so it is rolled back.
     /// let err = backend
-    ///     .create_with_resolved_image(&request, &resolved)
+    ///     .create_with_resolved_image(&request, &resolved, &ledger)
     ///     .await
     ///     .unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
@@ -48,10 +101,38 @@ impl ScalewayBackend {
         &self,
         request: &InstanceRequest,
         resolved: &ResolvedBoot,
+        ledger: &ResourceLedger,
     ) -> Result<InstanceHandle, ScalewayBackendError> {
         let server = self
-            .create_instance_stopped_observed(request, &resolved.image_id, &resolved.plan)
+            .create_instance_stopped_observed(request, resolved, ledger)
             .await?;
+
+        // The server is billing from this point, so record it, its public
+        // address, and the create-reported root identifier before any step
+        // that can fail or be cancelled. The family lookup then awaits the
+        // provider with that evidence already durable; an unresolved or failed
+        // lookup leaves the allocation unknown rather than settling it.
+        let scope = ledger.scope();
+        persist_created_server(&server, &scope.zone, ledger)
+            .map_err(|error| record_failure(error, request, ledger))?;
+        // The guard was written in the same snapshot as the server. Stop
+        // before any further await or rollback: deleting the server could lose
+        // the only route to an address the response could not account for.
+        if ledger.has_unaccounted_public_addresses() {
+            return Err(ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!(
+                    "the create response listed a public address that could not be accounted for, so server {} was left unresolved",
+                    server.id
+                ),
+            });
+        }
+        let root = created_root(self, &scope, &server).await;
+        record_created_root(root, &scope.zone, ledger)
+            .map_err(|error| record_failure(error, request, ledger))?;
+        settle_create(ledger);
 
         let handle = InstanceHandle {
             id: server.id.clone(),
@@ -85,7 +166,7 @@ impl ScalewayBackend {
             plan: &resolved.plan,
             handle,
         };
-        match self.finish_created_server(created).await {
+        match self.finish_created_server(created, ledger).await {
             Ok(finished) => Ok(finished),
             Err(failure) => {
                 self.notify_lifecycle(
@@ -268,26 +349,5 @@ impl ScalewayBackend {
                 Err(error)
             }
         }
-    }
-
-    /// Picks the provider action that stops a server, preferring immediate
-    /// power-off over the graceful stop.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // The immediate power-off is preferred when both are advertised.
-    /// let actions = vec![String::from("stop"), String::from("poweroff")];
-    /// assert_eq!(ScalewayBackend::stop_action(&actions), Some("poweroff"));
-    ///
-    /// // A server with no advertised stop action yields none.
-    /// assert_eq!(ScalewayBackend::stop_action(&[]), None);
-    /// ```
-    pub(in crate::scaleway) fn stop_action(allowed_actions: &[String]) -> Option<&'static str> {
-        ["poweroff", "stop"].into_iter().find(|candidate| {
-            allowed_actions
-                .iter()
-                .any(|allowed| allowed.as_str() == *candidate)
-        })
     }
 }

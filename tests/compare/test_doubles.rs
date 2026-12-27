@@ -39,12 +39,12 @@ pub struct RecordingRunner {
     workload_count: Rc<RefCell<usize>>,
     /// Payload fragment that identifies the workload invocation.
     workload_marker: Rc<RefCell<Option<String>>>,
-    /// Cancellation flag to set when a directory-creation command runs.
-    cancel_on_directory: Rc<RefCell<Option<mriya::Cancellation>>>,
+    /// Cancellation handle to fire when a directory-creation command runs.
+    cancel_on_directory: Rc<RefCell<Option<mriya::CancelHandle>>>,
     /// Whether the next rsync transfer should fail.
     fail_sync: Rc<RefCell<bool>>,
     /// Cancel after this many workload invocations, when set.
-    cancel_after_workload: Rc<RefCell<Option<(usize, mriya::Cancellation)>>>,
+    cancel_after_workload: Rc<RefCell<Option<(usize, mriya::CancelHandle)>>>,
     /// Scripted wrapper outcome at one workload invocation.
     wrapper_outcome_at: Rc<RefCell<Option<(usize, WrapperOutcome)>>>,
     /// Whether the bounded runner methods honour deadlines.
@@ -73,16 +73,16 @@ impl RecordingRunner {
     }
 
     /// Cancels `cancellation` when a directory-creation command runs.
-    pub fn cancel_on_directory(&self, cancellation: mriya::Cancellation) {
-        *self.cancel_on_directory.borrow_mut() = Some(cancellation);
+    pub fn cancel_on_directory(&self, handle: mriya::CancelHandle) {
+        *self.cancel_on_directory.borrow_mut() = Some(handle);
     }
 
     /// Makes the next rsync transfer fail.
     pub fn fail_sync(&self) { *self.fail_sync.borrow_mut() = true; }
 
     /// Cancels `cancellation` after the `at`-th workload invocation.
-    pub fn cancel_after_workload(&self, at: usize, cancellation: mriya::Cancellation) {
-        *self.cancel_after_workload.borrow_mut() = Some((at, cancellation));
+    pub fn cancel_after_workload(&self, at: usize, handle: mriya::CancelHandle) {
+        *self.cancel_after_workload.borrow_mut() = Some((at, handle));
     }
 
     /// Makes the `at`-th workload invocation report `outcome` through its
@@ -207,8 +207,8 @@ impl RecordingRunner {
         if !creates_directory {
             return;
         }
-        if let Some(flag) = self.cancel_on_directory.borrow().as_ref() {
-            flag.cancel();
+        if let Some(handle) = self.cancel_on_directory.borrow().as_ref() {
+            handle.cancel(mriya::Signal::Interrupt);
         }
     }
 
@@ -231,10 +231,10 @@ impl RecordingRunner {
         let position = *count;
         drop(count);
 
-        if let Some((at, flag)) = self.cancel_after_workload.borrow().clone()
+        if let Some((at, handle)) = self.cancel_after_workload.borrow().clone()
             && position == at
         {
-            flag.cancel();
+            handle.cancel(mriya::Signal::Interrupt);
         }
 
         if let Some(output) = self.scripted_wrapper_outcome(position, args) {

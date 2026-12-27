@@ -1,0 +1,7 @@
+error[E0451]: field `anchor` of struct `PinnedLeader` is private
+  --> tests/ui/fail/pinned_leader_private_field.rs:11:9
+   |
+10 |     let leader = PinnedLeader {
+   |                  ------------ in this type
+11 |         anchor: unimplemented!(),
+   |         ^^^^^^ private field

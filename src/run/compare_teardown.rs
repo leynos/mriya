@@ -1,26 +1,22 @@
 //! Teardown helpers for a failed comparison step.
 //!
-//! The comparison hands every failure to the same structural teardown policy;
+//! The comparison hands every failure to the same ownership-aware cleanup;
 //! these helpers record its outcome and fold the note into the step's error.
 
-use super::{RunError, RunOrchestrator, RunRecorder, lifecycle::RunTeardownError, teardown_note};
-use crate::{backend::InstanceHandle, provisioned::TeardownCause};
+use super::{CleanupOutcome, RunError, RunOrchestrator, RunRecorder, teardown_note};
+use crate::ownership::ResourceLedger;
 
-/// The instance and optional cache volume a failed comparison step disposes of.
+/// The ledger a failed comparison step cleans up through.
 #[derive(Clone, Copy)]
 pub(super) struct ComparisonTarget<'a> {
-    /// The instance to tear down.
-    pub(super) handle: &'a InstanceHandle,
-    /// The cache volume attached to it, when the request configured one.
-    pub(super) volume_id: Option<&'a str>,
+    /// The ownership ledger recording the instance and any attached volume.
+    pub(super) ledger: &'a ResourceLedger,
 }
 
 impl<'a> ComparisonTarget<'a> {
-    /// Names the instance and its attached cache volume, if any.
+    /// Names the ledger the comparison owns.
     #[must_use]
-    pub(super) const fn new(handle: &'a InstanceHandle, volume_id: Option<&'a str>) -> Self {
-        Self { handle, volume_id }
-    }
+    pub(super) const fn new(ledger: &'a ResourceLedger) -> Self { Self { ledger } }
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -29,46 +25,39 @@ where
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: crate::sync::CommandRunner,
 {
-    /// Tears down an instance after a failed comparison step.
+    /// Cleans up an instance after a failed comparison step.
     ///
     /// Returns the step's error text with a teardown note appended when
-    /// teardown also failed. The teardown uses the failure policy: a configured
-    /// cache volume is detached first and retained if the detach cannot be
-    /// confirmed.
+    /// cleanup also failed. Cleanup detaches a configured cache volume before
+    /// destroying the instance and retains a resource it could not confirm.
     pub(super) async fn destroy_with_note<E: std::fmt::Display>(
         &self,
         target: ComparisonTarget<'_>,
         err: &E,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> String {
-        let result = self
-            .tear_down(
-                target.handle.clone(),
-                TeardownCause::WorkFailed,
-                target.volume_id,
-            )
-            .await;
-        let note = match &result {
-            Ok(()) => None,
-            Err(failure) => {
-                teardown_note::report_teardown_failure(failure);
-                Some(match failure {
-                    RunTeardownError::Retained(_) => String::from(
-                        " (cache detach failed; detachment could not be confirmed, so the instance was retained)",
-                    ),
-                    RunTeardownError::Destroy(_) => {
-                        String::from(crate::run::error::TEARDOWN_FAILED_NOTE)
-                    }
-                })
+        let cancellation = self.scratch_cancellation();
+        let outcome = self.cleanup(target.ledger, &cancellation).await;
+        let note = match outcome {
+            CleanupOutcome::Completed(_) => None,
+            CleanupOutcome::Failed(failure) => {
+                teardown_note::report_teardown_failure(&failure);
+                Some(failure.to_string())
+            }
+            CleanupOutcome::Interrupted => {
+                Some(String::from(crate::run::error::TEARDOWN_FAILED_NOTE))
             }
         };
         if let Some(active) = recorder {
-            active.record_teardown(note.is_none(), note.clone(), self.clock.as_ref());
+            let manifest_note = note
+                .as_ref()
+                .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+            active.record_teardown(note.is_none(), manifest_note, self.clock.as_ref());
         }
         crate::teardown::append_teardown_note(err.to_string(), note.as_ref())
     }
 
-    /// Tears down after a phase error, preserving the error's variant.
+    /// Cleans up after a phase error, preserving the error's variant.
     ///
     /// The teardown note is appended to the primary diagnostic, so a readiness
     /// or mount failure keeps its own variant and source instead of becoming a
@@ -79,24 +68,21 @@ where
         error: RunError<B::Error>,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> RunError<B::Error> {
-        let result = self
-            .tear_down(
-                target.handle.clone(),
-                TeardownCause::WorkFailed,
-                target.volume_id,
-            )
-            .await;
-        let note = match &result {
-            Ok(()) => None,
-            Err(failure) => {
-                teardown_note::report_teardown_failure(failure);
+        let cancellation = self.scratch_cancellation();
+        let outcome = self.cleanup(target.ledger, &cancellation).await;
+        let note = match outcome {
+            CleanupOutcome::Completed(_) | CleanupOutcome::Interrupted => None,
+            CleanupOutcome::Failed(failure) => {
+                teardown_note::report_teardown_failure(&failure);
                 Some(failure)
             }
         };
         if let Some(active) = recorder {
-            let manifest_note = note.map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
-            active.record_teardown(manifest_note.is_none(), manifest_note, self.clock.as_ref());
+            let manifest_note = note
+                .as_ref()
+                .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+            active.record_teardown(note.is_none(), manifest_note, self.clock.as_ref());
         }
-        error.with_teardown_note(note)
+        error.with_teardown_note(note.as_ref())
     }
 }

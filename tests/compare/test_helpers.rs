@@ -244,23 +244,28 @@ pub fn staged_arms(
         .collect()
 }
 
+/// Reports whether the scenario arms a cancellation gate at all.
+fn cancels_during_run(context: &CompareContext) -> bool {
+    context.cancel_before_run
+        || context.cancel_on_directory
+        || context.cancel_after_workload.is_some()
+}
+
 /// Installs the scenario's cancellation gate on the orchestrator.
 fn with_cancellation(
     context: &CompareContext,
     mut orchestrator: RunOrchestrator<CountingBackend, RecordingRunner>,
 ) -> RunOrchestrator<CountingBackend, RecordingRunner> {
-    let cancellation = mriya::Cancellation::new();
-    if context.cancel_before_run {
-        cancellation.cancel();
-        orchestrator =
-            orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation.clone())));
-    } else if context.cancel_on_directory {
-        context.runner.cancel_on_directory(cancellation.clone());
-        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
-    } else if let Some(at) = context.cancel_after_workload {
-        context
-            .runner
-            .cancel_after_workload(at, cancellation.clone());
+    if cancels_during_run(context) {
+        let (handle, cancellation) =
+            mriya::CancelHandle::channel(mriya::sync::kill_active_children);
+        if context.cancel_before_run {
+            handle.cancel(mriya::Signal::Interrupt);
+        } else if context.cancel_on_directory {
+            context.runner.cancel_on_directory(handle);
+        } else if let Some(at) = context.cancel_after_workload {
+            context.runner.cancel_after_workload(at, handle);
+        }
         orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
     }
     orchestrator

@@ -58,14 +58,14 @@ struct CacheVolumeCase {
 type TagBuilder = fn(Option<&str>) -> Vec<String>;
 
 /// Adapts the instance tag builder to the test table's single-argument
-/// shape, with no run or expiry tags.
+/// shape, with no allocation, run or expiry tags.
 fn instance_tags_without_run(test_run_id: Option<&str>) -> Vec<String> {
-    ScalewayBackend::instance_tags(test_run_id, None, None)
+    ScalewayBackend::instance_tags(test_run_id, None, None, None)
 }
 
 /// Adapts the volume tag builder to the test table's single-argument shape.
 fn volume_tags_without_run(test_run_id: Option<&str>) -> Vec<String> {
-    ScalewayBackend::volume_tags(test_run_id)
+    ScalewayBackend::volume_tags(test_run_id, None)
 }
 
 #[derive(Clone, Copy)]
@@ -173,7 +173,7 @@ fn tags_include_test_run_tag_only_for_nonblank_id(#[case] case: TagCase) {
 #[test]
 fn the_expiry_tag_carries_the_grace_period() {
     let deadline = 1_800_000_000_u64;
-    let tags = ScalewayBackend::instance_tags(None, Some("run-1"), Some(deadline));
+    let tags = ScalewayBackend::instance_tags(None, None, Some("run-1"), Some(deadline));
 
     assert!(
         tags.iter().any(|tag| tag == "mriya-expires-1800000600"),
