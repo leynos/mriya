@@ -311,7 +311,10 @@ impl SyncError {
     /// For example, exit status 7 with empty standard error yields status text
     /// `"7"` and preserves the captured standard error.
     pub(crate) fn command_failure(program: &str, code: Option<i32>, stderr: String) -> Self {
-        let status_text = code.map_or_else(|| String::from("unknown"), |code| code.to_string());
+        let status_text = code.map_or_else(
+            || String::from("unknown"),
+            |exit_code| exit_code.to_string(),
+        );
         Self::CommandFailure {
             program: program.to_owned(),
             status: code,
