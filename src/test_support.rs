@@ -2,6 +2,8 @@
 
 use std::{ffi::OsString, time::Instant};
 
+use crate::sync::CommandOutput;
+
 /// Scripted command runner that returns pre-seeded responses in FIFO order.
 ///
 /// Used to drive deterministic command outcomes without spawning processes.
@@ -92,15 +94,20 @@ impl ScriptedRunner {
         stdout: impl Into<String>,
         stderr: impl Into<String>,
     ) {
-        self.responses
-            .borrow_mut()
-            .push_back(Ok(crate::sync::CommandOutput {
-                code,
-                stdout: stdout.into(),
-                stderr: stderr.into(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-            }));
+        self.enqueue(CommandOutput {
+            code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            ..CommandOutput::default()
+        });
+    }
+
+    /// Queues `output` at the back of the response queue.
+    fn enqueue(&self, output: CommandOutput) { self.responses.borrow_mut().push_back(Ok(output)); }
+
+    /// Queues `output` ahead of every response already queued.
+    fn enqueue_front(&self, output: CommandOutput) {
+        self.responses.borrow_mut().push_front(Ok(output));
     }
 
     /// Pushes an error response at the back of the queue.
@@ -123,15 +130,12 @@ impl ScriptedRunner {
     /// # Returns
     /// `()` after the response is queued.
     pub fn push_truncated_stdout(&self, stdout: impl Into<String>) {
-        self.responses
-            .borrow_mut()
-            .push_back(Ok(crate::sync::CommandOutput {
-                code: Some(0),
-                stdout: stdout.into(),
-                stderr: String::new(),
-                stdout_truncated: true,
-                stderr_truncated: false,
-            }));
+        self.enqueue(CommandOutput {
+            code: Some(0),
+            stdout: stdout.into(),
+            stdout_truncated: true,
+            ..CommandOutput::default()
+        });
     }
 
     /// Pushes a successful response whose standard error is marked truncated.
@@ -142,28 +146,20 @@ impl ScriptedRunner {
     /// # Returns
     /// `()` after the response is queued.
     pub fn push_truncated_stderr(&self, stderr: impl Into<String>) {
-        self.responses
-            .borrow_mut()
-            .push_back(Ok(crate::sync::CommandOutput {
-                code: Some(0),
-                stdout: String::new(),
-                stderr: stderr.into(),
-                stdout_truncated: false,
-                stderr_truncated: true,
-            }));
+        self.enqueue(CommandOutput {
+            code: Some(0),
+            stderr: stderr.into(),
+            stderr_truncated: true,
+            ..CommandOutput::default()
+        });
     }
 
     /// Pushes a specific exit code ahead of every response already queued.
     pub fn push_front_exit_code(&self, code: i32) {
-        self.responses
-            .borrow_mut()
-            .push_front(Ok(crate::sync::CommandOutput {
-                code: Some(code),
-                stdout: String::new(),
-                stderr: String::new(),
-                stdout_truncated: false,
-                stderr_truncated: false,
-            }));
+        self.enqueue_front(CommandOutput {
+            code: Some(code),
+            ..CommandOutput::default()
+        });
     }
 
     /// Forces the next invocation of `program` to return the provided error.

@@ -60,6 +60,16 @@ pub(crate) struct FetchContext<'a, E: Env + ?Sized> {
     pub(crate) env: &'a E,
 }
 
+impl<'a> FetchContext<'a, DefaultEnv> {
+    /// Builds a fetch context that reads `HOME` from the process environment.
+    const fn default_for(networking: &'a InstanceNetworking) -> Self {
+        Self {
+            networking,
+            env: &DefaultEnv,
+        }
+    }
+}
+
 impl<R: CommandRunner> Syncer<R> {
     /// Copies one declared path below the remote workspace into a local
     /// directory.
@@ -98,10 +108,7 @@ impl<R: CommandRunner> Syncer<R> {
         relative_path: &str,
         local_destination: &Utf8Path,
     ) -> Result<(), SyncError> {
-        let context = FetchContext {
-            networking,
-            env: &DefaultEnv,
-        };
+        let context = FetchContext::default_for(networking);
         self.fetch_with_context(&context, relative_path, local_destination)
     }
 
@@ -150,10 +157,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_absolute: &str,
         local_destination: &Utf8Path,
     ) -> Result<(), SyncError> {
-        let context = FetchContext {
-            networking,
-            env: &DefaultEnv,
-        };
+        let context = FetchContext::default_for(networking);
         self.fetch_absolute_with_context(&context, remote_absolute, local_destination)
     }
 

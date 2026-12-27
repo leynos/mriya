@@ -210,6 +210,7 @@ directory before the instance is torn down, including after a failed, timed-out
 or disconnected workload. Pass `--collect-to <DIR>` to name the destination and
 repeat `--collect <PATH>` for each path to copy:
 
+<!-- tested-example: collect-command -->
 ```bash
 mriya run --collect results --collect logs --collect-to ./artefacts -- cargo test
 ```

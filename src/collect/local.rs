@@ -112,12 +112,7 @@ fn hash_open_entry(entry: &cap_std::fs::DirEntry) -> Result<LocalFile, VerifyErr
     let file = entry
         .open()
         .map_err(|error| io_error(format!("cannot open a received file: {error}")))?;
-    let sha256 = hash_reader(file)
-        .map_err(|error| io_error(format!("cannot hash a received file: {error}")))?;
-    Ok(LocalFile {
-        size_bytes: metadata.len(),
-        sha256,
-    })
+    hash_opened(metadata.len(), file)
 }
 
 /// Opens and hashes a file named relative to `root`.
@@ -128,12 +123,14 @@ fn hash_entry(root: &Dir, relative: &OsStr) -> Result<LocalFile, VerifyError> {
     let file = root
         .open(relative)
         .map_err(|error| io_error(format!("cannot open a received file: {error}")))?;
+    hash_opened(metadata.len(), file)
+}
+
+/// Hashes an opened file and records its size.
+fn hash_opened(size_bytes: u64, file: impl Read) -> Result<LocalFile, VerifyError> {
     let sha256 = hash_reader(file)
         .map_err(|error| io_error(format!("cannot hash a received file: {error}")))?;
-    Ok(LocalFile {
-        size_bytes: metadata.len(),
-        sha256,
-    })
+    Ok(LocalFile { size_bytes, sha256 })
 }
 
 /// Joins a raw path prefix and a file name with `/`.

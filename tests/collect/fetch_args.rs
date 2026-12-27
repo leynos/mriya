@@ -67,29 +67,64 @@ fn rsh_tokens(args: &[std::ffi::OsString]) -> Result<Vec<String>> {
 /// A minimal reference decoder for rsync's remote-shell string, matching the
 /// encoder wrapped every token in double quotes.
 fn decode_remote_shell(encoded: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
+    let mut decoder = ShellDecoder::default();
     let mut chars = encoded.chars().peekable();
     while let Some(ch) = chars.next() {
-        match ch {
-            '"' if in_quotes && chars.peek() == Some(&'"') => {
-                chars.next();
-                current.push('"');
-            }
-            '"' => in_quotes = !in_quotes,
-            ' ' if !in_quotes => {
-                if !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
-                }
-            }
-            other => current.push(other),
+        let skip_next = decoder.consume(ch, chars.peek().copied());
+        if skip_next {
+            chars.next();
         }
     }
-    if !current.is_empty() {
-        tokens.push(current);
+    decoder.finish()
+}
+
+/// Incremental decoder for rsync's quoted remote-shell string.
+#[derive(Default)]
+struct ShellDecoder {
+    /// Completed tokens.
+    tokens: Vec<String>,
+    /// Token currently being assembled.
+    current: String,
+    /// Whether the decoder is inside a double-quoted run.
+    in_quotes: bool,
+}
+
+impl ShellDecoder {
+    /// Consumes one character and reports whether the following character is
+    /// already accounted for (the second quote of an escaped quote).
+    fn consume(&mut self, ch: char, peek: Option<char>) -> bool {
+        match ch {
+            '"' if self.in_quotes && peek == Some('"') => {
+                self.current.push('"');
+                true
+            }
+            '"' => {
+                self.in_quotes = !self.in_quotes;
+                false
+            }
+            ' ' if !self.in_quotes => {
+                self.flush();
+                false
+            }
+            other => {
+                self.current.push(other);
+                false
+            }
+        }
     }
-    tokens
+
+    /// Completes the current token when it is non-empty.
+    fn flush(&mut self) {
+        if !self.current.is_empty() {
+            self.tokens.push(std::mem::take(&mut self.current));
+        }
+    }
+
+    /// Returns the decoded tokens, flushing any unterminated current token.
+    fn finish(mut self) -> Vec<String> {
+        self.flush();
+        self.tokens
+    }
 }
 
 #[test]

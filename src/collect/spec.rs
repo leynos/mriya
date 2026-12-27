@@ -60,33 +60,19 @@ impl CollectPath {
     /// assert!(CollectPath::parse("../escape").is_err());
     /// ```
     pub fn parse(raw: &str) -> Result<Self, CollectSpecError> {
-        if raw.chars().any(is_control_character) {
-            return Err(CollectSpecError::ControlCharacter {
-                path: raw.to_owned(),
-            });
-        }
-        if raw.starts_with('/') {
-            return Err(CollectSpecError::AbsolutePath {
-                path: raw.to_owned(),
-            });
-        }
-        if raw.contains('\\') {
-            return Err(CollectSpecError::Backslash {
-                path: raw.to_owned(),
-            });
-        }
-
-        let normalized = normalize(raw);
+        let validator = PathValidator { raw };
+        validator.check_lexical()?;
+        let normalized = validator.normalize();
         if normalized.is_empty() || normalized == "." {
             return Err(CollectSpecError::EmptyPath);
         }
-        validate_components(raw, &normalized)?;
+        validator.validate_components(&normalized)?;
         if normalized.starts_with('-') {
             return Err(CollectSpecError::LeadingDash {
                 path: raw.to_owned(),
             });
         }
-        validate_reserved(first_component(&normalized), raw)?;
+        validator.validate_reserved(&normalized)?;
 
         Ok(Self { normalized })
     }
@@ -120,55 +106,81 @@ const fn is_control_character(ch: char) -> bool {
     matches!(ch, '\u{0000}'..='\u{001F}' | '\u{007F}')
 }
 
-/// Strips trailing slashes and leading `./` segments from `raw`.
-fn normalize(raw: &str) -> String {
-    let trimmed = raw.trim_end_matches('/');
-    let mut rest = trimmed;
-    while let Some(stripped) = rest.strip_prefix("./") {
-        rest = stripped;
-    }
-    rest.to_owned()
+/// Validates one raw path declaration against the normalization rules.
+struct PathValidator<'a> {
+    /// The declaration exactly as supplied, preserved in errors.
+    raw: &'a str,
 }
 
-/// Rejects `.`, `..` and empty components.
-fn validate_components(raw: &str, normalized: &str) -> Result<(), CollectSpecError> {
-    for component in normalized.split('/') {
-        if component == ".." {
-            return Err(CollectSpecError::ParentComponent {
-                path: raw.to_owned(),
+impl PathValidator<'_> {
+    /// Rejects control characters, absolute paths and backslashes.
+    fn check_lexical(&self) -> Result<(), CollectSpecError> {
+        if self.raw.chars().any(is_control_character) {
+            return Err(CollectSpecError::ControlCharacter {
+                path: self.raw.to_owned(),
             });
         }
-        if component.is_empty() || component == "." {
-            return Err(CollectSpecError::InvalidComponent {
-                path: raw.to_owned(),
+        if self.raw.starts_with('/') {
+            return Err(CollectSpecError::AbsolutePath {
+                path: self.raw.to_owned(),
             });
         }
+        if self.raw.contains('\\') {
+            return Err(CollectSpecError::Backslash {
+                path: self.raw.to_owned(),
+            });
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-/// Returns the first path component of a validated path.
-fn first_component(normalized: &str) -> &str { normalized.split('/').next().unwrap_or(normalized) }
-
-/// Rejects a first component reserved for Mriya's own files.
-///
-/// The comparison is ASCII case-insensitive so `.MRIYA-COLLECT` cannot alias
-/// the staging directory on a case-insensitive filesystem.
-fn validate_reserved(first: &str, raw: &str) -> Result<(), CollectSpecError> {
-    let reserved = if first.eq_ignore_ascii_case(MANIFEST_FILE_NAME) {
-        Some(MANIFEST_FILE_NAME)
-    } else if first.eq_ignore_ascii_case(STAGING_DIRECTORY_NAME) {
-        Some(STAGING_DIRECTORY_NAME)
-    } else {
-        None
-    };
-    if let Some(name) = reserved {
-        return Err(CollectSpecError::ReservedName {
-            path: raw.to_owned(),
-            name: name.to_owned(),
-        });
+    /// Strips trailing slashes and leading `./` segments from `raw`.
+    fn normalize(&self) -> String {
+        let trimmed = self.raw.trim_end_matches('/');
+        let mut rest = trimmed;
+        while let Some(stripped) = rest.strip_prefix("./") {
+            rest = stripped;
+        }
+        rest.to_owned()
     }
-    Ok(())
+
+    /// Rejects `.`, `..` and empty components.
+    fn validate_components(&self, normalized: &str) -> Result<(), CollectSpecError> {
+        for component in normalized.split('/') {
+            if component == ".." {
+                return Err(CollectSpecError::ParentComponent {
+                    path: self.raw.to_owned(),
+                });
+            }
+            if component.is_empty() || component == "." {
+                return Err(CollectSpecError::InvalidComponent {
+                    path: self.raw.to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejects a first component reserved for Mriya's own files.
+    ///
+    /// The comparison is ASCII case-insensitive so `.MRIYA-COLLECT` cannot alias
+    /// the staging directory on a case-insensitive filesystem.
+    fn validate_reserved(&self, normalized: &str) -> Result<(), CollectSpecError> {
+        let first = normalized.split('/').next().unwrap_or(normalized);
+        let reserved = if first.eq_ignore_ascii_case(MANIFEST_FILE_NAME) {
+            Some(MANIFEST_FILE_NAME)
+        } else if first.eq_ignore_ascii_case(STAGING_DIRECTORY_NAME) {
+            Some(STAGING_DIRECTORY_NAME)
+        } else {
+            None
+        };
+        if let Some(name) = reserved {
+            return Err(CollectSpecError::ReservedName {
+                path: self.raw.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// A validated request to collect `paths` into a prepared destination.

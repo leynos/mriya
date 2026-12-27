@@ -62,12 +62,7 @@ impl<'a> SshCall<'a> {
         command: &'a str,
         deadline: Option<Instant>,
     ) -> Self {
-        Self {
-            networking,
-            command,
-            deadline,
-            extra_options: &[],
-        }
+        Self::with_extra_options(networking, command, deadline, &[])
     }
 
     /// Builds one SSH invocation with extra options appended after the shared

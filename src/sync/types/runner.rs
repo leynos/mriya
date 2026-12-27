@@ -76,15 +76,27 @@ impl Default for StreamingCommandRunner {
     fn default() -> Self { Self::new(None) }
 }
 
-impl CommandRunner for StreamingCommandRunner {
-    fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+impl StreamingCommandRunner {
+    /// Runs one child through the shared streaming path.
+    fn spawn(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Option<Instant>,
+    ) -> Result<CommandOutput, SyncError> {
         run_streaming(StreamingRequest {
             program,
             args,
-            deadline: None,
+            deadline,
             scope: self.scope,
             capture_limit: self.capture_limit,
         })
+    }
+}
+
+impl CommandRunner for StreamingCommandRunner {
+    fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.spawn(program, args, None)
     }
 
     fn run_until(
@@ -93,13 +105,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(StreamingRequest {
-            program,
-            args,
-            deadline: Some(deadline),
-            scope: self.scope,
-            capture_limit: self.capture_limit,
-        })
+        self.spawn(program, args, Some(deadline))
     }
 }
 
@@ -118,8 +124,8 @@ impl CommandRunner for StreamingCommandRunner {
 pub struct DeadlineCommandRunner {
     /// Absolute time by which every child must finish.
     deadline: Instant,
-    /// Maximum bytes retained for each stream.
-    capture_limit: usize,
+    /// Shared streaming runner that owns the capture limit and spawn path.
+    streaming: StreamingCommandRunner,
 }
 
 impl DeadlineCommandRunner {
@@ -134,7 +140,7 @@ impl DeadlineCommandRunner {
     pub const fn new(deadline: Instant) -> Self {
         Self {
             deadline,
-            capture_limit: DEFAULT_CAPTURE_LIMIT,
+            streaming: StreamingCommandRunner::new(None),
         }
     }
 
@@ -150,20 +156,14 @@ impl DeadlineCommandRunner {
     /// The runner configured with `capture_limit`.
     #[must_use]
     pub const fn with_capture_limit(mut self, capture_limit: usize) -> Self {
-        self.capture_limit = capture_limit;
+        self.streaming = self.streaming.with_capture_limit(capture_limit);
         self
     }
 }
 
 impl CommandRunner for DeadlineCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(StreamingRequest {
-            program,
-            args,
-            deadline: Some(self.deadline),
-            scope: None,
-            capture_limit: self.capture_limit,
-        })
+        self.streaming.run_until(program, args, self.deadline)
     }
 
     fn run_until(
@@ -172,12 +172,7 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(StreamingRequest {
-            program,
-            args,
-            deadline: Some(self.deadline.min(deadline)),
-            scope: None,
-            capture_limit: self.capture_limit,
-        })
+        self.streaming
+            .run_until(program, args, self.deadline.min(deadline))
     }
 }

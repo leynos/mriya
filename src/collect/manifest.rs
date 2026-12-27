@@ -204,25 +204,32 @@ const fn timing_from(observation: &RecordedObservation) -> Option<(PhaseKind, u6
 /// teardown phase was recorded.
 #[must_use]
 pub fn teardown_outcome(observations: &[RecordedObservation]) -> TeardownOutcome {
-    let mut outcome = TeardownOutcome::NotRun;
-    for observation in observations {
-        match observation {
-            RecordedObservation::Finished {
-                phase, succeeded, ..
-            } if *phase == PhaseKind::Teardown => {
-                outcome = if *succeeded {
-                    TeardownOutcome::Succeeded
-                } else {
-                    TeardownOutcome::Failed
-                };
-            }
-            RecordedObservation::Unverified { phase, .. } if *phase == PhaseKind::Teardown => {
-                outcome = TeardownOutcome::Unverified;
-            }
-            _ => {}
-        }
+    observations
+        .iter()
+        .rev()
+        .find_map(teardown_from)
+        .unwrap_or(TeardownOutcome::NotRun)
+}
+
+/// Maps one observation to its teardown outcome, or `None` when it concerns
+/// another phase.
+const fn teardown_from(observation: &RecordedObservation) -> Option<TeardownOutcome> {
+    match observation {
+        RecordedObservation::Finished {
+            phase: PhaseKind::Teardown,
+            succeeded,
+            ..
+        } => Some(if *succeeded {
+            TeardownOutcome::Succeeded
+        } else {
+            TeardownOutcome::Failed
+        }),
+        RecordedObservation::Unverified {
+            phase: PhaseKind::Teardown,
+            ..
+        } => Some(TeardownOutcome::Unverified),
+        _ => None,
     }
-    outcome
 }
 
 /// Reports whether an exit status is the timeout hint.
