@@ -94,6 +94,24 @@ impl<'a, R: CommandRunner> GuestDigest<'a, R> {
             .run_collection_command_with_env(self.networking, command, env)
     }
 
+    /// Runs a short workspace command under the collection command deadline.
+    ///
+    /// Used for the workspace boundary check, which must finish promptly so a
+    /// stalled connection cannot hold collection open.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command, including
+    /// [`SyncError::DeadlineExceeded`] when the child is stopped at the
+    /// deadline.
+    pub(super) fn run_bounded_workspace(
+        &self,
+        command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_bounded(command, true, env)
+    }
+
     /// Runs `command`, wrapping it in the workspace when `workspace` is set,
     /// under the collection command deadline.
     fn run_bounded(

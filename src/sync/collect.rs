@@ -33,10 +33,10 @@ pub const COLLECTION_CONNECT_TIMEOUT_SECONDS: u32 = 15;
 
 /// Seconds a bounded collection SSH command may run before it is stopped.
 ///
-/// The guest digest directory setup and cleanup use this absolute deadline.
-/// The digest command does not: an active hash of a large artefact may
-/// legitimately take longer than any short budget, so SSH keepalives and
-/// `ConnectTimeout` bound that connection instead.
+/// The guest digest directory setup, the workspace boundary check and cleanup
+/// use this absolute deadline. The digest command does not: an active hash of
+/// a large artefact may legitimately take longer than any short budget, so SSH
+/// keepalives and `ConnectTimeout` bound that connection instead.
 pub const COLLECTION_COMMAND_TIMEOUT_SECONDS: u32 = 60;
 
 /// Builds the SSH options used by every collection connection.

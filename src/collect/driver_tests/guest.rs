@@ -48,7 +48,9 @@ fn assert_staging_cleaned(
     collector: &Collector<'_, ScriptedRunner>,
     has_listing: bool,
 ) {
-    // Guest directory setup, digest command, digest fetch, transfer, cleanup.
+    // Guest directory setup, boundary check, digest command, digest fetch,
+    // transfer and cleanup.
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
@@ -74,6 +76,7 @@ fn assert_staging_cleaned(
 #[test]
 fn the_guest_directory_is_created_exclusively_and_removed_after_collection() {
     let fx = fixture(&["results"]);
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_success();
@@ -105,6 +108,7 @@ fn the_guest_directory_is_created_exclusively_and_removed_after_collection() {
 fn a_dropped_digest_connection_is_retried_and_reported() {
     let fx = fixture(&["results"]);
     fx.runner.push_success();
+    fx.runner.push_success();
     for _ in 0..2 {
         fx.runner.push_output(
             Some(255),
@@ -130,8 +134,8 @@ fn a_dropped_digest_connection_is_retried_and_reported() {
     );
     assert_eq!(
         fx.runner.invocations().len(),
-        5,
-        "setup, two dropped digest connections, the transfer and cleanup: {:?}",
+        6,
+        "setup, boundary check, two dropped digest connections, the transfer and cleanup: {:?}",
         fx.runner.invocations()
     );
 }
@@ -139,6 +143,7 @@ fn a_dropped_digest_connection_is_retried_and_reported() {
 #[test]
 fn the_digest_command_is_not_bounded_by_a_local_deadline() {
     let fx = fixture(&["results"]);
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
@@ -155,8 +160,8 @@ fn the_digest_command_is_not_bounded_by_a_local_deadline() {
     let deadlines = fx.runner.deadlines();
     assert_eq!(
         deadlines.len(),
-        2,
-        "only setup and cleanup must be bounded; the digest is unlimited"
+        3,
+        "only setup, boundary check and cleanup must be bounded; the digest is unlimited"
     );
     let limit = before
         + std::time::Duration::from_secs(u64::from(
@@ -172,9 +177,83 @@ fn the_digest_command_is_not_bounded_by_a_local_deadline() {
 }
 
 #[test]
+fn a_symbolic_link_component_fails_the_path_without_digest_or_transfer() {
+    let fx = fixture(&["results/link/file.txt"]);
+    fx.runner.push_success();
+    fx.runner.push_output(
+        Some(42),
+        "",
+        "mriya: symbolic link component: ./results/link\n",
+    );
+    fx.runner.push_success();
+
+    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
+        .with_policy(fast_policy(1))
+        .run(&mockable::DefaultEnv);
+
+    let path = report.paths.first().expect("one path report");
+    assert_eq!(path.status, CollectStatus::Failed);
+    assert_eq!(path.attempts, 0);
+    assert!(path.verification.is_none());
+    assert!(
+        path.last_error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("symbolic link component")),
+        "the symlink rejection must be reported: {:?}",
+        path.last_error
+    );
+    let invocations = fx.runner.invocations();
+    assert_eq!(
+        invocations.len(),
+        3,
+        "setup, boundary check and cleanup only: {invocations:?}"
+    );
+    assert!(
+        !invocations.iter().any(|invocation| {
+            invocation.command_string().contains("sha256sum") || invocation.program == "rsync"
+        }),
+        "a rejected path must not reach the digest or transfer: {invocations:?}"
+    );
+}
+
+#[test]
+fn a_failed_boundary_check_is_retried_then_reported() {
+    let fx = fixture(&["results"]);
+    fx.runner.push_success();
+    for _ in 0..2 {
+        fx.runner
+            .push_output(Some(255), "", "ssh: connection reset");
+    }
+    fx.runner.push_success();
+
+    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
+        .with_policy(fast_policy(2))
+        .run(&mockable::DefaultEnv);
+
+    let path = report.paths.first().expect("one path report");
+    assert_eq!(path.status, CollectStatus::Failed);
+    assert_eq!(path.attempts, 0);
+    assert!(path.verification.is_none());
+    assert!(
+        path.last_error.as_deref().is_some_and(
+            |reason| reason.contains("boundary check") && reason.contains("status 255")
+        ),
+        "the boundary-check failure must be reported: {:?}",
+        path.last_error
+    );
+    assert_eq!(
+        fx.runner.invocations().len(),
+        4,
+        "setup, two boundary checks and cleanup: {:?}",
+        fx.runner.invocations()
+    );
+}
+
+#[test]
 fn a_setup_failure_still_transfers_but_marks_verification_unavailable() {
     let fx = fixture(&["results"]);
     fx.runner.push_exit_code(1);
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_success();
 
@@ -193,8 +272,8 @@ fn a_setup_failure_still_transfers_but_marks_verification_unavailable() {
     );
     assert_eq!(
         fx.runner.invocations().len(),
-        3,
-        "setup, transfer and cleanup run; the digest step is skipped: {:?}",
+        4,
+        "setup, boundary check, transfer and cleanup run; the digest step is skipped: {:?}",
         fx.runner.invocations()
     );
 }

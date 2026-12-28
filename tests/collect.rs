@@ -8,10 +8,12 @@
 mod collect {
     //! Integration test modules for collection primitives.
 
+    pub mod boundary;
     pub mod double;
     pub mod fetch_args;
     pub mod fixture;
     mod guest_tree;
     pub mod rsh_tokens;
+    mod rsync_ops;
     pub mod transfer;
 }

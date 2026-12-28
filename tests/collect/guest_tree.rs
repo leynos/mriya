@@ -31,6 +31,11 @@ pub(super) fn is_digest_cleanup(command: &str) -> bool {
     command.starts_with("rm -rf -- /tmp/mriya-collect-")
 }
 
+/// Reports whether `command` is the workspace boundary check.
+pub(super) fn is_boundary_check(command: &str) -> bool {
+    command.contains("symbolic link component")
+}
+
 /// Rewrites each `/tmp/mriya-collect-` prefix in `command` to the guest tree.
 ///
 /// The rewritten prefix is shell-escaped as one single-quoted operand; the

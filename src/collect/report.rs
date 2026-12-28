@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::verify::{VerificationResult, VerificationStatus};
+use super::verify::{FileEntry, VerificationResult, VerificationStatus};
 
 /// Default number of attempts for the digest step and for the transfer.
 pub const DEFAULT_COLLECTION_ATTEMPTS: u32 = 3;
@@ -41,7 +41,8 @@ impl Default for CollectionPolicy {
 pub enum CollectStatus {
     /// The transfer completed and the checksum verification passed.
     Collected,
-    /// The transfer failed after every attempt.
+    /// The transfer failed after every attempt, or the path was rejected by
+    /// the workspace boundary check before transfer.
     Failed,
     /// The transfer completed but integrity could not be confirmed: the guest
     /// digest was unavailable or the received files did not match it.
@@ -174,6 +175,40 @@ const fn verification_phrase(result: &VerificationResult) -> &'static str {
         VerificationStatus::Unavailable => "verification unavailable",
         VerificationStatus::Mismatch => "verification mismatch",
     }
+}
+
+/// Returns the total number of received files recorded in `report`.
+///
+/// # Parameters
+/// - `report`: the collection report to inspect.
+///
+/// # Returns
+/// The sum of the recorded file entries across all paths.
+#[must_use]
+pub fn collected_file_count(report: &CollectionReport) -> usize {
+    report
+        .paths
+        .iter()
+        .filter_map(|path| path.verification.as_ref())
+        .map(|verification| verification.files.len())
+        .sum()
+}
+
+/// Returns every received file entry recorded in `report`.
+///
+/// # Parameters
+/// - `report`: the collection report to inspect.
+///
+/// # Returns
+/// Borrowed entries for every recorded file, in path and listing order.
+#[must_use]
+pub fn collected_files(report: &CollectionReport) -> Vec<&FileEntry> {
+    report
+        .paths
+        .iter()
+        .filter_map(|path| path.verification.as_ref())
+        .flat_map(|verification| verification.files.iter())
+        .collect()
 }
 
 #[cfg(test)]

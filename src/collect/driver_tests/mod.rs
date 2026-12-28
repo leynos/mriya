@@ -31,7 +31,9 @@ fn no_declared_paths_produce_an_empty_report() {
 #[test]
 fn a_digest_command_failure_marks_verification_unavailable_but_keeps_the_transfer() {
     let fx = fixture(&["results"]);
-    // Guest directory setup, digest command exiting 1, transfer and cleanup.
+    // Guest directory setup, boundary check, digest command exiting 1,
+    // transfer and cleanup.
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_success();
@@ -58,8 +60,9 @@ fn a_digest_command_failure_marks_verification_unavailable_but_keeps_the_transfe
 #[test]
 fn a_digest_retry_succeeds_within_the_attempt_budget() {
     let fx = fixture(&["results"]);
-    // Setup, a failed digest command, then a successful attempt followed by
-    // its digest fetch, the transfer and the cleanup.
+    // Setup, boundary check, a failed digest command, then a successful
+    // attempt followed by its digest fetch, the transfer and the cleanup.
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_success();
@@ -82,8 +85,8 @@ fn a_digest_retry_succeeds_within_the_attempt_budget() {
     );
     assert_eq!(
         fx.runner.invocations().len(),
-        6,
-        "setup, two digest commands, one digest fetch, one transfer and cleanup: {:?}",
+        7,
+        "setup, boundary check, two digest commands, one digest fetch, one transfer and cleanup: {:?}",
         fx.runner.invocations()
     );
 }
@@ -91,10 +94,13 @@ fn a_digest_retry_succeeds_within_the_attempt_budget() {
 #[test]
 fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
     let fx = fixture(&["results dir", "other"]);
-    // Setup, path 0 digest and transfer, path 1 digest and transfer, cleanup.
+    // Setup, path 0 boundary check, digest and transfer, path 1 boundary
+    // check, digest and transfer, cleanup.
+    fx.runner.push_success();
     fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_failure(23);
+    fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_success();
     fx.runner.push_success();
@@ -155,6 +161,7 @@ fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
 fn a_failed_transfer_is_retried_then_reported(#[case] code: Option<i32>, #[case] expected: &str) {
     let fx = fixture(&["results"]);
     fx.runner.push_success();
+    fx.runner.push_success();
     for _ in 0..3 {
         fx.runner.push_exit_code(1);
         fx.runner.push_output(code, "", "rsync: connection reset");
@@ -178,14 +185,15 @@ fn a_failed_transfer_is_retried_then_reported(#[case] code: Option<i32>, #[case]
     );
     assert_eq!(
         fx.runner.invocations().len(),
-        8,
-        "setup, three digest commands, three transfers and cleanup"
+        9,
+        "setup, boundary check, three digest commands, three transfers and cleanup"
     );
 }
 
 #[test]
 fn a_transfer_retry_recovers_after_a_non_zero_status() {
     let fx = fixture(&["results"]);
+    fx.runner.push_success();
     fx.runner.push_success();
     // Digest attempts each run a command and a fetch; the scripted fetch
     // cannot read a listing file, so both digest attempts are consumed before
@@ -228,10 +236,12 @@ fn a_transfer_retry_recovers_after_a_non_zero_status() {
 fn a_failure_for_one_path_does_not_stop_later_paths() {
     let fx = fixture(&["first", "second"]);
     fx.runner.push_success();
-    // first: digest command fails, transfer fails.
+    // first: boundary check passes, digest command fails, transfer fails.
+    fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_failure(23);
-    // second: digest command fails, transfer succeeds.
+    // second: boundary check passes, digest command fails, transfer succeeds.
+    fx.runner.push_success();
     fx.runner.push_exit_code(1);
     fx.runner.push_success();
     fx.runner.push_success();

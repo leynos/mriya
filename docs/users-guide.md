@@ -273,9 +273,10 @@ for those options still takes precedence. The file is created with owner-only
 permissions and removed when the syncer is dropped. The guest digest command
 has no fixed total time limit, so hashing a large artefact can finish while a
 stalled connection is still ended by those keepalive settings; the guest
-directory setup and cleanup commands are bounded at 60 seconds. With
-`--timeout`, a workload that exceeds the deadline exits 124 from `timeout`, and
-one that ignores `SIGTERM` is killed after 30 seconds and exits 137. The
+directory setup, workspace boundary check and cleanup commands are bounded at
+60 seconds. With `--timeout`, a workload that exceeds the deadline exits 124
+from `timeout`, and one that ignores `SIGTERM` is killed after 30 seconds and
+exits 137. The
 manifest's `timed_out` hint is true when a timeout was set and the status is
 124 or 137. Status 124 is the `timeout` utility's own signal of an expired
 deadline, but status 137 can also come from `SIGKILL` for another reason, so
@@ -317,9 +318,13 @@ Collection and the manifest are written only on resolved outcomes. A handled
 teardown and writes the manifest if cleanup resolves. A signal that arrives
 during cleanup can interrupt it. A failure to create the guest digest directory
 skips verification for every path but still transfers the files; a failure to
-prepare the destination prevents provisioning entirely. Symlinks that point
-outside the declared tree are dropped by rsync's `--safe-links`, and symlinks
-are never followed or hashed locally.
+prepare the destination prevents provisioning entirely. Before hashing or
+transferring a declared path, every cumulative component of that path is
+checked in the workspace: a path that traverses or ends in a symbolic link
+fails without transferring anything, so a symlink cannot escape the workspace
+boundary through an intermediate component. Symlinks inside a collected tree
+that point outside it are dropped by rsync's `--safe-links`, and symlinks are
+never followed or hashed locally.
 
 ## Boot volume
 

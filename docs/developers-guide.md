@@ -580,17 +580,33 @@ distinct boundary, and each publishes only what its parent needs:
   verification status, the file count and the last error, then the total
   collection time; an empty report renders nothing.
 
+- `src/collect/precheck.rs` enforces the workspace boundary for declared
+  paths. Lexical validation cannot see a guest symlink component, and
+  `--safe-links` does not discard an intermediate symlinked component of a
+  source path. The bounded guest command checks every cumulative component with
+  `test -L` and exits with the sentinel status 42 when one is a symlink; the
+  driver then reports the path as failed with zero attempts and runs neither
+  the digest nor the transfer. Transient check failures are retried within the
+  policy budget. The guest digest command itself carries no local deadline so a
+  large artefact can hash to completion; SSH's `ConnectTimeout` and keepalive
+  defaults detect a stalled connection, while setup, the boundary check and
+  cleanup remain bounded at 60 seconds.
+
 - `tests/collect/double.rs` holds `FsRunner`, the filesystem double that maps
-  the guest workspace to a temporary directory and answers digest commands and
-  rsync with real file operations, so the collection suite exercises the
-  driver, command construction, digest fetch, verification and retry policy
-  against real bytes without a paid VM. It records leaves behind after
-  collection and offers corruption, failed-digest and failed-rsync hooks.
-  `tests/collect/fixture.rs` builds the shared `Scenario` around that double: a
-  collection request over a fresh destination, a scripted syncer and helpers to
-  collect, read received bytes and hash them. `tests/collect/fetch_args.rs`
-  pins the rsync argument shape and `tests/collect/transfer.rs` covers the
-  end-to-end outcomes.
+  the guest workspace to a temporary directory and answers boundary checks,
+  digest commands and rsync with real file operations, so the collection suite
+  exercises the driver, command construction, digest fetch, verification and
+  retry policy against real bytes without a paid VM. It records leaves behind
+  after collection and offers corruption, failed-digest, failed-rsync and
+  digest-delay hooks; `use_real_rsync` switches transfers to the installed
+  `rsync` binary while rewriting the source operand into the temporary guest
+  root. `tests/collect/fixture.rs` builds the shared `Scenario` around that
+  double: a collection request over a fresh destination, a scripted syncer and
+  helpers to collect, read received bytes and hash them.
+  `tests/collect/fetch_args.rs` pins the rsync argument shape,
+  `tests/collect/transfer.rs` covers the end-to-end outcomes and
+  `tests/collect/boundary.rs` covers symlink-component rejection and real-rsync
+  transfers.
 
 - `src/config_diagnostics.rs` renders configuration load errors for the
   binary-facing loaders. `render_without_cli_routes` rebuilds a

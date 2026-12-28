@@ -23,7 +23,7 @@ use std::{
     sync::{
         Arc,
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -31,17 +31,18 @@ use std::{
 use camino::{Utf8Path, Utf8PathBuf};
 use mriya::sync::{CommandOutput, CommandRunner, SyncError};
 
-use super::guest_tree::{
-    copy_relative,
-    guest_error,
-    is_digest_cleanup,
-    is_digest_setup,
-    open_guest,
-    rewrite_digest_paths,
-    shell_quote,
-    success,
-    unescape_glob,
-    workspace_prefixes,
+use super::{
+    guest_tree::{
+        guest_error,
+        is_boundary_check,
+        is_digest_cleanup,
+        is_digest_setup,
+        open_guest,
+        rewrite_digest_paths,
+        shell_quote,
+        success,
+    },
+    rsync_ops::{RsyncContext, handle_rsync},
 };
 
 /// Configuration and state for the filesystem double.
@@ -59,6 +60,8 @@ pub struct FsRunner {
     corrupt: Arc<Mutex<Option<String>>>,
     /// Artificial delay applied to each digest command.
     digest_delay: Arc<Mutex<Option<Duration>>>,
+    /// Whether rsync invocations run the installed binary.
+    real_rsync: Arc<AtomicBool>,
     /// Number of rsync invocations recorded.
     rsync_calls: Arc<AtomicUsize>,
     /// Retained for the test's lifetime.
@@ -97,6 +100,7 @@ impl FsRunner {
             fail_digest: Arc::new(Mutex::new(false)),
             corrupt: Arc::new(Mutex::new(None)),
             digest_delay: Arc::new(Mutex::new(None)),
+            real_rsync: Arc::new(AtomicBool::new(false)),
             rsync_calls: Arc::new(AtomicUsize::new(0)),
             _temp: Arc::new(temp),
         })
@@ -153,6 +157,35 @@ impl FsRunner {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delay);
     }
 
+    /// Makes rsync invocations run the installed `rsync` binary.
+    ///
+    /// The source operand is rewritten into the temporary guest root while
+    /// every production option is preserved.
+    pub fn use_real_rsync(&self) { self.real_rsync.store(true, Ordering::SeqCst); }
+
+    /// Creates a symbolic link below the guest root at `relative`.
+    ///
+    /// # Parameters
+    /// - `target`: the link target; a relative target is resolved from the link's parent directory.
+    /// - `relative`: where to create the link, relative to the guest root.
+    ///
+    /// # Errors
+    ///
+    /// Returns a spawn error if the parent directory or the link cannot be
+    /// created.
+    #[cfg(not(windows))]
+    pub fn symlink(&self, target: &str, relative: &str) -> Result<(), SyncError> {
+        let dir = open_guest(&self.guest_root)?;
+        if let Some(parent) = Utf8Path::new(relative).parent()
+            && !parent.as_str().is_empty()
+        {
+            dir.create_dir_all(parent)
+                .map_err(|error| guest_error(&error))?;
+        }
+        dir.symlink_contents(target, relative)
+            .map_err(|error| guest_error(&error))
+    }
+
     /// Flips one byte of `relative` when rsync copies it.
     ///
     /// # Parameters
@@ -203,7 +236,15 @@ impl FsRunner {
     /// Handles one invocation.
     fn dispatch(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
         if program == "rsync" {
-            return self.handle_rsync(args);
+            let context = RsyncContext {
+                guest_root: &self.guest_root,
+                remote_path: self.remote_path.as_str(),
+                fail_rsync_for: &self.fail_rsync_for,
+                corrupt: &self.corrupt,
+                rsync_calls: &self.rsync_calls,
+                real_rsync: &self.real_rsync,
+            };
+            return handle_rsync(args, &context);
         }
         if program != "ssh" {
             return Ok(success());
@@ -214,6 +255,9 @@ impl FsRunner {
         }
         if is_digest_cleanup(command) {
             return Ok(self.handle_guest_command(command, false));
+        }
+        if is_boundary_check(command) {
+            return Ok(self.handle_guest_command(command, true));
         }
         if command.contains("find ") && command.contains("sha256sum") {
             return Ok(self.handle_digest(command));
@@ -290,88 +334,6 @@ impl FsRunner {
         open_guest(&self.guest_root)?
             .create_dir_all("tmp")
             .map_err(|error| guest_error(&error))
-    }
-
-    /// Copies a guest path tree into the local destination.
-    fn handle_rsync(&self, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        self.rsync_calls.fetch_add(1, Ordering::SeqCst);
-        let operands: Vec<&str> = args
-            .iter()
-            .skip_while(|arg| arg.to_str() != Some("--"))
-            .skip(1)
-            .filter_map(|arg| arg.to_str())
-            .collect();
-        let [source, destination] = operands.as_slice() else {
-            return Err(SyncError::Spawn {
-                program: String::from("rsync"),
-                message: String::from("expected two operands after --"),
-            });
-        };
-        let Some((source_root, relative)) = self.map_source(source) else {
-            return Err(SyncError::Spawn {
-                program: String::from("rsync"),
-                message: format!("cannot map source operand: {source}"),
-            });
-        };
-        // Injected failures apply to the declared-path transfers, not the
-        // digest-listing fetch, so a retry test can fail exactly the transfer.
-        let is_digest_fetch = relative.starts_with("tmp/mriya-collect-");
-        if !is_digest_fetch
-            && self
-                .fail_rsync_for
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
-                    remaining.checked_sub(1)
-                })
-                .is_ok()
-        {
-            return Ok(CommandOutput {
-                code: Some(23),
-                stderr: String::from("rsync: simulated connection reset"),
-                ..CommandOutput::default()
-            });
-        }
-        let destination_root = Utf8PathBuf::from(*destination);
-        let corrupt = self
-            .corrupt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        match copy_relative(
-            &source_root,
-            &destination_root,
-            &relative,
-            corrupt.as_deref(),
-        ) {
-            Ok(()) => Ok(success()),
-            Err(message) => Ok(CommandOutput {
-                code: Some(23),
-                stderr: message,
-                ..CommandOutput::default()
-            }),
-        }
-    }
-
-    /// Maps `source` (a `host:path` operand) to the guest root and the path to
-    /// mirror below the destination.
-    ///
-    /// The remote rsync expands backslash escapes under `-s`, so the double
-    /// unescapes `*`, `?` and `[` back to their literal names before copying.
-    fn map_source(&self, source: &str) -> Option<(Utf8PathBuf, String)> {
-        let (_, raw_path_part) = source.split_once(':')?;
-        let path_part = unescape_glob(raw_path_part);
-        for workspace in workspace_prefixes(&self.remote_path) {
-            if let Some(stripped) = path_part.strip_prefix(&workspace) {
-                return Some((self.guest_root.clone(), stripped.to_owned()));
-            }
-        }
-        // An anchored absolute guest path (`/./tmp/...`) mirrors its
-        // post-anchor path; the guest root stands in for the guest filesystem.
-        let without_anchor = path_part.strip_prefix("/./").unwrap_or(&path_part);
-        let relative = without_anchor.trim_start_matches('/').to_owned();
-        if relative.is_empty() {
-            return None;
-        }
-        Some((self.guest_root.clone(), relative))
     }
 }
 

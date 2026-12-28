@@ -1,6 +1,9 @@
 //! Collection driver: run the digest step, transfer and verification per path.
 //!
-//! Each declared path is processed independently. The digest step runs before
+//! Each declared path is processed independently. Before the digest and
+//! transfer, a guest boundary check rejects any path whose cumulative
+//! components include a symbolic link, because `--safe-links` does not
+//! discard an intermediate symlinked component. The digest step runs before
 //! the transfer so a file that changes between the two produces a mismatch,
 //! not a false success. Digest and transfer are each retried up to a fixed
 //! number of attempts with a fixed delay; rsync only transfers missing or
@@ -8,9 +11,10 @@
 //! never returns an error that could end the run. The digest command runs
 //! without a fixed local deadline so a healthy hash of a large artefact can
 //! finish; a stalled connection ends SSH through the collection connection
-//! timeout and keepalive defaults. The per-run digest-directory setup and the
-//! final cleanup remain bounded by an absolute deadline, so a stalled lifecycle
-//! command ends the attempt and the retry loop can advance.
+//! timeout and keepalive defaults. The per-run digest-directory setup, the
+//! workspace boundary check and the final cleanup remain bounded by an
+//! absolute deadline, so a stalled lifecycle command ends the attempt and the
+//! retry loop can advance.
 
 use std::time::Instant;
 
@@ -20,6 +24,7 @@ use mockable::Env;
 use super::{
     digest::{digest_command, digest_file_path, elapsed_nanos, remove_staging},
     guest::GuestDigest,
+    precheck,
     report::{
         CollectStatus,
         CollectionPolicy,
@@ -29,13 +34,7 @@ use super::{
         PathReport,
     },
     spec::{CollectPath, CollectionRequest, STAGING_DIRECTORY_NAME},
-    verify::{
-        FileEntry,
-        VerificationResult,
-        VerificationStatus,
-        list_local_files,
-        verify_collected,
-    },
+    verify::{VerificationResult, VerificationStatus, list_local_files, verify_collected},
 };
 use crate::{
     backend::InstanceNetworking,
@@ -186,6 +185,16 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         env: &(impl Env + ?Sized),
     ) -> PathReport {
         let started = Instant::now();
+        if let Err(reason) = precheck::check(&self.guest, target.path, self.policy, env) {
+            return PathReport {
+                path: target.path.as_str().to_owned(),
+                status: CollectStatus::Failed,
+                attempts: 0,
+                last_error: Some(reason),
+                verification: None,
+                duration_nanos: elapsed_nanos(started.elapsed()),
+            };
+        }
         let digest = context.setup_error.map_or_else(
             || self.fetch_digest(target, env),
             |reason| DigestListing::Unavailable(format!("verification unavailable: {reason}")),
@@ -357,38 +366,4 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
             }
         }
     }
-}
-
-/// Returns the total number of received files recorded in `report`.
-///
-/// # Parameters
-/// - `report`: the collection report to inspect.
-///
-/// # Returns
-/// The sum of the recorded file entries across all paths.
-#[must_use]
-pub fn collected_file_count(report: &CollectionReport) -> usize {
-    report
-        .paths
-        .iter()
-        .filter_map(|path| path.verification.as_ref())
-        .map(|verification| verification.files.len())
-        .sum()
-}
-
-/// Returns every received file entry recorded in `report`.
-///
-/// # Parameters
-/// - `report`: the collection report to inspect.
-///
-/// # Returns
-/// Borrowed entries for every recorded file, in path and listing order.
-#[must_use]
-pub fn collected_files(report: &CollectionReport) -> Vec<&FileEntry> {
-    report
-        .paths
-        .iter()
-        .filter_map(|path| path.verification.as_ref())
-        .flat_map(|verification| verification.files.iter())
-        .collect()
 }

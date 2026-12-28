@@ -2,9 +2,9 @@
 //!
 //! The scripted runner answers calls in FIFO order. A digest-directory setup
 //! failure is deliberately queued in most scenarios: it skips the digest step
-//! for every path (so no listing fetch is attempted) while still letting the
-//! transfer and cleanup run, which keeps the scenarios deterministic without a
-//! real guest filesystem.
+//! for every path (so no listing fetch is attempted) and the workspace
+//! boundary check still runs before the transfer and cleanup, which keeps the
+//! scenarios deterministic without a real guest filesystem.
 
 use std::sync::Arc;
 
@@ -80,8 +80,10 @@ fn collection_transfer_succeeds(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
-    // One response for the transfer and one for the guest digest-directory
-    // cleanup that always runs after the paths are processed.
+    // One response for the workspace boundary check, one for the transfer and
+    // one for the guest digest-directory cleanup that always runs after the
+    // paths are processed.
+    run_context.runner.push_success();
     run_context.runner.push_success();
     run_context.runner.push_success();
     Ok(Ok(run_context))
@@ -93,8 +95,9 @@ fn collection_transfer_fails(
     code: i32,
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
-    // The default collection policy retries a failed transfer three times,
-    // then the cleanup command runs once.
+    // The boundary check passes, the default collection policy retries a
+    // failed transfer three times, then the cleanup command runs once.
+    run_context.runner.push_success();
     for _ in 0..3 {
         run_context.runner.push_failure(code);
     }

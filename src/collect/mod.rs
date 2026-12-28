@@ -15,6 +15,7 @@ mod driver;
 mod guest;
 mod local;
 mod manifest;
+mod precheck;
 mod report;
 mod spec;
 mod spec_error;
@@ -23,7 +24,7 @@ mod verify;
 #[cfg(test)]
 mod driver_tests;
 
-pub use driver::{Collector, collected_file_count, collected_files};
+pub use driver::Collector;
 pub use manifest::{
     MANIFEST_SCHEMA_VERSION,
     MRIYA_VERSION,
@@ -45,6 +46,8 @@ pub use report::{
     DEFAULT_COLLECTION_ATTEMPTS,
     DEFAULT_COLLECTION_RETRY_DELAY,
     PathReport,
+    collected_file_count,
+    collected_files,
     render_collection_summary,
 };
 pub use spec::{CollectPath, CollectionRequest, MANIFEST_FILE_NAME, STAGING_DIRECTORY_NAME};
