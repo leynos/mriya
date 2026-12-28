@@ -66,12 +66,7 @@ fn run_remote_propagates_exit_codes(
         command.contains("cd /remote/path && echo ok"),
         "expected remote command to change directory, got: {command}"
     );
-    for fragment in [
-        "mountpoint -q /mriya",
-        "export CARGO_HOME=/mriya/cargo",
-        "ServerAliveInterval=15",
-        "ServerAliveCountMax=4",
-    ] {
+    for fragment in ["mountpoint -q /mriya", "export CARGO_HOME=/mriya/cargo"] {
         assert!(
             command.contains(fragment),
             "expected invocation to include '{fragment}', got: {command}"

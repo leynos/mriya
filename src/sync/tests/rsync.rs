@@ -34,19 +34,25 @@ fn expected_local_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
 /// Builds the complete remote argv for the deterministic base configuration.
 ///
 /// The base configuration carries no identity file, so the remote shell holds
-/// only the port and the two fixed options and no `HOME` lookup can vary it.
-fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
+/// only the generated config path, the port and the two fixed options; no
+/// `HOME` lookup can vary it.
+fn expected_remote_args(
+    source: &Utf8Path,
+    destination: &str,
+    ssh_config: &Utf8Path,
+) -> Vec<OsString> {
     COMMON_OPTIONS
         .into_iter()
         .map(OsString::from)
         .chain([
             OsString::from("--rsh"),
-            OsString::from(concat!(
-                "\"ssh\" \"-p\" \"2222\" \"-o\" \"BatchMode=yes\" ",
-                "\"-o\" \"StrictHostKeyChecking=no\" ",
-                "\"-o\" \"UserKnownHostsFile=/dev/null\" ",
-                "\"-o\" \"ServerAliveInterval=15\" ",
-                "\"-o\" \"ServerAliveCountMax=4\"",
+            OsString::from(format!(
+                concat!(
+                    "\"ssh\" \"-F\" \"{}\" \"-p\" \"2222\" \"-o\" \"BatchMode=yes\" ",
+                    "\"-o\" \"StrictHostKeyChecking=no\" ",
+                    "\"-o\" \"UserKnownHostsFile=/dev/null\"",
+                ),
+                ssh_config,
             )),
             OsString::from("--"),
             OsString::from(format!("{source}/")),
@@ -106,7 +112,7 @@ fn build_rsync_args_remote_pins_complete_argv(base_config: SyncConfig) {
 
     assert_eq!(
         args,
-        expected_remote_args(&source, "ubuntu@1.2.3.4:/remote"),
+        expected_remote_args(&source, "ubuntu@1.2.3.4:/remote", syncer.ssh_config_path()),
         "the remote argv must place -- after the --rsh value and before both operands"
     );
 }

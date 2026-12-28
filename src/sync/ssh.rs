@@ -320,7 +320,16 @@ impl<R: CommandRunner> Syncer<R> {
         port: u16,
         env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
-        let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
+        // OpenSSH gives `-o` options precedence over configuration files, so
+        // Mriya's keepalive defaults live in the generated config passed with
+        // `-F`; that file includes the user's configuration first, which lets
+        // user settings override the keepalive fallback.
+        let mut args = vec![
+            OsString::from("-F"),
+            OsString::from(self.ssh_config_path().as_str()),
+            OsString::from("-p"),
+            OsString::from(port.to_string()),
+        ];
 
         if let Some(ref identity_file) = self.config.ssh_identity_file {
             let home =
@@ -349,19 +358,6 @@ impl<R: CommandRunner> Syncer<R> {
                 "UserKnownHostsFile={}",
                 self.config.ssh_known_hosts_file
             )));
-        }
-
-        // Keepalive defaults follow the configured options: SSH uses the first
-        // value it sees for an option, so a user setting passed by `-o`
-        // through the environment takes precedence, while a dropped
-        // connection still ends this SSH process with status 255 so
-        // collection can start.
-        for keepalive in [
-            format!("ServerAliveInterval={SSH_KEEPALIVE_INTERVAL_SECONDS}"),
-            format!("ServerAliveCountMax={SSH_KEEPALIVE_COUNT_MAX}"),
-        ] {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from(keepalive));
         }
 
         Ok(args)

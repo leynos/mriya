@@ -180,21 +180,43 @@ fn common_ssh_options_omits_blank_known_hosts_file(
     );
 }
 
-/// Keepalive defaults follow the configured options so earlier `-o` values win.
+/// Keepalive defaults live in the generated config, not in command-line
+/// options, because `-o` would override the user's `~/.ssh/config`.
 #[rstest]
-fn common_ssh_options_appends_keepalive_defaults_after_configured_options(base_config: SyncConfig) {
-    let args = ssh_option_strings(base_config).expect("config should validate");
-    let position = |value: &str| {
-        args.iter()
-            .position(|argument| argument == value)
-            .unwrap_or_else(|| panic!("expected `{value}` in {args:?}"))
-    };
-    let known_hosts = position("UserKnownHostsFile=/dev/null");
-    let interval = position("ServerAliveInterval=15");
-    let count = position("ServerAliveCountMax=4");
+fn common_ssh_options_reference_the_generated_config_instead_of_keepalive_options(
+    base_config: SyncConfig,
+) {
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let env = crate::test_helpers::mock_env(&[("HOME", "/home/tester")]);
+    let args: Vec<String> = syncer
+        .common_ssh_options(22, &env)
+        .expect("the injected HOME is decodable")
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+
+    assert_eq!(
+        args.first().map(String::as_str),
+        Some("-F"),
+        "the generated SSH config must be the first option: {args:?}"
+    );
+    assert_eq!(
+        args.get(1).map(String::as_str),
+        Some(syncer.ssh_config_path().as_str()),
+        "the generated config path follows -F: {args:?}"
+    );
     assert!(
-        known_hosts < interval && interval < count,
-        "keepalive defaults must follow configured options: {args:?}"
+        !args
+            .iter()
+            .any(|argument| argument.starts_with("ServerAliveInterval=")),
+        "keepalive defaults must not be command-line options: {args:?}"
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|argument| argument.starts_with("ServerAliveCountMax=")),
+        "keepalive defaults must not be command-line options: {args:?}"
     );
 }
 
@@ -227,10 +249,10 @@ fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
         .next()
         .expect("one SSH call");
     let command = invocation.command_string();
+    let ssh_config_option = format!("-F {}", syncer.ssh_config_path());
     for fragment in [
+        ssh_config_option.as_str(),
         "ConnectTimeout=15",
-        "ServerAliveInterval=15",
-        "ServerAliveCountMax=4",
         "cd /remote/path && find ./results -type f",
     ] {
         assert!(

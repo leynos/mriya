@@ -175,6 +175,13 @@ pub enum SyncError {
         /// Underlying environment failure.
         source: super::util::HomeUnavailable,
     },
+    /// Raised when the private SSH configuration file carrying keepalive
+    /// defaults cannot be created.
+    #[error("cannot create the SSH configuration file: {message}")]
+    SshConfigUnavailable {
+        /// Operating system error string.
+        message: String,
+    },
     /// Raised when the source directory does not exist.
     #[error("sync source directory missing: {path}")]
     MissingSource {

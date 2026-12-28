@@ -265,15 +265,18 @@ afterwards.
 
 ### Timeout and connection drops
 
-SSH connections carry keepalive defaults of `ServerAliveInterval=15` and
-`ServerAliveCountMax=4` after any configured options, so a dropped connection
-ends SSH and collection can start; configured options keep precedence because
-SSH uses the first value it receives. With `--timeout`, a workload that exceeds
-the deadline exits 124 from `timeout`, and one that ignores `SIGTERM` is killed
-after 30 seconds and exits 137. The manifest's `timed_out` hint is true when a
-timeout was set and the status is 124 or 137. Status 124 is the `timeout`
-utility's own signal of an expired deadline, but status 137 can also come from
-`SIGKILL` for another reason, so the hint is not proof either way.
+Mriya passes SSH a private generated configuration file with `-F`. That file
+includes your `~/.ssh/config` and the system configuration first, then sets
+`ServerAliveInterval 15` and `ServerAliveCountMax 4` in a `Host *` fallback, so
+a dropped connection ends SSH and collection can start while any value you set
+for those options still takes precedence. The file is created with owner-only
+permissions and removed when the syncer is dropped. With `--timeout`, a
+workload that exceeds the deadline exits 124 from `timeout`, and one that
+ignores `SIGTERM` is killed after 30 seconds and exits 137. The manifest's
+`timed_out` hint is true when a timeout was set and the status is 124 or 137.
+Status 124 is the `timeout` utility's own signal of an expired deadline, but
+status 137 can also come from `SIGKILL` for another reason, so the hint is not
+proof either way.
 
 ### Exit-status policy
 

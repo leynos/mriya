@@ -886,6 +886,16 @@ distinct boundary, and each publishes only what its parent needs:
   cache-mount payload, its execution and its typed classification stay in the
   adapter.
 
+- `src/sync/ssh_config.rs` owns the per-`Syncer` OpenSSH configuration file
+  that carries Mriya's keepalive defaults. OpenSSH applies the first value it
+  sees, so keepalive settings passed as `-o` options would override the user's
+  `~/.ssh/config`; instead the generated file is passed with `-F`, includes
+  `~/.ssh/config` and `/etc/ssh/ssh_config` first, and sets
+  `ServerAliveInterval` and `ServerAliveCountMax` in a `Host *` fallback. The
+  file is created with owner-only permissions and removed when the syncer
+  drops. `src/sync/tests/ssh_config.rs` proves the precedence through the real
+  `ssh -G` renderer.
+
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
   the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
   and command diagnostics, `identity.rs` the identity description, `probe.rs`

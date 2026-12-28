@@ -2,7 +2,7 @@
 //! `.gitignore` filters and wrapping SSH commands while preserving remote
 //! exit codes.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, sync::Arc};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
@@ -16,6 +16,7 @@ mod readiness;
 mod registry;
 mod remote_command;
 mod ssh;
+mod ssh_config;
 mod types;
 mod util;
 mod workspace;
@@ -72,6 +73,9 @@ pub struct Syncer<R: CommandRunner> {
     config: SyncConfig,
     /// Process runner used for every rsync and ssh invocation.
     runner: R,
+    /// Generated OpenSSH config that gives keepalive defaults without
+    /// overriding the user's own configuration.
+    ssh_config: Arc<ssh_config::SshConfigFile>,
 }
 
 impl Syncer<ProcessCommandRunner> {
@@ -88,18 +92,41 @@ impl Syncer<ProcessCommandRunner> {
 impl<R: CommandRunner> Syncer<R> {
     /// Creates a new syncer using the provided runner and configuration.
     ///
+    /// A private OpenSSH configuration file is generated for the syncer so
+    /// keepalive defaults can yield to the user's `~/.ssh/config`; it is
+    /// removed when the last clone of the syncer drops.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::InvalidConfig`] when configuration validation
-    /// fails.
+    /// fails, or [`SyncError::SshConfigUnavailable`] when the generated SSH
+    /// configuration file cannot be created.
     pub fn new(config: SyncConfig, runner: R) -> Result<Self, SyncError> {
         config.validate()?;
-        Ok(Self { config, runner })
+        let ssh_config = ssh_config::SshConfigFile::create().map_err(|error| {
+            SyncError::SshConfigUnavailable {
+                message: error.to_string(),
+            }
+        })?;
+        Ok(Self {
+            config,
+            runner,
+            ssh_config: Arc::new(ssh_config),
+        })
     }
 
     /// Returns a reference to the underlying configuration.
     #[must_use]
     pub const fn config(&self) -> &SyncConfig { &self.config }
+
+    /// Returns the generated OpenSSH configuration file passed with `-F`.
+    ///
+    /// The file includes `~/.ssh/config` and the system configuration before a
+    /// `Host *` fallback carrying Mriya's keepalive defaults, so a user
+    /// setting still takes precedence. It is removed when this syncer and
+    /// every clone are dropped.
+    #[must_use]
+    pub fn ssh_config_path(&self) -> &Utf8Path { self.ssh_config.path() }
 
     /// Runs git-aware rsync from `source` to the chosen destination.
     ///
