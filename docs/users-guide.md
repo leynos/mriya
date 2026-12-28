@@ -276,11 +276,10 @@ stalled connection is still ended by those keepalive settings; the guest
 directory setup, workspace boundary check and cleanup commands are bounded at
 60 seconds. With `--timeout`, a workload that exceeds the deadline exits 124
 from `timeout`, and one that ignores `SIGTERM` is killed after 30 seconds and
-exits 137. The
-manifest's `timed_out` hint is true when a timeout was set and the status is
-124 or 137. Status 124 is the `timeout` utility's own signal of an expired
-deadline, but status 137 can also come from `SIGKILL` for another reason, so
-the hint is not proof either way.
+exits 137. The manifest's `timed_out` hint is true when a timeout was set and
+the status is 124 or 137. Status 124 is the `timeout` utility's own signal of
+an expired deadline, but status 137 can also come from `SIGKILL` for another
+reason, so the hint is not proof either way.
 
 ### Exit-status policy
 

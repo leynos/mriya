@@ -908,8 +908,8 @@ distinct boundary, and each publishes only what its parent needs:
   `~/.ssh/config`; instead the generated file is passed with `-F`, includes
   `~/.ssh/config` and `/etc/ssh/ssh_config` first, and sets
   `ServerAliveInterval` and `ServerAliveCountMax` in a `Host *` fallback. The
-  file is created with owner-only permissions and removed when the syncer
-  drops. `src/sync/tests/ssh_config.rs` proves the precedence through the real
+  file is created with owner-only permissions and removed when the syncer drops.
+  `src/sync/tests/ssh_config.rs` proves the precedence through the real
   `ssh -G` renderer.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
