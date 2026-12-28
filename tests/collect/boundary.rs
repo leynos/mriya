@@ -28,6 +28,20 @@ fn outside_directory() -> Result<(TempDir, Utf8PathBuf), String> {
     Ok((temp, path))
 }
 
+/// Returns `Ok(())` when `condition` holds, otherwise an error carrying
+/// `message`.
+///
+/// These tests return `Result` so setup failures propagate with `?`; this
+/// helper reports failed expectations without panicking inside a
+/// `Result`-returning function.
+fn ensure(condition: bool, message: impl Into<String>) -> Result<(), String> {
+    if condition {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+
 /// Fails with installation guidance when the real `rsync` binary is missing.
 fn require_rsync() -> Result<(), String> {
     let output = Command::new("rsync")
@@ -65,27 +79,31 @@ fn a_symlink_component_escaping_the_workspace_is_rejected() -> Result<(), String
     let report = scenario.collect(1);
 
     let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Failed, "{path:?}");
-    assert_eq!(path.attempts, 0, "no transfer may be attempted: {path:?}");
-    assert!(path.verification.is_none(), "{path:?}");
-    assert!(
+    ensure(path.status == CollectStatus::Failed, format!("{path:?}"))?;
+    ensure(
+        path.attempts == 0,
+        format!("no transfer may be attempted: {path:?}"),
+    )?;
+    ensure(path.verification.is_none(), format!("{path:?}"))?;
+    ensure(
         path.last_error
             .as_deref()
             .is_some_and(|reason| reason.contains("symbolic link component")),
-        "the symlink rejection must be reported: {:?}",
-        path.last_error
-    );
-    assert_eq!(
-        scenario.runner.rsync_calls(),
-        0,
-        "the boundary check must run before any rsync invocation"
-    );
-    assert!(
+        format!(
+            "the symlink rejection must be reported: {:?}",
+            path.last_error
+        ),
+    )?;
+    ensure(
+        scenario.runner.rsync_calls() == 0,
+        "the boundary check must run before any rsync invocation",
+    )?;
+    ensure(
         scenario
             .read_destination("results/link/secret.txt")
             .is_err(),
-        "the outside file must not be copied"
-    );
+        "the outside file must not be copied",
+    )?;
     Ok(())
 }
 
@@ -108,17 +126,22 @@ fn an_in_workspace_symlink_component_is_still_rejected() -> Result<(), String> {
     let report = scenario.collect(1);
 
     let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Failed, "{path:?}");
-    assert_eq!(path.attempts, 0);
-    assert!(path.verification.is_none());
-    assert!(
+    ensure(path.status == CollectStatus::Failed, format!("{path:?}"))?;
+    ensure(path.attempts == 0, "no transfer may be attempted")?;
+    ensure(path.verification.is_none(), "verification must be absent")?;
+    ensure(
         path.last_error
             .as_deref()
             .is_some_and(|reason| reason.contains("symbolic link component")),
-        "any symlink component must be rejected: {:?}",
-        path.last_error
-    );
-    assert_eq!(scenario.runner.rsync_calls(), 0);
+        format!(
+            "any symlink component must be rejected: {:?}",
+            path.last_error
+        ),
+    )?;
+    ensure(
+        scenario.runner.rsync_calls() == 0,
+        "the boundary check must run before any rsync invocation",
+    )?;
     Ok(())
 }
 
@@ -137,14 +160,13 @@ fn a_declared_symlink_leaf_is_rejected() -> Result<(), String> {
     let report = scenario.collect(1);
 
     let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Failed, "{path:?}");
-    assert!(
+    ensure(path.status == CollectStatus::Failed, format!("{path:?}"))?;
+    ensure(
         path.last_error
             .as_deref()
             .is_some_and(|reason| reason.contains("symbolic link component")),
-        "a symlink leaf must be rejected: {:?}",
-        path.last_error
-    );
+        format!("a symlink leaf must be rejected: {:?}", path.last_error),
+    )?;
     Ok(())
 }
 
@@ -162,20 +184,21 @@ fn real_rsync_collects_and_verifies_a_normal_path() -> Result<(), String> {
     let report = scenario.collect(1);
 
     let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
-    assert!(
+    ensure(path.status == CollectStatus::Collected, format!("{path:?}"))?;
+    ensure(
         scenario.runner.rsync_calls() >= 2,
-        "the digest listing fetch and declared transfer must both run rsync"
-    );
-    assert_eq!(
-        scenario
-            .read_destination("results/data.bin")
-            .map_err(|error| error.to_string())?,
-        content
-    );
+        "the digest listing fetch and declared transfer must both run rsync",
+    )?;
+    let received = scenario
+        .read_destination("results/data.bin")
+        .map_err(|error| error.to_string())?;
+    ensure(received == content, "the collected bytes must match")?;
     let verification = path.verification.as_ref().expect("verification");
     let entry = verification.files.first().expect("one file entry");
-    assert_eq!(entry.sha256, sha256_hex(&content));
+    ensure(
+        entry.sha256 == sha256_hex(&content),
+        "the recorded digest must match",
+    )?;
     Ok(())
 }
 
@@ -197,17 +220,16 @@ fn real_rsync_never_runs_for_a_rejected_symlink_component() -> Result<(), String
     let report = scenario.collect(1);
 
     let path = report.paths.first().expect("one path");
-    assert_eq!(path.status, CollectStatus::Failed, "{path:?}");
-    assert_eq!(
-        scenario.runner.rsync_calls(),
-        0,
-        "real rsync must not receive a path rejected by the boundary check"
-    );
-    assert!(
+    ensure(path.status == CollectStatus::Failed, format!("{path:?}"))?;
+    ensure(
+        scenario.runner.rsync_calls() == 0,
+        "real rsync must not receive a path rejected by the boundary check",
+    )?;
+    ensure(
         scenario
             .read_destination("results/link/secret.txt")
             .is_err(),
-        "the outside file must not be copied"
-    );
+        "the outside file must not be copied",
+    )?;
     Ok(())
 }

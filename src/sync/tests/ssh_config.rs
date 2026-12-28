@@ -99,6 +99,20 @@ fn option_value(rendered: &str, name: &str) -> Option<String> {
     })
 }
 
+/// Returns `Ok(())` when `condition` holds, otherwise an error carrying
+/// `message`.
+///
+/// The tests in this module return `Result` so setup failures propagate with
+/// `?`; this helper reports failed expectations without panicking inside a
+/// `Result`-returning function.
+fn ensure(condition: bool, message: impl Into<String>) -> Result<(), String> {
+    if condition {
+        Ok(())
+    } else {
+        Err(message.into())
+    }
+}
+
 /// A user's keepalive settings override Mriya's defaults.
 #[rstest]
 fn a_user_keepalive_setting_overrides_the_mriya_defaults() -> Result<(), String> {
@@ -110,21 +124,18 @@ fn a_user_keepalive_setting_overrides_the_mriya_defaults() -> Result<(), String>
 
     let rendered = ssh_effective_config(&syncer, &env, 22)?;
 
-    assert_eq!(
-        option_value(&rendered, "serveraliveinterval").as_deref(),
-        Some("77"),
-        "the user's ServerAliveInterval must win: {rendered}"
-    );
-    assert_eq!(
-        option_value(&rendered, "serveralivecountmax").as_deref(),
-        Some("9"),
-        "the user's ServerAliveCountMax must win: {rendered}"
-    );
-    assert_eq!(
-        option_value(&rendered, "batchmode").as_deref(),
-        Some("yes"),
-        "Mriya's command-line BatchMode still overrides the file: {rendered}"
-    );
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("77"),
+        format!("the user's ServerAliveInterval must win: {rendered}"),
+    )?;
+    ensure(
+        option_value(&rendered, "serveralivecountmax").as_deref() == Some("9"),
+        format!("the user's ServerAliveCountMax must win: {rendered}"),
+    )?;
+    ensure(
+        option_value(&rendered, "batchmode").as_deref() == Some("yes"),
+        format!("Mriya's command-line BatchMode still overrides the file: {rendered}"),
+    )?;
     Ok(())
 }
 
@@ -137,16 +148,14 @@ fn no_user_keepalive_settings_use_the_mriya_defaults() -> Result<(), String> {
 
     let rendered = ssh_effective_config(&syncer, &env, 22)?;
 
-    assert_eq!(
-        option_value(&rendered, "serveraliveinterval").as_deref(),
-        Some("15"),
-        "the fallback interval must apply: {rendered}"
-    );
-    assert_eq!(
-        option_value(&rendered, "serveralivecountmax").as_deref(),
-        Some("4"),
-        "the fallback count must apply: {rendered}"
-    );
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("15"),
+        format!("the fallback interval must apply: {rendered}"),
+    )?;
+    ensure(
+        option_value(&rendered, "serveralivecountmax").as_deref() == Some("4"),
+        format!("the fallback count must apply: {rendered}"),
+    )?;
     Ok(())
 }
 
@@ -159,16 +168,14 @@ fn a_partial_user_keepalive_setting_keeps_the_other_default() -> Result<(), Stri
 
     let rendered = ssh_effective_config(&syncer, &env, 22)?;
 
-    assert_eq!(
-        option_value(&rendered, "serveraliveinterval").as_deref(),
-        Some("33"),
-        "the user's interval must win: {rendered}"
-    );
-    assert_eq!(
-        option_value(&rendered, "serveralivecountmax").as_deref(),
-        Some("4"),
-        "the unset count must retain the fallback: {rendered}"
-    );
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("33"),
+        format!("the user's interval must win: {rendered}"),
+    )?;
+    ensure(
+        option_value(&rendered, "serveralivecountmax").as_deref() == Some("4"),
+        format!("the unset count must retain the fallback: {rendered}"),
+    )?;
     Ok(())
 }
 
@@ -184,18 +191,17 @@ fn the_generated_config_is_private_and_removed_with_the_syncer() -> Result<(), S
     let metadata = dir
         .metadata(file_name)
         .map_err(|error| format!("reading the config metadata: {error}"))?;
-    assert_eq!(
-        metadata.permissions().mode() & 0o777,
-        0o600,
-        "the generated config must not be group- or world-readable"
-    );
+    ensure(
+        metadata.permissions().mode() & 0o777 == 0o600,
+        "the generated config must not be group- or world-readable",
+    )?;
 
     drop(syncer);
 
-    assert!(
+    ensure(
         !path.exists(),
-        "dropping the syncer must remove its generated config: {path}"
-    );
+        format!("dropping the syncer must remove its generated config: {path}"),
+    )?;
     Ok(())
 }
 
@@ -223,9 +229,9 @@ fn the_generated_config_includes_user_and_system_files_before_the_fallback() -> 
     let fallback = contents
         .find("Host *")
         .ok_or_else(|| format!("the generated config must have a fallback block: {contents}"))?;
-    assert!(
+    ensure(
         user < fallback && system < fallback,
-        "both includes must precede the fallback: {contents}"
-    );
+        format!("both includes must precede the fallback: {contents}"),
+    )?;
     Ok(())
 }

@@ -114,32 +114,39 @@ fn classify(result: Result<RemoteCommandOutput, SyncError>, path: &CollectPath) 
     match result {
         Ok(output) if output.exit_code == Some(0) => BoundaryOutcome::Clear,
         Ok(output) if output.exit_code == Some(SYMLINK_COMPONENT_STATUS) => {
-            let detail = output.stderr.trim();
-            let reason = if detail.is_empty() {
-                format!("declared path `{path}` contains a symbolic link component")
-            } else {
-                format!("declared path `{path}` contains a symbolic link component: {detail}")
-            };
-            BoundaryOutcome::SymlinkComponent(reason)
+            BoundaryOutcome::SymlinkComponent(symlink_reason(path, output.stderr.trim()))
         }
-        Ok(output) => {
-            let status = output
-                .exit_code
-                .map_or_else(|| String::from("unknown"), |code| code.to_string());
-            let detail = output.stderr.trim();
-            let reason = if detail.is_empty() {
-                format!("the workspace boundary check for `{path}` failed with status {status}")
-            } else {
-                format!(
-                    "the workspace boundary check for `{path}` failed with status {status}: {detail}"
-                )
-            };
-            BoundaryOutcome::Failed(reason)
-        }
-        Err(error) => BoundaryOutcome::Failed(format!(
-            "the workspace boundary check for `{path}` failed: {error}"
-        )),
+        Ok(output) => BoundaryOutcome::Failed(failure_reason(path, &output)),
+        Err(error) => BoundaryOutcome::Failed(check_error_reason(path, &error)),
     }
+}
+
+/// Formats the rejection reason for a path that resolves through a symbolic
+/// link.
+fn symlink_reason(path: &CollectPath, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("declared path `{path}` contains a symbolic link component")
+    } else {
+        format!("declared path `{path}` contains a symbolic link component: {detail}")
+    }
+}
+
+/// Formats the failure reason for a boundary check that exited unsuccessfully.
+fn failure_reason(path: &CollectPath, output: &RemoteCommandOutput) -> String {
+    let status = output
+        .exit_code
+        .map_or_else(|| String::from("unknown"), |code| code.to_string());
+    let detail = output.stderr.trim();
+    if detail.is_empty() {
+        format!("the workspace boundary check for `{path}` failed with status {status}")
+    } else {
+        format!("the workspace boundary check for `{path}` failed with status {status}: {detail}")
+    }
+}
+
+/// Formats the failure reason for a boundary check that could not run.
+fn check_error_reason(path: &CollectPath, error: &SyncError) -> String {
+    format!("the workspace boundary check for `{path}` failed: {error}")
 }
 
 #[cfg(test)]
