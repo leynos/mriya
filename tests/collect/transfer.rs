@@ -5,7 +5,12 @@
 //! exercise the driver, command construction, digest fetch, verification and
 //! retry policy against real bytes without a paid VM.
 
-use mriya::collect::{CollectStatus, HASH_BUFFER_BYTES, VerificationStatus};
+use std::time::Duration;
+
+use mriya::{
+    collect::{CollectStatus, HASH_BUFFER_BYTES, VerificationStatus},
+    sync::COLLECTION_COMMAND_TIMEOUT_SECONDS,
+};
 use rstest::rstest;
 
 use super::fixture::{scenario, scenario_in_workspace, scenario_with_leaf, sha256_hex};
@@ -349,5 +354,33 @@ fn a_workspace_with_dot_components_collects_the_declared_path() {
             .read_destination("results/a.txt")
             .expect("file reads"),
         b"dot"
+    );
+}
+
+/// A digest that takes longer than the old fixed command budget still
+/// verifies. This test intentionally sleeps for one second past that budget.
+#[test]
+fn a_digest_longer_than_the_command_deadline_still_verifies() {
+    let scenario = scenario(&["results"]).expect("scenario builds");
+    scenario
+        .runner
+        .write_file("results/slow.bin", b"large")
+        .expect("guest file writes");
+    let delay = Duration::from_secs(u64::from(COLLECTION_COMMAND_TIMEOUT_SECONDS) + 1);
+    scenario.runner.delay_digest(delay);
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    assert_eq!(
+        path.status,
+        CollectStatus::Collected,
+        "a healthy digest longer than the fixed budget must not be stopped: {path:?}"
+    );
+    assert_eq!(
+        scenario
+            .read_destination("results/slow.bin")
+            .expect("file reads"),
+        b"large"
     );
 }

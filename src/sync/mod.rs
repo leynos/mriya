@@ -10,6 +10,7 @@ use mockable::{DefaultEnv, Env};
 use crate::backend::InstanceNetworking;
 
 mod collect;
+mod collect_operand;
 mod config;
 mod mount_outcome;
 mod readiness;

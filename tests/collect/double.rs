@@ -25,6 +25,7 @@ use std::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -33,13 +34,15 @@ use mriya::sync::{CommandOutput, CommandRunner, SyncError};
 use super::guest_tree::{
     copy_relative,
     guest_error,
+    is_digest_cleanup,
+    is_digest_setup,
     open_guest,
+    rewrite_digest_paths,
+    shell_quote,
+    success,
     unescape_glob,
     workspace_prefixes,
 };
-
-/// Host prefix of the guest digest listing path.
-const DIGEST_PREFIX: &str = "/tmp/mriya-collect-";
 
 /// Configuration and state for the filesystem double.
 #[derive(Clone)]
@@ -54,6 +57,8 @@ pub struct FsRunner {
     fail_digest: Arc<Mutex<bool>>,
     /// When set, flip one byte of this relative path as it is copied.
     corrupt: Arc<Mutex<Option<String>>>,
+    /// Artificial delay applied to each digest command.
+    digest_delay: Arc<Mutex<Option<Duration>>>,
     /// Number of rsync invocations recorded.
     rsync_calls: Arc<AtomicUsize>,
     /// Retained for the test's lifetime.
@@ -91,6 +96,7 @@ impl FsRunner {
             fail_rsync_for: Arc::new(AtomicUsize::new(0)),
             fail_digest: Arc::new(Mutex::new(false)),
             corrupt: Arc::new(Mutex::new(None)),
+            digest_delay: Arc::new(Mutex::new(None)),
             rsync_calls: Arc::new(AtomicUsize::new(0)),
             _temp: Arc::new(temp),
         })
@@ -134,6 +140,17 @@ impl FsRunner {
             .fail_digest
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+
+    /// Delays every digest command by `delay`, modelling a large artefact.
+    ///
+    /// # Parameters
+    /// - `delay`: how long the digest command takes before it runs `sha256sum`.
+    pub fn delay_digest(&self, delay: Duration) {
+        *self
+            .digest_delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delay);
     }
 
     /// Flips one byte of `relative` when rsync copies it.
@@ -206,6 +223,13 @@ impl FsRunner {
 
     /// Executes the digest command against the temporary guest tree.
     fn handle_digest(&self, command: &str) -> CommandOutput {
+        if let Some(delay) = *self
+            .digest_delay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            std::thread::sleep(delay);
+        }
         if *self
             .fail_digest
             .lock()
@@ -355,33 +379,20 @@ impl CommandRunner for FsRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
         self.dispatch(program, args)
     }
-}
 
-/// Builds a successful output.
-fn success() -> CommandOutput {
-    CommandOutput {
-        code: Some(0),
-        ..CommandOutput::default()
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: std::time::Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        let output = self.dispatch(program, args)?;
+        if std::time::Instant::now() >= deadline {
+            return Err(SyncError::DeadlineExceeded {
+                program: program.to_owned(),
+                stop_note: String::new(),
+            });
+        }
+        Ok(output)
     }
 }
-
-/// Reports whether `command` is the guest digest directory setup command.
-fn is_digest_setup(command: &str) -> bool { command.starts_with("mkdir -- /tmp/mriya-collect-") }
-
-/// Reports whether `command` is the guest digest directory cleanup command.
-fn is_digest_cleanup(command: &str) -> bool { command.starts_with("rm -rf -- /tmp/mriya-collect-") }
-
-/// Rewrites each `/tmp/mriya-collect-` prefix in `command` to the guest tree.
-///
-/// The rewritten prefix is shell-escaped as one single-quoted operand; the
-/// remaining suffix (`<run-id>/<index>.sha256`) contains only characters the
-/// shell leaves untouched, so concatenating it after the quoted prefix yields
-/// the intended absolute path.
-fn rewrite_digest_paths(command: &str, guest_tmp: &str) -> String {
-    let quoted = shell_quote(&format!("{guest_tmp}/mriya-collect-"));
-    let inner = command.split_once(" && ").map_or(command, |(_, rest)| rest);
-    inner.replace(DIGEST_PREFIX, &quoted)
-}
-
-/// Single-quotes `value` for a POSIX shell.
-fn shell_quote(value: &str) -> String { format!("'{}'", value.replace('\'', "'\\''")) }

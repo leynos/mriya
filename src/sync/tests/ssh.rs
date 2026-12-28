@@ -262,6 +262,49 @@ fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
     }
 }
 
+/// Digest commands carry the collection connection timeout without a local
+/// deadline, so a stalled connection ends through SSH keepalives rather than a
+/// fixed command budget.
+#[rstest]
+fn collection_digest_commands_are_unbounded_but_carry_the_connect_timeout(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config, runner.clone()).expect("config should validate");
+
+    syncer
+        .run_collection_command_with_env(
+            &networking,
+            "find ./results -type f",
+            &mockable::DefaultEnv,
+        )
+        .expect("the scripted call succeeds");
+
+    assert!(
+        runner.deadlines().is_empty(),
+        "the digest must not carry a local deadline"
+    );
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("one SSH call");
+    let command = invocation.command_string();
+    let ssh_config_option = format!("-F {}", syncer.ssh_config_path());
+    for fragment in [
+        ssh_config_option.as_str(),
+        "ConnectTimeout=15",
+        "cd /remote/path && find ./results -type f",
+    ] {
+        assert!(
+            command.contains(fragment),
+            "expected `{fragment}` in {command}"
+        );
+    }
+}
+
 /// The mount call expands a `~/` identity through the injected `HOME`.
 #[rstest]
 fn mount_cache_reads_home_from_the_injected_environment(

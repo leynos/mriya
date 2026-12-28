@@ -5,11 +5,12 @@
 //! not a false success. Digest and transfer are each retried up to a fixed
 //! number of attempts with a fixed delay; rsync only transfers missing or
 //! changed files on a retry. A failure for one path never stops the others and
-//! never returns an error that could end the run. Every guest command (the
-//! per-run digest directory setup, each digest step and the final cleanup) is
-//! bounded by an absolute deadline and carries the collection SSH connection
-//! timeout, so a stalled connection ends the attempt and the retry loop can
-//! advance.
+//! never returns an error that could end the run. The digest command runs
+//! without a fixed local deadline so a healthy hash of a large artefact can
+//! finish; a stalled connection ends SSH through the collection connection
+//! timeout and keepalive defaults. The per-run digest-directory setup and the
+//! final cleanup remain bounded by an absolute deadline, so a stalled lifecycle
+//! command ends the attempt and the retry loop can advance.
 
 use std::time::Instant;
 
@@ -281,7 +282,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         let command = digest_command(target.path, &remote_digest);
         let output = self
             .guest
-            .run_workspace(&command, env)
+            .run_digest(&command, env)
             .map_err(|error| format!("digest command failed: {error}"))?;
         if output.exit_code != Some(0) {
             let status = output

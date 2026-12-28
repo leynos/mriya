@@ -6,7 +6,7 @@ use super::{
     super::{CollectStatus, CollectionRequest, Collector},
     fixture::{Fixture, fast_policy, fixture},
 };
-use crate::{sync::SyncError, test_support::ScriptedRunner};
+use crate::test_support::ScriptedRunner;
 
 /// Stages a pre-written digest listing so the scripted fetch reads it back.
 fn stage_listing(
@@ -102,14 +102,15 @@ fn the_guest_directory_is_created_exclusively_and_removed_after_collection() {
 }
 
 #[test]
-fn a_timed_out_digest_attempt_is_retried_and_reported() {
+fn a_dropped_digest_connection_is_retried_and_reported() {
     let fx = fixture(&["results"]);
     fx.runner.push_success();
     for _ in 0..2 {
-        fx.runner.push_error(SyncError::DeadlineExceeded {
-            program: String::from("ssh"),
-            stop_note: String::new(),
-        });
+        fx.runner.push_output(
+            Some(255),
+            "",
+            "ssh: connect to host: Connection reset by peer",
+        );
     }
     fx.runner.push_success();
     fx.runner.push_success();
@@ -123,20 +124,20 @@ fn a_timed_out_digest_attempt_is_retried_and_reported() {
     assert!(
         path.last_error
             .as_deref()
-            .is_some_and(|reason| reason.contains("declared lifetime")),
-        "the timeout reason must be reported: {:?}",
+            .is_some_and(|reason| reason.contains("status 255")),
+        "the dropped-connection reason must be reported: {:?}",
         path.last_error
     );
     assert_eq!(
         fx.runner.invocations().len(),
         5,
-        "setup, two timed-out digest commands, the transfer and cleanup: {:?}",
+        "setup, two dropped digest connections, the transfer and cleanup: {:?}",
         fx.runner.invocations()
     );
 }
 
 #[test]
-fn every_guest_command_carries_an_absolute_deadline() {
+fn the_digest_command_is_not_bounded_by_a_local_deadline() {
     let fx = fixture(&["results"]);
     fx.runner.push_success();
     fx.runner.push_success();
@@ -154,8 +155,8 @@ fn every_guest_command_carries_an_absolute_deadline() {
     let deadlines = fx.runner.deadlines();
     assert_eq!(
         deadlines.len(),
-        3,
-        "setup, digest command and cleanup must all be bounded"
+        2,
+        "only setup and cleanup must be bounded; the digest is unlimited"
     );
     let limit = before
         + std::time::Duration::from_secs(u64::from(

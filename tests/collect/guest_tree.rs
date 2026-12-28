@@ -8,7 +8,43 @@
 
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use mriya::sync::SyncError;
+use mriya::sync::{CommandOutput, SyncError};
+
+/// Host prefix of the guest digest listing path.
+pub(super) const DIGEST_PREFIX: &str = "/tmp/mriya-collect-";
+
+/// Builds a successful command output.
+pub(super) fn success() -> CommandOutput {
+    CommandOutput {
+        code: Some(0),
+        ..CommandOutput::default()
+    }
+}
+
+/// Reports whether `command` is the guest digest directory setup command.
+pub(super) fn is_digest_setup(command: &str) -> bool {
+    command.starts_with("mkdir -- /tmp/mriya-collect-")
+}
+
+/// Reports whether `command` is the guest digest directory cleanup command.
+pub(super) fn is_digest_cleanup(command: &str) -> bool {
+    command.starts_with("rm -rf -- /tmp/mriya-collect-")
+}
+
+/// Rewrites each `/tmp/mriya-collect-` prefix in `command` to the guest tree.
+///
+/// The rewritten prefix is shell-escaped as one single-quoted operand; the
+/// remaining suffix (`<run-id>/<index>.sha256`) contains only characters the
+/// shell leaves untouched, so concatenating it after the quoted prefix yields
+/// the intended absolute path.
+pub(super) fn rewrite_digest_paths(command: &str, guest_tmp: &str) -> String {
+    let quoted = shell_quote(&format!("{guest_tmp}/mriya-collect-"));
+    let inner = command.split_once(" && ").map_or(command, |(_, rest)| rest);
+    inner.replace(DIGEST_PREFIX, &quoted)
+}
+
+/// Single-quotes `value` for a POSIX shell.
+pub(super) fn shell_quote(value: &str) -> String { format!("'{}'", value.replace('\'', "'\\''")) }
 
 /// Removes rsync wildcard escapes so the literal guest name remains.
 ///
