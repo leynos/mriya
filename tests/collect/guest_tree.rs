@@ -199,7 +199,7 @@ fn maybe_corrupt(mut bytes: Vec<u8>, relative: &str, corrupt: Option<&str>) -> V
 /// Returns the `<workspace>/./` prefixes that map to the guest root.
 ///
 /// An absolute workspace is matched both as written and with its lexical `.`
-/// components removed, because the production collection operand normalises
+/// components removed, because the production collection operand normalizes
 /// them before adding the `/./` anchor. A relative `.` workspace keeps the
 /// relative prefix `././`; a root workspace maps to `/./`.
 pub(super) fn workspace_prefixes(remote_path: &str) -> Vec<String> {

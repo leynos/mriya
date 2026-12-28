@@ -143,7 +143,7 @@ fn fetch_normalizes_dot_components_in_the_workspace_operand(
     assert_eq!(
         args.get(terminator + 1).map(String::as_str),
         Some(expected_operand),
-        "the collection anchor must follow the normalised workspace path"
+        "the collection anchor must follow the normalized workspace path"
     );
 }
 
