@@ -74,8 +74,12 @@ impl<R: CommandRunner> Syncer<R> {
     /// Copies one declared path below the remote workspace into a local
     /// directory.
     ///
-    /// The remote operand is anchored as `<remote_path>/./<relative_path>` so
-    /// `--relative` recreates the declared path below `local_destination`.
+    /// The remote operand is anchored as `<normalized_remote_path>/./<relative_path>`
+    /// so `--relative` recreates the declared path below `local_destination`.
+    /// Lexical `.` components in `remote_path` are removed first, so a
+    /// configured `/tmp/./workspace` still mirrors `results` at
+    /// `<local_destination>/results` rather than under a spurious
+    /// `workspace` directory.
     /// `local_destination` must already exist and be absolute; a local operand
     /// containing `:` would otherwise be read as a remote operand by rsync.
     ///
@@ -124,11 +128,7 @@ impl<R: CommandRunner> Syncer<R> {
         relative_path: &str,
         local_destination: &Utf8Path,
     ) -> Result<(), SyncError> {
-        let remote_operand = format!(
-            "{}/./{}",
-            self.config().remote_path.trim_end_matches('/'),
-            relative_path.trim_start_matches("./")
-        );
+        let remote_operand = build_collection_operand(&self.config().remote_path, relative_path);
         self.run_fetch(context, &remote_operand, local_destination)
     }
 
@@ -306,6 +306,50 @@ impl<R: CommandRunner> Syncer<R> {
             OsString::from(format!("{user}@{host}:{remote_operand}")),
             OsString::from(local_destination.as_str()),
         ])
+    }
+}
+
+/// Builds the rsync remote operand that mirrors `relative_path` below the
+/// local destination through the `/./` anchor.
+///
+/// Lexical `.` components and repeated slashes in `remote_path` are removed
+/// before the anchor is appended, because rsync treats the first `/./` as the
+/// relative-path anchor. Normalising only here leaves `remote_path` unchanged
+/// for ordinary sync and remote-command runs, while a workspace path such as
+/// `/tmp/./workspace` still produces `/tmp/workspace/./results`. A relative
+/// `.` workspace keeps the relative operand `././results`, and an absolute
+/// root workspace produces `/./results`.
+///
+/// # Parameters
+/// - `remote_path`: configured remote workspace path.
+/// - `relative_path`: validated path below the workspace.
+///
+/// # Returns
+/// The operand to place after `user@host:` in the reverse rsync call.
+fn build_collection_operand(remote_path: &str, relative_path: &str) -> String {
+    let normalized = normalize_workspace_path(remote_path);
+    let base = normalized.trim_end_matches('/');
+    let relative = relative_path.trim_start_matches("./");
+    format!("{base}/./{relative}")
+}
+
+/// Removes empty and `.` components from a configured workspace path.
+///
+/// Absolute paths keep their leading slash, a relative path made only of `.`
+/// components becomes `.`, and dots inside names such as `work.space` are
+/// retained.
+fn normalize_workspace_path(remote_path: &str) -> String {
+    let is_absolute = remote_path.starts_with('/');
+    let components: Vec<&str> = remote_path
+        .split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
+    if is_absolute {
+        format!("/{}", components.join("/"))
+    } else if components.is_empty() {
+        String::from(".")
+    } else {
+        components.join("/")
     }
 }
 

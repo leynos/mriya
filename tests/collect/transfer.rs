@@ -8,7 +8,7 @@
 use mriya::collect::{CollectStatus, HASH_BUFFER_BYTES, VerificationStatus};
 use rstest::rstest;
 
-use super::fixture::{scenario, scenario_with_leaf, sha256_hex};
+use super::fixture::{scenario, scenario_in_workspace, scenario_with_leaf, sha256_hex};
 
 #[test]
 fn a_binary_file_with_every_byte_value_arrives_intact_and_verifies() {
@@ -328,5 +328,26 @@ fn the_guest_digest_directory_is_removed_after_collection() {
             .expect("the guest tmp tree is readable"),
         Vec::<String>::new(),
         "the per-run guest digest directory must be removed after collection"
+    );
+}
+
+#[test]
+fn a_workspace_with_dot_components_collects_the_declared_path() {
+    let scenario =
+        scenario_in_workspace(&["results"], "/tmp/./workspace").expect("scenario builds");
+    scenario
+        .runner
+        .write_file("results/a.txt", b"dot")
+        .expect("guest file writes");
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
+    assert_eq!(
+        scenario
+            .read_destination("results/a.txt")
+            .expect("file reads"),
+        b"dot"
     );
 }

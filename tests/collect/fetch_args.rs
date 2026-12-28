@@ -8,7 +8,6 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use anyhow::{Result, anyhow};
 use camino::Utf8Path;
 use mriya::{
     InstanceNetworking,
@@ -23,7 +22,7 @@ use mriya::{
 };
 use rstest::rstest;
 
-use super::double::FsRunner;
+use super::{double::FsRunner, rsh_tokens::rsh_tokens};
 
 /// A base configuration with no identity file, keeping the remote shell
 /// independent of the caller's `HOME`.
@@ -48,82 +47,6 @@ fn networking() -> InstanceNetworking {
     InstanceNetworking {
         public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
         ssh_port: 2222,
-    }
-}
-
-/// Parses the decoded `--rsh` tokens from an rsync argument vector.
-fn rsh_tokens(args: &[std::ffi::OsString]) -> Result<Vec<String>> {
-    let position = args
-        .iter()
-        .position(|arg| arg.to_str() == Some("--rsh"))
-        .ok_or_else(|| anyhow!("rsync arguments contain --rsh"))?;
-    let encoded = args
-        .get(position + 1)
-        .and_then(|arg| arg.to_str())
-        .ok_or_else(|| anyhow!("--rsh has a value"))?;
-    Ok(decode_remote_shell(encoded))
-}
-
-/// A minimal reference decoder for rsync's remote-shell string, matching the
-/// encoder wrapped every token in double quotes.
-fn decode_remote_shell(encoded: &str) -> Vec<String> {
-    let mut decoder = ShellDecoder::default();
-    let mut chars = encoded.chars().peekable();
-    while let Some(ch) = chars.next() {
-        let skip_next = decoder.consume(ch, chars.peek().copied());
-        if skip_next {
-            chars.next();
-        }
-    }
-    decoder.finish()
-}
-
-/// Incremental decoder for rsync's quoted remote-shell string.
-#[derive(Default)]
-struct ShellDecoder {
-    /// Completed tokens.
-    tokens: Vec<String>,
-    /// Token currently being assembled.
-    current: String,
-    /// Whether the decoder is inside a double-quoted run.
-    in_quotes: bool,
-}
-
-impl ShellDecoder {
-    /// Consumes one character and reports whether the following character is
-    /// already accounted for (the second quote of an escaped quote).
-    fn consume(&mut self, ch: char, peek: Option<char>) -> bool {
-        match ch {
-            '"' if self.in_quotes && peek == Some('"') => {
-                self.current.push('"');
-                true
-            }
-            '"' => {
-                self.in_quotes = !self.in_quotes;
-                false
-            }
-            ' ' if !self.in_quotes => {
-                self.flush();
-                false
-            }
-            other => {
-                self.current.push(other);
-                false
-            }
-        }
-    }
-
-    /// Completes the current token when it is non-empty.
-    fn flush(&mut self) {
-        if !self.current.is_empty() {
-            self.tokens.push(std::mem::take(&mut self.current));
-        }
-    }
-
-    /// Returns the decoded tokens, flushing any unterminated current token.
-    fn finish(mut self) -> Vec<String> {
-        self.flush();
-        self.tokens
     }
 }
 
@@ -177,6 +100,50 @@ fn fetch_uses_the_reverse_transfer_flags_and_remote_anchor() {
         args.get(terminator + 2).map(String::as_str),
         Some("/tmp/abs-dest"),
         "the local destination must be absolute"
+    );
+}
+
+#[rstest]
+#[case::dot_inside("/tmp/./workspace", "ubuntu@127.0.0.1:/tmp/workspace/./results")]
+#[case::trailing_dot("/tmp/workspace/.", "ubuntu@127.0.0.1:/tmp/workspace/./results")]
+#[case::leading_dot("/./workspace", "ubuntu@127.0.0.1:/workspace/./results")]
+#[case::only_dot(".", "ubuntu@127.0.0.1:././results")]
+#[case::root("/", "ubuntu@127.0.0.1:/./results")]
+#[case::double_slash("/tmp//workspace/", "ubuntu@127.0.0.1:/tmp/workspace/./results")]
+fn fetch_normalizes_dot_components_in_the_workspace_operand(
+    #[case] remote_path: &str,
+    #[case] expected_operand: &str,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(
+        SyncConfig {
+            remote_path: String::from(remote_path),
+            ..config()
+        },
+        runner.clone(),
+    )
+    .expect("configuration with a dot component must validate");
+
+    syncer
+        .fetch(&networking(), "results", Utf8Path::new("/tmp/abs-dest"))
+        .expect("the scripted fetch succeeds");
+
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("rsync called");
+    let args: Vec<String> = invocation
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
+    assert_eq!(
+        args.get(terminator + 1).map(String::as_str),
+        Some(expected_operand),
+        "the collection anchor must follow the normalised workspace path"
     );
 }
 

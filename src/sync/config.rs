@@ -88,11 +88,7 @@ impl SyncConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`SyncError::InvalidConfig`] when any required field is empty,
-    /// or [`SyncError::RemotePathDotComponent`] when `remote_path` contains a
-    /// `.` component: collection anchors its remote operand at the first
-    /// `/./`, so an internal one would place files under an unexpected local
-    /// directory.
+    /// Returns [`SyncError::InvalidConfig`] when any required field is empty.
     pub fn validate(&self) -> Result<(), SyncError> {
         Self::require_value(&self.rsync_bin, "rsync_bin")?;
         Self::require_value(&self.ssh_bin, "ssh_bin")?;
@@ -100,11 +96,6 @@ impl SyncConfig {
         Self::require_value(&self.remote_path, "remote_path")?;
         Self::require_optional_value(self.ssh_identity_file.as_deref(), "ssh_identity_file")?;
         Self::require_value(&self.volume_mount_path, "volume_mount_path")?;
-        if has_dot_component(&self.remote_path) {
-            return Err(SyncError::RemotePathDotComponent {
-                path: self.remote_path.clone(),
-            });
-        }
         Ok(())
     }
 
@@ -158,13 +149,6 @@ impl SyncConfig {
     }
 }
 
-/// Reports whether `path` contains a `.` component.
-///
-/// Rsync treats the first `/./` in a source operand as the relative-path
-/// anchor, so a configured workspace path must not contain one: collection
-/// would otherwise mirror files under an unexpected local directory.
-fn has_dot_component(path: &str) -> bool { path.split('/').any(|component| component == ".") }
-
 /// Errors surfaced while performing synchronization or remote execution.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum SyncError {
@@ -175,19 +159,6 @@ pub enum SyncError {
     InvalidConfig {
         /// Configuration field that failed validation.
         field: String,
-    },
-    /// Raised when `remote_path` contains a `.` path component.
-    ///
-    /// Collection anchors its remote operand at the first `/./`, so a
-    /// configured `.` component would mirror files under an unexpected local
-    /// directory. This is distinct from [`SyncError::InvalidConfig`] because
-    /// the value is present; it is merely forbidden.
-    #[error(
-        "remote_path `{path}` contains a forbidden `.` component: remove `.` path segments from MRIYA_SYNC_REMOTE_PATH or remote_path in mriya.toml"
-    )]
-    RemotePathDotComponent {
-        /// The configured remote path that was rejected.
-        path: String,
     },
     /// Raised when a `~/` path needs a `HOME` the environment cannot decode.
     ///

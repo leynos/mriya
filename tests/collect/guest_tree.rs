@@ -154,3 +154,35 @@ fn maybe_corrupt(mut bytes: Vec<u8>, relative: &str, corrupt: Option<&str>) -> V
     }
     bytes
 }
+
+/// Returns the `<workspace>/./` prefixes that map to the guest root.
+///
+/// An absolute workspace is matched both as written and with its lexical `.`
+/// components removed, because the production collection operand normalises
+/// them before adding the `/./` anchor. A relative `.` workspace keeps the
+/// relative prefix `././`; a root workspace maps to `/./`.
+pub(super) fn workspace_prefixes(remote_path: &str) -> Vec<String> {
+    let trimmed = remote_path.trim_end_matches('/');
+    let is_absolute = trimmed.starts_with('/');
+    let components: Vec<&str> = trimmed
+        .split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
+    let normalized = match (is_absolute, components.is_empty()) {
+        (true, true) => String::from("/"),
+        (true, false) => format!("/{}", components.join("/")),
+        (false, true) => String::from("."),
+        (false, false) => components.join("/"),
+    };
+    let normalized_prefix = if normalized == "/" {
+        String::from("/./")
+    } else {
+        format!("{normalized}/./")
+    };
+    let raw_prefix = if trimmed.is_empty() {
+        String::from("./")
+    } else {
+        format!("{trimmed}/./")
+    };
+    vec![normalized_prefix, raw_prefix]
+}

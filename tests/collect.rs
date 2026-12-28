@@ -12,5 +12,6 @@ mod collect {
     pub mod fetch_args;
     pub mod fixture;
     mod guest_tree;
+    pub mod rsh_tokens;
     pub mod transfer;
 }

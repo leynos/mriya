@@ -113,7 +113,7 @@ fn volume_mount_path_uses_default_when_unset() {
 #[case::leading_dot("/./workspace")]
 #[case::trailing_dot("/tmp/workspace/.")]
 #[case::only_dot(".")]
-fn sync_config_validate_rejects_dot_components_in_remote_path(
+fn sync_config_validate_accepts_remote_paths_with_dot_components(
     base_config: SyncConfig,
     #[case] remote_path: &str,
 ) {
@@ -122,38 +122,8 @@ fn sync_config_validate_rejects_dot_components_in_remote_path(
         ..base_config
     };
 
-    let error = cfg
-        .validate()
-        .expect_err("a remote_path with a dot component must be rejected");
-
-    assert_eq!(
-        error,
-        SyncError::RemotePathDotComponent {
-            path: String::from(remote_path)
-        }
-    );
-}
-
-#[rstest]
-fn a_dot_component_error_names_the_forbidden_component(base_config: SyncConfig) {
-    let cfg = SyncConfig {
-        remote_path: String::from("/tmp/./workspace"),
-        ..base_config
-    };
-
-    let error = cfg
-        .validate()
-        .expect_err("a remote_path with a dot component must be rejected");
-    let message = error.to_string();
-
-    assert!(
-        message.contains("forbidden `.` component"),
-        "the message must name the forbidden component: {message}"
-    );
-    assert!(
-        !message.contains("missing"),
-        "the value is present, so the message must not say it is missing: {message}"
-    );
+    cfg.validate()
+        .expect("a remote_path with a dot component must remain valid for ordinary runs");
 }
 
 #[rstest]

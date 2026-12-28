@@ -100,6 +100,29 @@ pub fn scenario(paths: &[&str]) -> Result<Scenario> { scenario_with_leaf(paths, 
 /// Returns an error when a path is invalid, the destination cannot be
 /// prepared, or the double cannot be created.
 pub fn scenario_with_leaf(paths: &[&str], leaf: &str) -> Result<Scenario> {
+    scenario_configured(paths, leaf, "/remote")
+}
+
+/// Builds a scenario whose configured remote workspace is `remote_path`.
+///
+/// # Parameters
+/// - `paths`: declared collection paths to validate.
+/// - `remote_path`: the remote workspace path configured on the syncer.
+///
+/// # Returns
+/// A scenario ready to run collection against a workspace named
+/// `remote_path`.
+///
+/// # Errors
+///
+/// Returns an error when a path is invalid, the destination cannot be
+/// prepared, or the double cannot be created.
+pub fn scenario_in_workspace(paths: &[&str], remote_path: &str) -> Result<Scenario> {
+    scenario_configured(paths, "artefacts", remote_path)
+}
+
+/// Builds a scenario with explicit destination leaf and remote workspace.
+fn scenario_configured(paths: &[&str], leaf: &str, remote_path: &str) -> Result<Scenario> {
     let temp = TempDir::new().context("temp dir")?;
     let destination = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
         .map_err(|path| anyhow!("non-UTF-8 path: {}", path.display()))?
@@ -110,8 +133,12 @@ pub fn scenario_with_leaf(paths: &[&str], leaf: &str) -> Result<Scenario> {
         .collect::<Result<Vec<_>>>()?;
     let request =
         CollectionRequest::new(parsed, &destination).map_err(|error| anyhow!("{error}"))?;
-    let runner = FsRunner::new("/remote").map_err(|error| anyhow!("{error}"))?;
-    let syncer = Syncer::new(sync_config(), runner.clone()).map_err(|error| anyhow!("{error}"))?;
+    let runner = FsRunner::new(remote_path).map_err(|error| anyhow!("{error}"))?;
+    let config = SyncConfig {
+        remote_path: remote_path.to_owned(),
+        ..sync_config()
+    };
+    let syncer = Syncer::new(config, runner.clone()).map_err(|error| anyhow!("{error}"))?;
     Ok(Scenario {
         request,
         runner,

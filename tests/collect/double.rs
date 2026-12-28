@@ -30,7 +30,13 @@ use std::{
 use camino::{Utf8Path, Utf8PathBuf};
 use mriya::sync::{CommandOutput, CommandRunner, SyncError};
 
-use super::guest_tree::{copy_relative, guest_error, open_guest, unescape_glob};
+use super::guest_tree::{
+    copy_relative,
+    guest_error,
+    open_guest,
+    unescape_glob,
+    workspace_prefixes,
+};
 
 /// Host prefix of the guest digest listing path.
 const DIGEST_PREFIX: &str = "/tmp/mriya-collect-";
@@ -329,9 +335,10 @@ impl FsRunner {
     fn map_source(&self, source: &str) -> Option<(Utf8PathBuf, String)> {
         let (_, raw_path_part) = source.split_once(':')?;
         let path_part = unescape_glob(raw_path_part);
-        let workspace_prefix = format!("{}/./", self.remote_path.trim_end_matches('/'));
-        if let Some(stripped) = path_part.strip_prefix(&workspace_prefix) {
-            return Some((self.guest_root.clone(), stripped.to_owned()));
+        for workspace in workspace_prefixes(&self.remote_path) {
+            if let Some(stripped) = path_part.strip_prefix(&workspace) {
+                return Some((self.guest_root.clone(), stripped.to_owned()));
+            }
         }
         // An anchored absolute guest path (`/./tmp/...`) mirrors its
         // post-anchor path; the guest root stands in for the guest filesystem.
