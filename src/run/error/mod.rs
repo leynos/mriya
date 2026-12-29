@@ -346,8 +346,8 @@ where
             | Self::Mount { message, .. }
             | Self::CacheMount { message }
             | Self::Remote { message, .. }
-            | Self::TeardownRetained { message, .. } => message.clone(),
-            Self::Provision { message, .. } => message.clone(),
+            | Self::TeardownRetained { message, .. }
+            | Self::Provision { message, .. } => message.clone(),
             Self::Teardown { .. } | Self::Cleanup { .. } | Self::Cancelled(_) => self.to_string(),
         }
     }

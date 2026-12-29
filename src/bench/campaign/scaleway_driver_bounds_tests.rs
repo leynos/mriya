@@ -39,41 +39,77 @@ fn observed_run(exit_code: Option<i32>) -> ObservedRun {
     }
 }
 
-fn failure_context<'a>(
-    attempt: &'a PlannedAttempt,
-    request: &'a InstanceRequest,
-    source: &'a Utf8PathBuf,
-    tree: &'a TreePin,
-    observer: &'a RecordingObserver,
-) -> FailureContext<'a> {
-    FailureContext {
-        campaign_id: "campaign",
-        attempt,
-        request,
-        source,
-        rsync_bin: "rsync",
-        tree,
-        observer,
-        started: Instant::now(),
+/// Owned inputs shared by the bounded-output scenarios, so each test builds
+/// its failure context from one fixture rather than five positional arguments.
+struct Fixture {
+    /// Temporary directory holding the stub script, when one was created.
+    _temporary: Option<tempfile::TempDir>,
+    /// Driver under test.
+    driver: ScalewayDriver,
+    /// The planned attempt.
+    attempt: PlannedAttempt,
+    /// The provider request built from the driver and attempt.
+    request: InstanceRequest,
+    /// The workspace whose pin the record carries.
+    source: Utf8PathBuf,
+    /// The pin taken before the workload ran.
+    tree: TreePin,
+    /// The phase observations taken so far.
+    observer: RecordingObserver,
+}
+
+impl Fixture {
+    /// Builds a fixture for a driver that needs no sweep script.
+    fn plain() -> Self { Self::assemble(None, test_driver()) }
+
+    /// Builds a fixture for a driver whose sweep runs `script`.
+    fn with_scw(script: &str) -> Self {
+        let (temporary, driver) = driver_with_scw(script);
+        Self::assemble(Some(temporary), driver)
+    }
+
+    /// Builds a fixture from an optional temporary directory and driver.
+    fn assemble(temporary: Option<tempfile::TempDir>, driver: ScalewayDriver) -> Self {
+        let attempt = test_attempt();
+        let request = driver
+            .request("campaign", &attempt)
+            .expect("request builds");
+        Self {
+            _temporary: temporary,
+            driver,
+            attempt,
+            request,
+            source: Utf8PathBuf::from("/tmp/mriya-bounds-source"),
+            tree: measurement("probe").tree,
+            observer: RecordingObserver::default(),
+        }
+    }
+
+    /// Builds the failure context borrowing this fixture's state.
+    fn context(&self) -> FailureContext<'_> {
+        FailureContext {
+            campaign_id: "campaign",
+            attempt: &self.attempt,
+            request: &self.request,
+            source: &self.source,
+            rsync_bin: "rsync",
+            tree: &self.tree,
+            observer: &self.observer,
+            started: Instant::now(),
+        }
     }
 }
 
 #[test]
 fn bounded_output_preserves_a_successful_observation() {
-    let driver = test_driver();
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let fixture = Fixture::plain();
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
-    let observed = observed_run(Some(0));
+    let run = observed_run(Some(0));
 
     let output = driver
-        .bounded_output(Ok(observed), &lifecycle, &context)
+        .bounded_output(Ok(run), &lifecycle, &context)
         .expect("a successful observation is returned");
 
     assert_eq!(output.output.exit_code, Some(0));
@@ -82,15 +118,9 @@ fn bounded_output_preserves_a_successful_observation() {
 
 #[test]
 fn bounded_output_reports_a_failed_attempt_with_its_known_resources() {
-    let driver = test_driver();
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let fixture = Fixture::plain();
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
     lifecycle.record(&LifecycleEvent::ResourceCreated {
         provider: String::from("scaleway"),
@@ -115,15 +145,9 @@ fn bounded_output_reports_a_failed_attempt_with_its_known_resources() {
 
 #[test]
 fn bounded_output_attaches_measurements_when_teardown_fails() {
-    let driver = test_driver();
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let fixture = Fixture::plain();
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
     lifecycle.record(&LifecycleEvent::ResourceCreated {
         provider: String::from("scaleway"),
@@ -159,15 +183,9 @@ fn bounded_output_attaches_measurements_when_teardown_fails() {
 
 #[test]
 fn bounded_output_expired_attempt_reconciles_with_a_clean_sweep() {
-    let (_temporary, driver) = driver_with_scw(CLEAN_SWEEP_SCRIPT);
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let fixture = Fixture::with_scw(CLEAN_SWEEP_SCRIPT);
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
     lifecycle.record(&LifecycleEvent::ResourceCreated {
         provider: String::from("scaleway"),
@@ -198,15 +216,9 @@ fn bounded_output_expired_attempt_reconciles_with_a_clean_sweep() {
 
 #[test]
 fn bounded_output_expired_attempt_reports_residual_sweep_resources() {
-    let (_temporary, driver) = driver_with_scw(RESIDUAL_SWEEP_SCRIPT);
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let fixture = Fixture::with_scw(RESIDUAL_SWEEP_SCRIPT);
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
 
     let failure = driver
@@ -230,15 +242,9 @@ fn bounded_output_expired_attempt_reports_residual_sweep_resources() {
 
 #[test]
 fn bounded_output_expired_attempt_reports_a_sweep_error() {
-    let (_temporary, driver) = driver_with_scw(FAILING_SWEEP_SCRIPT);
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let fixture = Fixture::with_scw(FAILING_SWEEP_SCRIPT);
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
     lifecycle.record(&LifecycleEvent::ResourceCreated {
         provider: String::from("scaleway"),
@@ -266,20 +272,14 @@ fn bounded_output_expired_attempt_reports_a_sweep_error() {
 
 #[test]
 fn bounded_output_expired_after_workload_keeps_its_measurements() {
-    let (_temporary, driver) = driver_with_scw(CLEAN_SWEEP_SCRIPT);
-    let attempt = test_attempt();
-    let request = driver
-        .request("campaign", &attempt)
-        .expect("request builds");
-    let source = Utf8PathBuf::from("/tmp/mriya-bounds-source");
-    let tree = measurement("probe").tree;
-    let observer = RecordingObserver::default();
-    observer.observe(Observation::PhaseFinished {
+    let fixture = Fixture::with_scw(CLEAN_SWEEP_SCRIPT);
+    fixture.observer.observe(Observation::PhaseFinished {
         phase: PhaseKind::Sync,
         duration: std::time::Duration::from_nanos(5),
         succeeded: true,
     });
-    let context = failure_context(&attempt, &request, &source, &tree, &observer);
+    let driver = &fixture.driver;
+    let context = fixture.context();
     let lifecycle = Arc::new(RecordingSink::default());
 
     let failure = driver
@@ -295,5 +295,6 @@ fn bounded_output_expired_after_workload_keeps_its_measurements() {
     assert!(failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
     assert_eq!(partial.phases.len(), 1);
-    assert_eq!(partial.phases[0].duration_nanos, 5);
+    let phase = partial.phases.first().expect("one phase is recorded");
+    assert_eq!(phase.duration_nanos, 5);
 }

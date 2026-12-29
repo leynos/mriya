@@ -121,9 +121,8 @@ fn a_stop_during_a_phase_cleans_up_once(
     };
     let before = Instant::now();
 
-    let error = match run_controlled(&context, runner, control.clone()) {
-        Ok(_) => anyhow::bail!("a stopped phase must not complete the run"),
-        Err(error) => error,
+    let Err(error) = run_controlled(&context, runner, control.clone()) else {
+        anyhow::bail!("a stopped phase must not complete the run");
     };
 
     ensure!(error.stop_reason() == Some(reason), "{error:?}");
@@ -163,9 +162,8 @@ fn a_stop_during_teardown_retains_the_first_status(
         .backend
         .stop_during_cleanup(control.clone(), StopReason::Terminated);
 
-    let error = match run_controlled(&context, context.runner.clone(), control) {
-        Ok(_) => anyhow::bail!("a stop during teardown must be reported"),
-        Err(error) => error,
+    let Err(error) = run_controlled(&context, context.runner.clone(), control) else {
+        anyhow::bail!("a stop during teardown must be reported");
     };
 
     ensure!(error.stop_reason() == Some(StopReason::Terminated));
@@ -200,9 +198,8 @@ fn a_deadline_before_allocation_makes_no_provider_calls(
     let context = run_context_result?;
     let control = RunControl::with_deadline(past_deadline());
 
-    let error = match run_controlled(&context, context.runner.clone(), control) {
-        Ok(_) => anyhow::bail!("an expired deadline must stop the run"),
-        Err(error) => error,
+    let Err(error) = run_controlled(&context, context.runner.clone(), control) else {
+        anyhow::bail!("an expired deadline must stop the run");
     };
 
     ensure!(error.stop_reason() == Some(StopReason::TimedOut));
@@ -289,7 +286,7 @@ fn a_run_deadline_before_cloud_init_reports_the_run_timeout(
         control: control.clone(),
     };
 
-    let error = match run_controlled_cloud_init(
+    let Err(error) = run_controlled_cloud_init(
         &context,
         control,
         Box::new(observer),
@@ -297,9 +294,8 @@ fn a_run_deadline_before_cloud_init_reports_the_run_timeout(
             poll_interval: Duration::from_millis(1),
             wait_timeout: Duration::from_secs(60),
         },
-    ) {
-        Ok(_) => anyhow::bail!("an expired run deadline must fail the cloud-init wait"),
-        Err(error) => error,
+    ) else {
+        anyhow::bail!("an expired run deadline must fail the cloud-init wait");
     };
 
     ensure!(
@@ -333,7 +329,7 @@ fn a_cloud_init_budget_expiry_reports_a_provisioning_timeout(
     }
     let control = RunControl::new();
 
-    let error = match run_controlled_cloud_init(
+    let Err(error) = run_controlled_cloud_init(
         &context,
         control,
         Box::new(mriya::bench::observe::NoopObserver),
@@ -341,9 +337,8 @@ fn a_cloud_init_budget_expiry_reports_a_provisioning_timeout(
             poll_interval: Duration::from_millis(1),
             wait_timeout: Duration::from_millis(20),
         },
-    ) {
-        Ok(_) => anyhow::bail!("a slow cloud-init must fail the wait"),
-        Err(error) => error,
+    ) else {
+        anyhow::bail!("a slow cloud-init must fail the wait");
     };
 
     ensure!(
@@ -363,9 +358,8 @@ fn a_stopped_backend_readiness_reports_the_stop_and_cleans_up(
     context.backend.stop_on_wait();
     let control = RunControl::new();
 
-    let error = match run_controlled(&context, context.runner.clone(), control) {
-        Ok(_) => anyhow::bail!("a stopped readiness wait must not complete the run"),
-        Err(error) => error,
+    let Err(error) = run_controlled(&context, context.runner.clone(), control) else {
+        anyhow::bail!("a stopped readiness wait must not complete the run");
     };
 
     ensure!(

@@ -71,7 +71,7 @@ async fn stopped_waits_for_a_requested_stop() {
 #[test]
 fn stopped_after_pending_wakes_the_waiter() {
     let control = RunControl::new();
-    let mut waiter = Box::pin(control.stopped());
+    let mut waiter = std::pin::pin!(control.stopped());
     let mut context = Context::from_waker(Waker::noop());
 
     assert!(
@@ -210,7 +210,7 @@ fn remaining_reports_none_without_a_deadline_and_saturates_at_zero() {
     let past = RunControl::with_deadline(past_deadline());
     let remaining = past.remaining();
     assert_eq!(remaining, Some(Duration::ZERO));
-    assert!(past.poll_stop() == Some(StopReason::TimedOut));
+    assert_eq!(past.poll_stop(), Some(StopReason::TimedOut));
 }
 
 #[test]

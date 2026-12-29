@@ -28,32 +28,40 @@ use super::{
     },
 };
 
-/// Routes one request against the fake state.
-pub(super) fn route(state: &Arc<Mutex<FakeState>>, request: &Request) -> Response {
-    let mut locked = state.lock().unwrap_or_else(PoisonError::into_inner);
+/// Records one request and any tag update it carries.
+fn record_request(locked: &mut FakeState, request: &Request) {
     locked.record(&request.method, &request.path);
     locked.recorded_bodies.push(RecordedRequest {
         method: request.method.clone(),
         path: request.path.clone(),
         body: request.body.clone(),
     });
-    if request.method == "PATCH"
-        && let Some(tags) = request
-            .body
-            .get("tags")
-            .and_then(serde_json::Value::as_array)
-    {
-        let tags = tags
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .collect();
-        locked.tag_updates.push(TagUpdate {
-            method: request.method.clone(),
-            path: request.path.clone(),
-            tags,
-        });
+    if request.method != "PATCH" {
+        return;
     }
+    let Some(tags) = request
+        .body
+        .get("tags")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return;
+    };
+    let collected = tags
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    locked.tag_updates.push(TagUpdate {
+        method: request.method.clone(),
+        path: request.path.clone(),
+        tags: collected,
+    });
+}
+
+/// Routes one request against the fake state.
+pub(super) fn route(state: &Arc<Mutex<FakeState>>, request: &Request) -> Response {
+    let mut locked = state.lock().unwrap_or_else(PoisonError::into_inner);
+    record_request(&mut locked, request);
     let segments = request
         .path
         .trim_start_matches('/')

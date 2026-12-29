@@ -140,7 +140,7 @@ fn prepared_attempt_new_reports_an_unknown_workload() {
         "{}",
         error.reason
     );
-    assert!(error.resource_ids.is_empty());
+    assert!(error.resource_ids.is_empty(), "{error:?}");
     assert!(!error.allocation_uncertain);
 }
 
@@ -200,14 +200,14 @@ fn prepared_attempt_finish_requires_probe_output() {
     };
 
     assert_eq!(error.reason, "the pre-workload probe produced no output");
-    assert!(error.resource_ids.is_empty());
+    assert!(error.resource_ids.is_empty(), "{error:?}");
     assert!(error.partial.is_none());
 }
 
 #[test]
-fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement() -> Result<(), String>
-{
-    let (_temporary, source, _handle, tree) = repository()?;
+fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement() {
+    let (_temporary, source, _handle, tree) =
+        repository().expect("the temporary repository builds");
     let attempt = attempt("cold-build");
     let request = request();
     let observer = RecordingObserver::default();
@@ -231,9 +231,14 @@ fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement() 
         request: &request,
     };
 
-    let measurement = prepared(source, tree.clone(), "rsync")
-        .finish(observed(Some("probe"), Some(3)), 123, &seams)
-        .map_err(|failure| failure.reason)?;
+    let measurement = match prepared(source, tree.clone(), "rsync").finish(
+        observed(Some("probe"), Some(3)),
+        123,
+        &seams,
+    ) {
+        Ok(measurement) => measurement,
+        Err(failure) => panic!("{}", failure.reason),
+    };
 
     assert_eq!(measurement.tree, tree);
     assert_eq!(measurement.total_nanos, 123);
@@ -241,15 +246,14 @@ fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement() 
     assert_eq!(measurement.output.exit_code, Some(3));
     assert_eq!(measurement.observations.len(), 1);
     assert_eq!(measurement.resource_ids, vec![String::from("srv-1")]);
-    Ok(())
 }
 
 #[test]
-fn prepared_attempt_finish_reports_a_changed_tree_as_a_measured_failure() -> Result<(), String> {
-    let (_temporary, source, handle, tree) = repository()?;
+fn prepared_attempt_finish_reports_a_changed_tree_as_a_measured_failure() {
+    let (_temporary, source, handle, tree) = repository().expect("the temporary repository builds");
     handle
         .write("README.md", "changed")
-        .map_err(|error| error.to_string())?;
+        .expect("the changed README writes");
     let attempt = attempt("cold-build");
     let request = request();
     let observer = RecordingObserver::default();
@@ -283,12 +287,12 @@ fn prepared_attempt_finish_reports_a_changed_tree_as_a_measured_failure() -> Res
     assert!(!failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
     assert_eq!(partial.reason, failure.reason);
-    Ok(())
 }
 
 #[test]
-fn prepared_attempt_finish_reports_an_unpinnable_tree_as_uncertain() -> Result<(), String> {
-    let (_temporary, source, _handle, tree) = repository()?;
+fn prepared_attempt_finish_reports_an_unpinnable_tree_as_uncertain() {
+    let (_temporary, source, _handle, tree) =
+        repository().expect("the temporary repository builds");
     let attempt = attempt("cold-build");
     let request = request();
     let observer = RecordingObserver::default();
@@ -319,7 +323,6 @@ fn prepared_attempt_finish_reports_an_unpinnable_tree_as_uncertain() -> Result<(
     assert!(failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
     assert_eq!(partial.reason, failure.reason);
-    Ok(())
 }
 
 #[test]
@@ -327,11 +330,16 @@ fn attempt_deadline_rejects_a_lifetime_beyond_the_representable_range() {
     let start = Instant::now();
     let mut low = Duration::ZERO;
     let mut high = Duration::from_secs(u64::MAX);
-    let far = if let Some(far) = start.checked_add(high) {
-        far
+    let far = if start.checked_add(high).is_some() {
+        start
+            .checked_add(high)
+            .expect("the largest representable instant")
     } else {
         for _ in 0..96 {
-            let mid = low + (high - low) / 2;
+            let gap = high
+                .checked_sub(low)
+                .expect("the upper bound starts above the lower bound");
+            let mid = low + gap / 2;
             if start.checked_add(mid).is_some() {
                 low = mid;
             } else {
@@ -350,6 +358,6 @@ fn attempt_deadline_rejects_a_lifetime_beyond_the_representable_range() {
         "{}",
         error.reason
     );
-    assert!(error.resource_ids.is_empty());
+    assert!(error.resource_ids.is_empty(), "{error:?}");
     assert!(error.partial.is_none());
 }

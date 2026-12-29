@@ -69,9 +69,9 @@ fn ignore_requests() -> RequestObserver { Arc::new(|_request| {}) }
 
 /// An observer that records an interrupt when the first request arrives.
 fn stop_on_first_request(control: &RunControl) -> RequestObserver {
-    let control = control.clone();
+    let owned = control.clone();
     Arc::new(move |_request| {
-        let _recorded = control.request_stop(StopReason::Interrupted);
+        let _recorded = owned.request_stop(StopReason::Interrupted);
     })
 }
 

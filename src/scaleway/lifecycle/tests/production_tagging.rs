@@ -28,11 +28,11 @@ use crate::{
 
 /// Builds a fixed production identity for the tagging tests.
 fn identity() -> Result<RunIdentity> {
-    Ok(RunIdentity::with_run_id(
+    RunIdentity::with_run_id(
         Uuid::from_u128(0x181),
-        UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        UNIX_EPOCH + Duration::from_hours(500_000),
     )
-    .context("the test expiry is representable")?)
+    .context("the test expiry is representable")
 }
 
 /// Builds a backend pointed at `api` with the production identity installed.

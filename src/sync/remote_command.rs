@@ -5,6 +5,8 @@
 //! into that volume. This module centralizes the string-building logic so the
 //! top-level sync module remains focused on orchestration.
 
+use std::fmt::Write as _;
+
 use shell_escape::unix::escape;
 use thiserror::Error;
 
@@ -105,7 +107,7 @@ fn cache_routing_preamble(config: &SyncConfig) -> String {
     for (key, subdir) in CACHE_EXPORTS {
         let value = format!("{mount_path}/{subdir}");
         let escaped_value = escape(value.into());
-        preamble.push_str(&format!("export {key}={}; ", escaped_value.as_ref()));
+        let _written = write!(preamble, "export {key}={}; ", escaped_value.as_ref());
     }
     preamble.push_str("fi; ");
     preamble

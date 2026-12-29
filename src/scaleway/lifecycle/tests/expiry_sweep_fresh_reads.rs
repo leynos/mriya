@@ -41,7 +41,11 @@ async fn a_standalone_block_volume_is_swept() -> Result<()> {
             .contains(&ResourceRef::block_volume("vol-block", "zone")),
         "{report:?}"
     );
-    assert!(harness.api.block_volume_ids().is_empty());
+    assert!(
+        harness.api.block_volume_ids().is_empty(),
+        "{:?}",
+        harness.api.block_volume_ids()
+    );
     Ok(())
 }
 
@@ -75,7 +79,11 @@ async fn a_standalone_instance_volume_is_swept() -> Result<()> {
             .contains(&ResourceRef::instance_volume("vol-instance", "zone")),
         "{report:?}"
     );
-    assert!(harness.api.volume_ids().is_empty());
+    assert!(
+        harness.api.volume_ids().is_empty(),
+        "{:?}",
+        harness.api.volume_ids()
+    );
     Ok(())
 }
 
@@ -99,7 +107,11 @@ async fn a_standalone_dynamic_ip_is_swept() -> Result<()> {
             .contains(&ResourceRef::public_ip("ip-standalone", "zone", true)),
         "{report:?}"
     );
-    assert!(harness.api.ip_ids().is_empty());
+    assert!(
+        harness.api.ip_ids().is_empty(),
+        "{:?}",
+        harness.api.ip_ids()
+    );
     Ok(())
 }
 
@@ -183,7 +195,11 @@ async fn a_non_dynamic_attached_address_is_skipped() -> Result<()> {
     let report = sweep_expired_runs(&harness.backend, &scope(), NOW).await;
 
     assert!(report.is_clean(), "{report:?}");
-    assert!(harness.api.server_ids().is_empty());
+    assert!(
+        harness.api.server_ids().is_empty(),
+        "{:?}",
+        harness.api.server_ids()
+    );
     assert_eq!(harness.api.ip_ids(), vec![String::from("ip-static")]);
     Ok(())
 }

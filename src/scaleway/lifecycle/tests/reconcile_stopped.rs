@@ -42,12 +42,15 @@ pub(super) fn tag() -> AllocationTag {
 }
 
 /// A server listing page carrying `servers`.
-pub(super) fn server_page(servers: serde_json::Value) -> Reply {
+pub(super) fn server_page(servers: &serde_json::Value) -> Reply {
     Reply::new(200, serde_json::json!({ "servers": servers }).to_string())
 }
 
 /// An empty server listing page.
-pub(super) fn empty_server_page() -> Reply { server_page(serde_json::json!([])) }
+pub(super) fn empty_server_page() -> Reply {
+    let empty = serde_json::json!([]);
+    server_page(&empty)
+}
 
 /// One listed server matching the run tag and scope.
 pub(super) fn listed_server(id: &str, run_tag: &str) -> serde_json::Value {
@@ -97,9 +100,8 @@ async fn run_recover(
     let tag = tag();
     let scope = scope();
     let target = recovery_target(&tag, &scope);
-    let (result, requests) = with_stub(backend, replies, async |backend| {
-        backend
-            .recover_after_stop(&run_identity, StopReason::Interrupted, &target)
+    let (result, requests) = with_stub(backend, replies, async |stub| {
+        stub.recover_after_stop(&run_identity, StopReason::Interrupted, &target)
             .await
     })
     .await?;
@@ -112,7 +114,7 @@ async fn run_recover(
 async fn a_stopped_create_adopts_the_tagged_server(backend_fixture: ScalewayBackend) -> Result<()> {
     let run_identity = identity();
     let replies = vec![
-        server_page(serde_json::json!([listed_server(
+        server_page(&serde_json::json!([listed_server(
             "srv-run",
             run_identity.run_tag()
         )])),
@@ -127,12 +129,14 @@ async fn a_stopped_create_adopts_the_tagged_server(backend_fixture: ScalewayBack
     };
     assert_eq!(server.id, "srv-run");
     assert_eq!(requests.len(), 3, "{requests:?}");
+    let listing = requests.first().expect("a listing request is recorded");
+    let re_read = requests.get(2).expect("a re-read request is recorded");
     ensure!(
-        requests[0].starts_with("GET ")
-            && requests[0].contains(&format!("tags={}", run_identity.run_tag())),
+        listing.starts_with("GET ")
+            && listing.contains(&format!("tags={}", run_identity.run_tag())),
         "the listing must filter by the exact run tag: {requests:?}"
     );
-    assert!(requests[2].contains("/servers/srv-run"), "{requests:?}");
+    assert!(re_read.contains("/servers/srv-run"), "{requests:?}");
     Ok(())
 }
 
@@ -191,7 +195,7 @@ async fn a_stopped_create_unreadable_server_is_unknown(
 ) -> Result<()> {
     let run_identity = identity();
     let replies = vec![
-        server_page(serde_json::json!([listed_server(
+        server_page(&serde_json::json!([listed_server(
             "srv-run",
             run_identity.run_tag()
         )])),
@@ -223,7 +227,7 @@ async fn a_stopped_create_re_read_mismatch_is_unknown(
 ) -> Result<()> {
     let run_identity = identity();
     let replies = vec![
-        server_page(serde_json::json!([listed_server(
+        server_page(&serde_json::json!([listed_server(
             "srv-run",
             run_identity.run_tag()
         )])),

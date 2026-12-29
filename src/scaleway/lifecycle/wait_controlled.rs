@@ -90,10 +90,9 @@ impl ScalewayBackend {
     ) -> Result<FetchOutcome, ScalewayBackendError> {
         match self.fetch_instance(handle).await {
             Ok(server) => Ok(FetchOutcome::Server(server)),
-            Err(error) => match control.poll_stop() {
-                Some(reason) => Ok(FetchOutcome::Stopped(reason)),
-                None => Err(error),
-            },
+            Err(error) => control
+                .poll_stop()
+                .map_or(Err(error), |reason| Ok(FetchOutcome::Stopped(reason))),
         }
     }
 

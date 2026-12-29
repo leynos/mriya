@@ -31,9 +31,8 @@ fn a_stop_during_the_workload_cleans_up_with_the_stop_status(
         calls: Arc::new(AtomicUsize::new(0)),
     };
 
-    let error = match run_controlled(&context, runner, control) {
-        Ok(_) => anyhow::bail!("a stopped workload must not complete the run"),
-        Err(error) => error,
+    let Err(error) = run_controlled(&context, runner, control) else {
+        anyhow::bail!("a stopped workload must not complete the run");
     };
 
     anyhow::ensure!(

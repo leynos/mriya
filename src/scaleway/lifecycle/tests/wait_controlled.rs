@@ -29,7 +29,7 @@ fn empty_list() -> Reply { Reply::new(200, String::from("{\"servers\":[]}")) }
 fn listing(state: &str, address: Option<&str>) -> Reply {
     let public_ip = address.map_or_else(
         || String::from("null"),
-        |address| format!("{{\"id\":\"ip-1\",\"address\":\"{address}\",\"dynamic\":true}}"),
+        |ip| format!("{{\"id\":\"ip-1\",\"address\":\"{ip}\",\"dynamic\":true}}"),
     );
     Reply::new(
         200,

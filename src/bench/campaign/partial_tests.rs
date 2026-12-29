@@ -130,12 +130,12 @@ fn verify_tree_accepts_an_unchanged_workspace() -> Result<(), String> {
 }
 
 #[test]
-fn verify_tree_reports_a_changed_workspace() -> Result<(), String> {
-    let (_temporary, directory, handle) = repository()?;
-    let tree = tree_pin(&directory, "rsync")?;
+fn verify_tree_reports_a_changed_workspace() {
+    let (_temporary, directory, handle) = repository().expect("the temporary repository builds");
+    let tree = tree_pin(&directory, "rsync").expect("the initial tree pins");
     handle
         .write("README.md", "changed")
-        .map_err(|error| error.to_string())?;
+        .expect("the changed README writes");
     let attempt = attempt();
 
     let failure = verify_tree(
@@ -165,13 +165,12 @@ fn verify_tree_reports_a_changed_workspace() -> Result<(), String> {
     assert!(!failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
     assert_eq!(partial.reason, "the working tree changed");
-    Ok(())
 }
 
 #[test]
-fn verify_tree_reports_an_unreadable_workspace_as_uncertain() -> Result<(), String> {
-    let (_temporary, directory, _handle) = repository()?;
-    let tree = tree_pin(&directory, "rsync")?;
+fn verify_tree_reports_an_unreadable_workspace_as_uncertain() {
+    let (_temporary, directory, _handle) = repository().expect("the temporary repository builds");
+    let tree = tree_pin(&directory, "rsync").expect("the initial tree pins");
     let attempt = attempt();
 
     let failure = verify_tree(
@@ -206,5 +205,4 @@ fn verify_tree_reports_an_unreadable_workspace_as_uncertain() -> Result<(), Stri
     assert!(failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
     assert_eq!(partial.reason, failure.reason);
-    Ok(())
 }

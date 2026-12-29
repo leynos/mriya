@@ -142,7 +142,7 @@ struct RecordParser<'a> {
 
 impl<'a> RecordParser<'a> {
     /// Starts an empty parser for `nonce`.
-    fn new(nonce: &'a str) -> Self {
+    const fn new(nonce: &'a str) -> Self {
         Self {
             nonce,
             cleaned: String::new(),

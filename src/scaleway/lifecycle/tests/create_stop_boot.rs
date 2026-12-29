@@ -23,10 +23,10 @@ use crate::{
 
 /// Observes the create POST and records a stop while the response is in flight.
 fn stop_on_create_request(control: &RunControl) -> RequestObserver {
-    let control = control.clone();
+    let owned = control.clone();
     Arc::new(move |request| {
         if request.contains("POST ") && request.contains("/servers") {
-            let _recorded = control.request_stop(StopReason::Interrupted);
+            let _recorded = owned.request_stop(StopReason::Interrupted);
         }
     })
 }

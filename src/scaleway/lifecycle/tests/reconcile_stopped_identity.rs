@@ -39,14 +39,14 @@ async fn run_reconcile_identity(
     let run_identity = identity();
     let tag = tag();
     let scope = scope();
-    let (result, requests) = with_stub(backend, replies, async |backend| {
+    let (result, requests) = with_stub(backend, replies, async |stub| {
         let target = ReconcileTarget {
             tag: &tag,
             scope: &scope,
             run_identity: Some(&run_identity),
             detail: String::from("create response lost"),
         };
-        reconcile_created_server(backend, backend, target)
+        reconcile_created_server(stub, stub, target)
             .await
             .map(|server| server.id)
     })
@@ -62,7 +62,7 @@ async fn a_run_identity_reconciliation_adopts_the_server(
 ) -> Result<()> {
     let run_identity = identity();
     let replies = vec![
-        server_page(serde_json::json!([listed_server(
+        server_page(&serde_json::json!([listed_server(
             "srv-run",
             run_identity.run_tag()
         )])),
@@ -74,8 +74,9 @@ async fn a_run_identity_reconciliation_adopts_the_server(
 
     assert_eq!(result.expect("the server should reconcile"), "srv-run");
     assert_eq!(requests.len(), 3, "{requests:?}");
+    let listing = requests.first().expect("a listing request is recorded");
     ensure!(
-        requests[0].contains(&format!("tags={}", run_identity.run_tag())),
+        listing.contains(&format!("tags={}", run_identity.run_tag())),
         "{requests:?}"
     );
     Ok(())
@@ -129,8 +130,9 @@ async fn an_active_run_with_a_closed_reconciliation_window_is_unknown(
         "{error:?}"
     );
     assert_eq!(requests.len(), 1, "{requests:?}");
+    let listing = requests.first().expect("a listing request is recorded");
     ensure!(
-        requests[0].contains(&format!("tags={}", run_identity.run_tag())),
+        listing.contains(&format!("tags={}", run_identity.run_tag())),
         "{requests:?}"
     );
     Ok(())
@@ -167,7 +169,7 @@ async fn a_run_identity_unreadable_server_is_unknown(
 ) -> Result<()> {
     let run_identity = identity();
     let replies = vec![
-        server_page(serde_json::json!([listed_server(
+        server_page(&serde_json::json!([listed_server(
             "srv-run",
             run_identity.run_tag()
         )])),
@@ -197,7 +199,7 @@ async fn a_run_identity_re_read_mismatch_is_unknown(
 ) -> Result<()> {
     let run_identity = identity();
     let replies = vec![
-        server_page(serde_json::json!([listed_server(
+        server_page(&serde_json::json!([listed_server(
             "srv-run",
             run_identity.run_tag()
         )])),

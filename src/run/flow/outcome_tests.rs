@@ -163,7 +163,8 @@ fn a_teardown_failure_keeps_the_completed_workload() {
         Some(Some(7))
     );
     assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].to_string().contains("before teardown"));
+    let warning = warnings.first().expect("one warning is recorded");
+    assert!(warning.to_string().contains("before teardown"));
 }
 
 /// A stop during a failed teardown keeps the stop reason beside the residue.

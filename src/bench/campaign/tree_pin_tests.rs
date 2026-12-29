@@ -5,10 +5,10 @@ use camino::Utf8PathBuf;
 use super::{super::ids::GitArguments, git_output_with_input};
 
 #[test]
-fn a_failing_git_command_with_stdin_reports_its_status() -> Result<(), String> {
-    let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
+fn a_failing_git_command_with_stdin_reports_its_status() {
+    let temporary = tempfile::tempdir().expect("a temporary directory");
     let directory = Utf8PathBuf::from_path_buf(temporary.path().to_path_buf())
-        .map_err(|path| path.display().to_string())?;
+        .expect("the temporary path is UTF-8");
 
     let error = git_output_with_input(
         &directory,
@@ -19,5 +19,4 @@ fn a_failing_git_command_with_stdin_reports_its_status() -> Result<(), String> {
 
     assert!(error.contains("git rev-parse --verify"), "{error}");
     assert!(error.contains("failed"), "{error}");
-    Ok(())
 }

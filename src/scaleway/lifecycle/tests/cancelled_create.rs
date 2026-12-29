@@ -147,12 +147,12 @@ async fn a_stopped_create_with_a_lost_response_is_reconciled_by_run_tag() -> Res
             .any(|cause| cause.contains("create-time root volume could not be proven")),
         "{cleanup:?}"
     );
-    let request_lines = api.lock().requests.clone();
+    let after_cleanup = api.lock().requests.clone();
     assert!(
-        !request_lines
+        !after_cleanup
             .iter()
             .any(|line| line.starts_with("DELETE ") && line.contains("/servers/")),
-        "the retained server must not be deleted: {request_lines:?}"
+        "the retained server must not be deleted: {after_cleanup:?}"
     );
     assert_eq!(
         api.server_ids(),

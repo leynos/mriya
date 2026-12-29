@@ -94,6 +94,10 @@ async fn an_owned_cache_with_matching_tags_is_deleted() -> Result<()> {
     let cache = ResourceRef::instance_volume("srv-owned-cache-cache", "zone");
     assert!(report.removed.contains(&cache), "cache kept: {report:?}");
     assert_eq!(report.removed.len(), 4, "{report:?}");
-    assert!(harness.api.volume_ids().is_empty());
+    assert!(
+        harness.api.volume_ids().is_empty(),
+        "{:?}",
+        harness.api.volume_ids()
+    );
     Ok(())
 }

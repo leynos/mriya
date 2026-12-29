@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
 use rstest::rstest;
 
 use super::{ensure_scope_matches, settle_create};
@@ -129,7 +128,7 @@ fn settle_create_marks_the_outcome_unknown_when_clearing_the_marker_fails() {
     settle_create(&ledger);
 
     assert!(ledger.has_unknown_outcome());
-    assert!(!ledger.warnings().is_empty());
+    assert!(!ledger.warnings().is_empty(), "a warning is recorded");
 }
 
 #[test]
@@ -162,7 +161,7 @@ async fn create_refuses_a_scope_mismatch_before_any_journal_write() {
     );
     assert!(ledger.pending_create().is_none());
     assert!(!ledger.has_unknown_outcome());
-    assert!(ledger.warnings().is_empty());
+    assert!(ledger.warnings().is_empty(), "{:?}", ledger.warnings());
 }
 
 #[tokio::test]
@@ -187,7 +186,7 @@ async fn create_refuses_a_stopped_run_before_any_journal_write() {
         "{error:?}"
     );
     assert!(ledger.pending_create().is_none());
-    assert!(ledger.warnings().is_empty());
+    assert!(ledger.warnings().is_empty(), "{:?}", ledger.warnings());
 }
 
 #[tokio::test]
@@ -205,7 +204,7 @@ async fn wait_for_ready_controlled_wrapper_returns_a_pre_recorded_stop() {
 }
 
 #[tokio::test]
-async fn cleanup_until_wrapper_reports_a_clean_empty_ledger() -> Result<()> {
+async fn cleanup_until_wrapper_reports_a_clean_empty_ledger() {
     let backend = offline_backend();
     let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
 
@@ -220,7 +219,6 @@ async fn cleanup_until_wrapper_reports_a_clean_empty_ledger() -> Result<()> {
     assert!(report.removed.is_empty(), "{report:?}");
     assert!(report.preserved.is_empty(), "{report:?}");
     assert!(report.warnings.is_empty(), "{report:?}");
-    Ok(())
 }
 
 #[test]
@@ -255,7 +253,7 @@ async fn create_volume_refuses_a_scope_mismatch() {
 }
 
 #[tokio::test]
-async fn destroy_reports_an_unverified_teardown_when_the_delete_fails() -> Result<()> {
+async fn destroy_reports_an_unverified_teardown_when_the_delete_fails() {
     let sink = Arc::new(RecordingSink::default());
     let backend = offline_backend().with_lifecycle_sink(sink.clone());
 
@@ -280,7 +278,6 @@ async fn destroy_reports_an_unverified_teardown_when_the_delete_fails() -> Resul
             .any(|event| matches!(event, LifecycleEvent::TeardownUnverified { .. })),
         "{events:?}"
     );
-    Ok(())
 }
 
 #[rstest]

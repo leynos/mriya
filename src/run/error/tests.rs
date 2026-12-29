@@ -164,8 +164,11 @@ fn warnings_and_completion_descriptions_render_their_status() {
         pre_stdout: None,
         post_stdout: None,
     };
-    let rendered = super::describe_completion(Some(&terminated));
-    assert!(rendered.contains("without an exit status"), "{rendered}");
+    let rendered_terminated = super::describe_completion(Some(&terminated));
+    assert!(
+        rendered_terminated.contains("without an exit status"),
+        "{rendered_terminated}"
+    );
 }
 
 #[rstest]

@@ -298,7 +298,7 @@ fn a_sweep_excludes_the_configured_volume() {
 fn pre_sweep_and_clean_teardown_use_the_sweep() {
     let (_temporary, driver) = driver_with_scw(CLEAN_SWEEP_SCRIPT);
     let pre = driver.pre_sweep("campaign").expect("pre-sweep succeeds");
-    assert!(pre.residual_ids.is_empty());
+    assert!(pre.residual_ids.is_empty(), "{pre:?}");
     let attempt = test_attempt();
     let run = fixture_run();
     let report = driver
@@ -352,6 +352,6 @@ fn run_attempt_rejects_an_unknown_workload_before_allocating() {
         "{}",
         failure.reason
     );
-    assert!(failure.resource_ids.is_empty());
+    assert!(failure.resource_ids.is_empty(), "{failure:?}");
     assert!(!failure.allocation_uncertain);
 }

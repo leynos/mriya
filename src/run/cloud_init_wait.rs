@@ -59,7 +59,7 @@ where
         while Instant::now() <= deadline {
             check_cancelled(cancellation)?;
             if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
-                return Err(stop_failure(reason, String::new()));
+                return Err(stop_failure(reason, ""));
             }
             if self.probe_cloud_init(networking, &command, deadline)? {
                 return Ok(());
@@ -73,7 +73,7 @@ where
         }
 
         if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
-            return Err(stop_failure(reason, String::new()));
+            return Err(stop_failure(reason, ""));
         }
         Err(self.cloud_init_timeout_error(""))
     }
@@ -93,7 +93,7 @@ where
             return control
                 .sleep(pause)
                 .await
-                .map_or(Ok(()), |reason| Err(stop_failure(reason, String::new())));
+                .map_or(Ok(()), |reason| Err(stop_failure(reason, "")));
         }
         tokio::select! {
             () = sleep(pause) => Ok(()),
@@ -162,7 +162,7 @@ where
             Ok(output) => Ok(matches!(output.exit_code, Some(0))),
             Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
                 if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
-                    return Err(stop_failure(reason, stop_note));
+                    return Err(stop_failure(reason, &stop_note));
                 }
                 Err(self.cloud_init_timeout_error(&stop_note))
             }
@@ -180,7 +180,7 @@ where
 /// Builds the stop failure reported when the run ended during the wait.
 fn stop_failure<E: std::error::Error + 'static>(
     reason: StopReason,
-    stop_note: String,
+    stop_note: &str,
 ) -> StepFailure<E> {
     StepFailure::Error(RunError::Stopped {
         reason,

@@ -118,21 +118,21 @@ impl<R: CommandRunner> Syncer<R> {
         call: &ControlledCall<'_, E>,
     ) -> Result<(), SyncError> {
         let invocation = ControlledInvocation::new(call.control, &self.config.rsync_bin, call.env);
-        let call = &invocation;
-        stop_error_if_stopped(call.control, call.program)?;
-        let args = self.build_rsync_args(source, destination, call.env)?;
+        let active = &invocation;
+        stop_error_if_stopped(active.control, active.program)?;
+        let args = self.build_rsync_args(source, destination, active.env)?;
         let output = self
             .runner
             .run_controlled(
                 &ControlledCommand {
                     program: &self.config.rsync_bin,
                     args: &args,
-                    deadline: call.control.deadline(),
+                    deadline: active.control.deadline(),
                 },
-                call.control,
+                active.control,
             )
-            .map_err(|error| classify_runner_error(call.control, call.program, error))?;
-        stop_error_if_stopped(call.control, call.program)?;
+            .map_err(|error| classify_runner_error(active.control, active.program, error))?;
+        stop_error_if_stopped(active.control, active.program)?;
         if output.is_success() {
             return Ok(());
         }

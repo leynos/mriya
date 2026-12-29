@@ -46,7 +46,7 @@ fn builders_install_identity_control_client_and_bases() {
     assert_eq!(
         backend
             .run_control()
-            .and_then(|installed| installed.stop_reason()),
+            .and_then(crate::run_control::RunControl::stop_reason),
         Some(crate::run_control::StopReason::Interrupted)
     );
 }

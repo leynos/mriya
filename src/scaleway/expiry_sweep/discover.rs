@@ -46,43 +46,37 @@ pub(super) struct ZoneDiscovery<'a> {
 }
 
 impl ZoneDiscovery<'_> {
-    /// Lists each resource family in the zone and records expired candidates.
-    pub(super) async fn run(&mut self) {
-        let query = ListQuery {
+    /// Returns the unfiltered listing query for this zone and project.
+    const fn query(&self) -> ListQuery<'_> {
+        ListQuery {
             zone: self.zone,
             project_id: self.project_id,
             tag: None,
-        };
-        let servers = self.backend.list_servers(query).await;
+        }
+    }
+
+    /// Lists each resource family in the zone and records expired candidates.
+    pub(super) async fn run(&mut self) {
+        let servers = self.backend.list_servers(self.query()).await;
         self.record_scoped(ScopedListing {
             label: "servers",
             accept: |_| true,
             family: Family::Servers,
             listed: servers,
         });
-        let query = ListQuery {
-            zone: self.zone,
-            project_id: self.project_id,
-            tag: None,
-        };
-        let volumes = self.backend.list_instance_volumes(query).await;
+        let instance_volumes = self.backend.list_instance_volumes(self.query()).await;
         self.record_scoped(ScopedListing {
             label: "instance volumes",
             accept: |_| true,
             family: Family::InstanceVolumes,
-            listed: volumes,
+            listed: instance_volumes,
         });
-        let query = ListQuery {
-            zone: self.zone,
-            project_id: self.project_id,
-            tag: None,
-        };
-        let volumes = self.backend.list_block_volumes(query).await;
+        let block_volumes = self.backend.list_block_volumes(self.query()).await;
         self.record_scoped(ScopedListing {
             label: "block volumes",
             accept: |_| true,
             family: Family::BlockVolumes,
-            listed: volumes,
+            listed: block_volumes,
         });
         let ips: Result<Vec<PublicIpModel>, ScalewayBackendError> =
             self.backend.list_ips(self.zone, self.project_id).await;

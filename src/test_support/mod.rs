@@ -223,7 +223,7 @@ impl ScriptedRunner {
         }
 
         let response = self.next_response(program)?;
-        Ok(self.finish_response(args, response))
+        Ok(finish_response(args, response))
     }
 
     /// Pops the next scripted response, reporting a script underrun as a
@@ -236,24 +236,21 @@ impl ScriptedRunner {
             })
         })
     }
+}
 
-    /// Wraps a non-raw workload response in the completion record when the
-    /// invocation carries the protocol nonce.
-    fn finish_response(
-        &self,
-        args: &[std::ffi::OsString],
-        response: ScriptedResponse,
-    ) -> crate::sync::CommandOutput {
-        let nonce = args
-            .last()
-            .and_then(|arg| arg.to_str())
-            .and_then(crate::sync::extract_completion_nonce);
-        match nonce {
-            Some(found_nonce) if !response.raw => {
-                wrap_scripted_workload(response.output, &found_nonce)
-            }
-            _ => response.output,
-        }
+/// Wraps a non-raw workload response in the completion record when the
+/// invocation carries the protocol nonce.
+fn finish_response(
+    args: &[std::ffi::OsString],
+    response: ScriptedResponse,
+) -> crate::sync::CommandOutput {
+    let nonce = args
+        .last()
+        .and_then(|arg| arg.to_str())
+        .and_then(crate::sync::extract_completion_nonce);
+    match nonce {
+        Some(found_nonce) if !response.raw => wrap_scripted_workload(response.output, &found_nonce),
+        _ => response.output,
     }
 }
 

@@ -101,7 +101,7 @@ impl<R: CommandRunner> Syncer<R> {
                 gate_started,
                 outcome: &mut outcome,
             };
-            match self.after_probe(probe, &mut probe_context)? {
+            match classify_probe(probe, &mut probe_context)? {
                 ProbeStep::Ready => return Ok(()),
                 ProbeStep::Stop { reason, stop_note } => {
                     return Err(GateError::Stopped { reason, stop_note });
@@ -132,52 +132,6 @@ impl<R: CommandRunner> Syncer<R> {
         ))
     }
 
-    /// Classifies one probe result into the gate's next step.
-    fn after_probe(
-        &self,
-        probe: Result<RemoteCommandOutput, SyncError>,
-        context: &mut ProbeContext<'_>,
-    ) -> Result<ProbeStep, GateError> {
-        let deadline = context.deadline;
-        let control = context.control;
-        let gate_started = context.gate_started;
-        let outcome = &mut *context.outcome;
-        match probe {
-            // A runner that ignores the per-call deadline can still return
-            // success after the gate's budget is spent. That is a timeout, not
-            // readiness within the deadline, so remote work must not start.
-            Ok(output)
-                if output.exit_code == Some(0) && next_attempt_deadline(deadline).is_some() =>
-            {
-                Ok(
-                    stopped(control).map_or(ProbeStep::Ready, |reason| ProbeStep::Stop {
-                        reason,
-                        stop_note: String::new(),
-                    }),
-                )
-            }
-            Ok(output) if output.exit_code == Some(0) => Ok(ProbeStep::DeadlineReached),
-            Ok(output) => {
-                outcome.last_probe = Some(ProbeFailure::from_output(&output));
-                Ok(ProbeStep::Continue)
-            }
-            Err(SyncError::Cancelled {
-                reason, stop_note, ..
-            }) => Ok(ProbeStep::Stop { reason, stop_note }),
-            Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
-                // Keep the runner's cleanup warning: the group could not be
-                // signalled, so descendants may remain alive.
-                outcome.cleanup_warning = stop_note;
-                Ok(ProbeStep::DeadlineReached)
-            }
-            Err(source) => Err(GateError::Readiness(SshReadinessError::Command {
-                attempts: outcome.attempts,
-                elapsed: gate_started.elapsed(),
-                source,
-            })),
-        }
-    }
-
     /// Builds the readiness target from the configured identity.
     fn readiness_target<E: Env + ?Sized>(
         &self,
@@ -199,6 +153,49 @@ impl<R: CommandRunner> Syncer<R> {
             identity,
             timeout: policy.timeout(),
         })
+    }
+}
+
+/// Classifies one probe result into the gate's next step.
+fn classify_probe(
+    probe: Result<RemoteCommandOutput, SyncError>,
+    context: &mut ProbeContext<'_>,
+) -> Result<ProbeStep, GateError> {
+    let deadline = context.deadline;
+    let control = context.control;
+    let gate_started = context.gate_started;
+    let outcome = &mut *context.outcome;
+    match probe {
+        // A runner that ignores the per-call deadline can still return
+        // success after the gate's budget is spent. That is a timeout, not
+        // readiness within the deadline, so remote work must not start.
+        Ok(output) if output.exit_code == Some(0) && next_attempt_deadline(deadline).is_some() => {
+            Ok(
+                stopped(control).map_or(ProbeStep::Ready, |reason| ProbeStep::Stop {
+                    reason,
+                    stop_note: String::new(),
+                }),
+            )
+        }
+        Ok(output) if output.exit_code == Some(0) => Ok(ProbeStep::DeadlineReached),
+        Ok(output) => {
+            outcome.last_probe = Some(ProbeFailure::from_output(&output));
+            Ok(ProbeStep::Continue)
+        }
+        Err(SyncError::Cancelled {
+            reason, stop_note, ..
+        }) => Ok(ProbeStep::Stop { reason, stop_note }),
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
+            // Keep the runner's cleanup warning: the group could not be
+            // signalled, so descendants may remain alive.
+            outcome.cleanup_warning = stop_note;
+            Ok(ProbeStep::DeadlineReached)
+        }
+        Err(source) => Err(GateError::Readiness(SshReadinessError::Command {
+            attempts: outcome.attempts,
+            elapsed: gate_started.elapsed(),
+            source,
+        })),
     }
 }
 

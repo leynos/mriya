@@ -82,7 +82,7 @@ where
         control,
     } = inputs;
     if let Some(reason) = control.and_then(RunControl::poll_stop) {
-        return Err(stopped(reason, String::new()));
+        return Err(stopped(reason, ""));
     }
     let started = tokio::time::Instant::now();
     let budget = readiness.budget();
@@ -128,11 +128,11 @@ where
         .await
     {
         Ok(ReadinessWait::Ready(networking)) => Ok(networking),
-        Ok(ReadinessWait::Stopped(reason)) => Err(stopped(reason, String::new())),
+        Ok(ReadinessWait::Stopped(reason)) => Err(stopped(reason, "")),
         Ok(ReadinessWait::TimedOut) => Err(budget_timeout(budget)),
         Err(source) => {
             if let Some(reason) = run_control.poll_stop() {
-                return Err(stopped(reason, String::new()));
+                return Err(stopped(reason, ""));
             }
             Err(backend_failure(source))
         }
@@ -140,7 +140,7 @@ where
 }
 
 /// Builds the stop outcome for `reason`.
-fn stopped<BackendError>(reason: StopReason, stop_note: String) -> BootstrapStop<BackendError> {
+fn stopped<BackendError>(reason: StopReason, stop_note: &str) -> BootstrapStop<BackendError> {
     BootstrapStop {
         message: format!("readiness wait stopped because the run was {reason}{stop_note}"),
         failure: BootstrapFailure::Stopped { reason },

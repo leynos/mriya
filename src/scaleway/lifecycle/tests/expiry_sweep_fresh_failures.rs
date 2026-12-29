@@ -54,7 +54,11 @@ async fn missing_attached_address_read_keeps_the_server_clean() -> Result<()> {
     let report = sweep_expired_runs(&harness.backend, &scope(), NOW).await;
 
     assert!(report.is_clean(), "{report:?}");
-    assert!(harness.api.server_ids().is_empty());
+    assert!(
+        harness.api.server_ids().is_empty(),
+        "{:?}",
+        harness.api.server_ids()
+    );
     Ok(())
 }
 
