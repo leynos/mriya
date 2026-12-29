@@ -22,6 +22,16 @@ fn json_tagged_resources(items: &[(&str, &str, &[&str])]) -> String {
 }
 
 /// Produces a minimal JSON payload matching `scw instance server list -o json`.
+///
+/// # Parameters
+///
+/// - `servers`: triples of `(id, zone, tags)`, where `id` and `zone` are inserted without JSON
+///   escaping and `tags` are rendered as a JSON string array. Quotes, backslashes, or JSON control
+///   characters in any value produce invalid JSON.
+///
+/// # Returns
+///
+/// A JSON object with `servers` and `total_count` fields.
 #[must_use]
 pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
     let items = json_tagged_resources(servers);
@@ -32,6 +42,16 @@ pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
 }
 
 /// Produces a minimal JSON payload matching `scw block volume list -o json`.
+///
+/// # Parameters
+///
+/// - `volumes`: triples of `(id, zone, tags)`, where `id` and `zone` are inserted without JSON
+///   escaping and `tags` are rendered as a JSON string array. Quotes, backslashes, or JSON control
+///   characters in any value produce invalid JSON.
+///
+/// # Returns
+///
+/// A JSON object with `volumes` and `total_count` fields.
 #[must_use]
 pub fn json_volumes(volumes: &[(&str, &str, &[&str])]) -> String {
     let items = json_tagged_resources(volumes);

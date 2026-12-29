@@ -6,11 +6,9 @@
 //! order, with a one-hour default. Validation happens before the binary
 //! contacts a provider, so a zero or unrepresentable value costs nothing.
 
-use std::{
-    ffi::OsString,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
+use mockable::{DefaultEnv, Env};
 use ortho_config::{ConfigDiscovery, SharedEnvSource, process_env_source};
 use thiserror::Error;
 
@@ -50,6 +48,14 @@ impl RunTimeout {
     /// Rejects zero and any value that cannot be represented as an instant
     /// offset, so a deadline can always be computed.
     ///
+    /// # Parameters
+    ///
+    /// - `seconds`: positive number of seconds the run may spend.
+    ///
+    /// # Returns
+    ///
+    /// A validated timeout carrying that duration.
+    ///
     /// # Errors
     ///
     /// Returns [`RunTimeoutError::Zero`] for zero and
@@ -77,6 +83,10 @@ impl RunTimeout {
     }
 
     /// Returns the default one-hour timeout.
+    ///
+    /// # Returns
+    ///
+    /// A timeout of one hour.
     #[must_use]
     pub const fn default_timeout() -> Self {
         Self {
@@ -85,11 +95,23 @@ impl RunTimeout {
     }
 
     /// Returns the validated duration.
+    ///
+    /// # Returns
+    ///
+    /// The validated timeout as a standard duration.
     #[must_use]
     pub const fn as_duration(self) -> Duration { self.duration }
 
     /// Returns the absolute deadline `now + timeout`, failing when the sum
     /// cannot be represented.
+    ///
+    /// # Parameters
+    ///
+    /// - `now`: starting instant to advance by this timeout.
+    ///
+    /// # Returns
+    ///
+    /// The absolute deadline `now + timeout`.
     ///
     /// # Errors
     ///
@@ -130,8 +152,19 @@ pub enum RunTimeoutError {
 /// Resolves the run timeout from the CLI value, environment, and selected
 /// configuration file, in that order of precedence.
 ///
-/// The file setting is `[run].timeout_seconds`; root-level keys and other
-/// tables are ignored. The default is one hour.
+/// The named environment read uses `env`, while configuration-file discovery
+/// still consumes `discovery_env`. The file setting is `[run].timeout_seconds`;
+/// root-level keys and other tables are ignored. The default is one hour.
+///
+/// # Parameters
+///
+/// - `cli_timeout`: optional `--timeout-seconds` value; wins when present.
+/// - `env`: environment source for `MRIYA_RUN_TIMEOUT_SECONDS`.
+/// - `discovery_env`: environment source used by configuration discovery.
+///
+/// # Returns
+///
+/// The validated timeout to apply to the run.
 ///
 /// # Errors
 ///
@@ -146,22 +179,33 @@ pub enum RunTimeoutError {
 /// use mriya::RunTimeout;
 /// use ortho_config::MapEnv;
 ///
-/// let env = Arc::new(MapEnv::new().with_var("MRIYA_RUN_TIMEOUT_SECONDS", "120"));
-/// let timeout = mriya::load_run_timeout(None, env).expect("the value is valid");
+/// let discovery = Arc::new(MapEnv::new());
+/// let timeout = mriya::load_run_timeout(Some("120"), &mockable::DefaultEnv, discovery)
+///     .expect("the value is valid");
 /// assert_eq!(timeout.as_duration().as_secs(), 120);
 /// ```
 pub fn load_run_timeout(
     cli_timeout: Option<&str>,
-    env: SharedEnvSource,
+    env: &impl Env,
+    discovery_env: SharedEnvSource,
 ) -> Result<RunTimeout, RunTimeoutError> {
     if let Some(value) = cli_timeout {
         return parse_supplied_timeout(RUN_TIMEOUT_FLAG, value);
     }
 
-    if let Some(value) = env.get(RUN_TIMEOUT_ENV)
-        && let Some(parsed) = parse_optional_timeout(RUN_TIMEOUT_ENV, &value)?
-    {
-        return Ok(parsed);
+    match env.raw(RUN_TIMEOUT_ENV) {
+        Ok(value) => {
+            if let Some(parsed) = parse_optional_timeout(RUN_TIMEOUT_ENV, &value)? {
+                return Ok(parsed);
+            }
+        }
+        Err(std::env::VarError::NotPresent) => {}
+        Err(std::env::VarError::NotUnicode(value)) => {
+            return Err(RunTimeoutError::InvalidValue {
+                origin: RUN_TIMEOUT_ENV,
+                value: value.to_string_lossy().into_owned(),
+            });
+        }
     }
 
     let discovery = ConfigDiscovery::builder(APP_NAME)
@@ -169,7 +213,7 @@ pub fn load_run_timeout(
         .config_file_name(CONFIG_FILE_NAME)
         .dotfile_name(DOTFILE_NAME)
         .project_file_name(PROJECT_FILE_NAME)
-        .env_source(env)
+        .env_source(discovery_env)
         .build();
     if let Some(seconds) = file_timeout_seconds(&discovery)? {
         return RunTimeout::from_seconds(seconds);
@@ -180,13 +224,24 @@ pub fn load_run_timeout(
 
 /// Resolves the run timeout using the process environment.
 ///
+/// Reads `MRIYA_RUN_TIMEOUT_SECONDS` and discovery settings through
+/// [`DefaultEnv`] and the process environment source.
+///
+/// # Parameters
+///
+/// - `cli_timeout`: optional `--timeout-seconds` value; wins when present.
+///
+/// # Returns
+///
+/// The validated timeout to apply to the run.
+///
 /// # Errors
 ///
 /// Returns the same failures as [`load_run_timeout`].
 pub fn load_run_timeout_from_process(
     cli_timeout: Option<&str>,
 ) -> Result<RunTimeout, RunTimeoutError> {
-    load_run_timeout(cli_timeout, process_env_source())
+    load_run_timeout(cli_timeout, &DefaultEnv, process_env_source())
 }
 
 /// Parses a required timeout value from `source`.
@@ -207,18 +262,12 @@ fn parse_supplied_timeout(
 /// Parses an optional timeout value; blank values count as unset.
 fn parse_optional_timeout(
     source: &'static str,
-    value: &OsString,
+    value: &str,
 ) -> Result<Option<RunTimeout>, RunTimeoutError> {
-    let Some(text) = value.to_str() else {
-        return Err(RunTimeoutError::InvalidValue {
-            origin: source,
-            value: value.to_string_lossy().into_owned(),
-        });
-    };
-    if text.trim().is_empty() {
+    if value.trim().is_empty() {
         return Ok(None);
     }
-    parse_supplied_timeout(source, text).map(Some)
+    parse_supplied_timeout(source, value).map(Some)
 }
 
 /// Reads `[run].timeout_seconds` from the selected configuration file.
@@ -254,125 +303,5 @@ fn file_timeout_seconds(discovery: &ConfigDiscovery) -> Result<Option<u64>, RunT
 }
 
 #[cfg(test)]
-mod tests {
-    //! Unit tests for timeout validation and precedence.
-
-    use std::sync::Arc;
-
-    use camino::Utf8PathBuf;
-    use cap_std::{ambient_authority, fs_utf8::Dir};
-    use ortho_config::MapEnv;
-    use tempfile::TempDir;
-
-    use super::*;
-
-    /// Builds an isolated environment and working directory.
-    fn fixture(vars: &[(&str, &str)]) -> (TempDir, SharedEnvSource) {
-        let temp = TempDir::new().expect("tempdir");
-        let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf()).expect("utf8 tempdir");
-        let home = root.join("home");
-        Dir::create_ambient_dir_all(&home, ambient_authority()).expect("create home");
-        let mut map = MapEnv::new().with_current_dir(root.as_std_path());
-        map = map.with_var("HOME", home.as_str());
-        map = map.with_var("XDG_CONFIG_HOME", home.as_str());
-        map = map.with_var("XDG_CONFIG_DIRS", home.as_str());
-        map = map.with_var("MRIYA_CONFIG_PATH", "");
-        for (key, value) in vars {
-            map = map.with_var(*key, *value);
-        }
-        (temp, Arc::new(map))
-    }
-
-    /// Writes a file into the fixture root.
-    fn write(root: &TempDir, name: &str, contents: &str) {
-        let path =
-            Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 tempdir path");
-        let dir = Dir::open_ambient_dir(path, ambient_authority()).expect("open root");
-        dir.write(name, contents).expect("write file");
-    }
-
-    #[test]
-    fn default_timeout_is_one_hour() {
-        let (_temp, env) = fixture(&[]);
-        let timeout = load_run_timeout(None, env).expect("default is valid");
-        assert_eq!(timeout.as_duration().as_secs(), 3600);
-    }
-
-    #[test]
-    fn file_section_supplies_timeout() {
-        let (temp, env) = fixture(&[]);
-        write(&temp, "mriya.toml", "[run]\ntimeout_seconds = 90\n");
-        let timeout = load_run_timeout(None, env).expect("file value is valid");
-        assert_eq!(timeout.as_duration().as_secs(), 90);
-    }
-
-    #[test]
-    fn root_level_timeout_key_is_ignored() {
-        let (temp, env) = fixture(&[]);
-        write(&temp, "mriya.toml", "timeout_seconds = 90\n");
-        let timeout = load_run_timeout(None, env).expect("root key is ignored");
-        assert_eq!(timeout.as_duration().as_secs(), 3600);
-    }
-
-    #[test]
-    fn environment_overrides_file() {
-        let (temp, env) = fixture(&[("MRIYA_RUN_TIMEOUT_SECONDS", "120")]);
-        write(&temp, "mriya.toml", "[run]\ntimeout_seconds = 90\n");
-        let timeout = load_run_timeout(None, env).expect("env wins");
-        assert_eq!(timeout.as_duration().as_secs(), 120);
-    }
-
-    #[test]
-    fn cli_overrides_environment() {
-        let (temp, env) = fixture(&[("MRIYA_RUN_TIMEOUT_SECONDS", "120")]);
-        write(&temp, "mriya.toml", "[run]\ntimeout_seconds = 90\n");
-        let timeout = load_run_timeout(Some("45"), env).expect("cli wins");
-        assert_eq!(timeout.as_duration().as_secs(), 45);
-    }
-
-    #[test]
-    fn zero_and_unparsable_values_are_rejected() {
-        assert_eq!(RunTimeout::from_seconds(0), Err(RunTimeoutError::Zero));
-        assert!(matches!(
-            load_run_timeout(Some("0"), fixture(&[]).1),
-            Err(RunTimeoutError::Zero)
-        ));
-        assert!(matches!(
-            load_run_timeout(Some("abc"), fixture(&[]).1),
-            Err(RunTimeoutError::InvalidValue { .. })
-        ));
-        assert!(matches!(
-            load_run_timeout(Some(""), fixture(&[]).1),
-            Err(RunTimeoutError::InvalidValue { .. })
-        ));
-    }
-
-    #[test]
-    fn blank_environment_value_falls_through_to_file() {
-        let (temp, env) = fixture(&[("MRIYA_RUN_TIMEOUT_SECONDS", "   ")]);
-        write(&temp, "mriya.toml", "[run]\ntimeout_seconds = 90\n");
-        let timeout = load_run_timeout(None, env).expect("file applies");
-        assert_eq!(timeout.as_duration().as_secs(), 90);
-    }
-
-    #[test]
-    fn invalid_file_value_is_rejected() {
-        let (zero_temp, zero_env) = fixture(&[]);
-        write(&zero_temp, "mriya.toml", "[run]\ntimeout_seconds = 0\n");
-        assert!(matches!(
-            load_run_timeout(None, zero_env),
-            Err(RunTimeoutError::Zero)
-        ));
-
-        let (bad_temp, bad_env) = fixture(&[]);
-        write(
-            &bad_temp,
-            "mriya.toml",
-            "[run]\ntimeout_seconds = \"nope\"\n",
-        );
-        assert!(matches!(
-            load_run_timeout(None, bad_env),
-            Err(RunTimeoutError::Config { .. })
-        ));
-    }
-}
+#[path = "run_policy_tests.rs"]
+mod tests;

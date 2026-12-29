@@ -176,7 +176,6 @@ fn decode_shell_word(text: &str) -> Option<String> {
             '\'' => {
                 let quoted: String = chars.by_ref().take_while(|inner| *inner != '\'').collect();
                 decoded.push_str(&quoted);
-                let _closing = chars.next();
             }
             '\\' => decoded.push(chars.next()?),
             other => decoded.push(other),

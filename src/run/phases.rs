@@ -64,7 +64,7 @@ where
                     message: stop.message,
                     source,
                 },
-                BootstrapFailure::Stopped(reason) => RunError::Stopped {
+                BootstrapFailure::Stopped { reason, .. } => RunError::Stopped {
                     reason,
                     message: stop.message,
                 },

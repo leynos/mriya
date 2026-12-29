@@ -28,33 +28,71 @@ impl ScalewayBackend {
         &self,
         identity: &RunIdentity,
         reason: StopReason,
-        scope: &AllocationScope,
+        target: &RecoveryTarget<'_>,
     ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
-        let Some(created) = self.recover_stopped_create(identity, scope).await? else {
+        let Some(created) = self.recover_stopped_create(identity, target).await? else {
             return Err(ScalewayBackendError::Stopped(reason));
         };
         Ok(CreateReply::Reconciled(created))
     }
 
     /// Finds and re-reads a server created by a stopped run by exact run tag.
+    ///
+    /// The re-read must name the server the listing matched and stay inside
+    /// the ledger's scope; a mismatch keeps the allocation unresolved, exactly
+    /// as the allocation-tag path does, so another server can never be
+    /// returned as this create's result.
     async fn recover_stopped_create(
         &self,
         identity: &RunIdentity,
-        scope: &AllocationScope,
+        target: &RecoveryTarget<'_>,
     ) -> Result<Option<CreatedServer>, ScalewayBackendError> {
+        let scope = target.scope;
         let Some(server) = self.find_server_by_identity(identity, scope).await? else {
             return Ok(None);
         };
-        if !server.has_tag(identity.run_tag()) {
-            return Ok(None);
-        }
         let handle = crate::backend::InstanceHandle {
             id: server.id.clone(),
             zone: scope.zone.clone(),
             boot_volume: None,
         };
-        self.get_instance(&handle).await.map(Some)
+        let fetched = self.get_instance(&handle).await.map_err(|error| {
+            unknown_allocation(
+                self,
+                target.tag,
+                scope,
+                format!(
+                    "{detail}; the stopped-run server {id} could not be read: {error}",
+                    detail = target.detail,
+                    id = server.id
+                ),
+            )
+        })?;
+        fetched
+            .ensure_reconciled_identity(&server.id, scope)
+            .map_err(|mismatch| {
+                unknown_allocation(
+                    self,
+                    target.tag,
+                    scope,
+                    format!(
+                        "{detail}; the stopped-run re-read server did not match: {mismatch}",
+                        detail = target.detail
+                    ),
+                )
+            })?;
+        Ok(Some(fetched))
     }
+}
+
+/// The tag, scope, and description a stopped-run recovery reports on mismatch.
+pub(in crate::scaleway) struct RecoveryTarget<'a> {
+    /// Allocation tag written to the create request before it was sent.
+    pub(in crate::scaleway) tag: &'a AllocationTag,
+    /// Scope the allocation was recorded in.
+    pub(in crate::scaleway) scope: &'a AllocationScope,
+    /// Operator-facing description of why the create was ambiguous.
+    pub(in crate::scaleway) detail: &'a str,
 }
 
 /// Finds the server a lost create may have produced, or reports that its

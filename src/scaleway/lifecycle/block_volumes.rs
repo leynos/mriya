@@ -4,7 +4,7 @@ use tokio::time::sleep;
 
 use super::{
     api::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
-    deadline::{deadline_after, pause_until_after},
+    deadline::pause_until_after,
     instances::ExpectedScope,
     models::{BlockVolumeList, BlockVolumeModel, Presence},
 };
@@ -221,7 +221,7 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        let deadline = deadline_after(self.wait_timeout);
+        let deadline = self.wait_deadline();
         loop {
             match self.get_block_volume(resource).await {
                 Ok(volume) if !volume.is_in_use() => return Ok(()),

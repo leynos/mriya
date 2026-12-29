@@ -63,10 +63,22 @@ pub trait CommandRunner {
     /// so a fake that cannot observe cancellation keeps its existing
     /// behaviour.
     ///
+    /// # Parameters
+    ///
+    /// - `command`: program, arguments, and optional per-command deadline.
+    /// - `control`: shared run stop state and run deadline.
+    ///
+    /// # Returns
+    ///
+    /// The captured [`CommandOutput`] once the command finishes before its
+    /// deadline and any recorded stop.
+    ///
     /// # Errors
     ///
-    /// Returns the same failures as [`CommandRunner::run_until`], plus
-    /// [`SyncError::Cancelled`] when the run control stops the child.
+    /// Returns [`SyncError::DeadlineExceeded`] when the per-command
+    /// `command.deadline` expires, and [`SyncError::Cancelled`] when `control`
+    /// records a run stop or its deadline passes. The default delegates to
+    /// [`CommandRunner::run_until`] and therefore reports only its failures.
     fn run_controlled(
         &self,
         command: &ControlledCommand<'_>,

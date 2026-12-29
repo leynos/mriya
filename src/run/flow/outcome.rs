@@ -91,31 +91,8 @@ pub(super) fn compose_controlled_success<E>(
 where
     E: std::error::Error + 'static,
 {
-    let report = inputs.report.take();
-    match super::cleanup_outcome(None, report) {
-        CleanupOutcome::Completed(cleanup_report) => finish_after_cleanup(inputs, cleanup_report),
-        CleanupOutcome::Failed(failure) => cleanup_failed_after_work(inputs, failure),
-        CleanupOutcome::Interrupted => {
-            let ControlledSuccess {
-                ledger,
-                observed,
-                warnings,
-                stop_reason,
-                ..
-            } = inputs;
-            Err(cleanup_wrapper_error(CleanupWrapper {
-                primary: stop_error(
-                    stop_reason.unwrap_or(StopReason::Interrupted),
-                    String::from("teardown was interrupted"),
-                ),
-                output: Some(observed.output),
-                cleanup: None,
-                cleanup_verified: false,
-                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
-                warnings,
-            }))
-        }
-    }
+    let cleanup_report = inputs.report.take().unwrap_or_default();
+    finish_after_cleanup(inputs, cleanup_report)
 }
 
 /// Finishes a run whose cleanup verified, preserving any late stop status.
@@ -156,41 +133,6 @@ where
             }))
         }
     }
-}
-
-/// Reports a cleanup failure after the workload completed.
-fn cleanup_failed_after_work<E>(
-    inputs: ControlledSuccess<'_>,
-    failure: CleanupFailure,
-) -> Result<(ObservedRun, Vec<RunWarning>), RunError<E>>
-where
-    E: std::error::Error + 'static,
-{
-    let ControlledSuccess {
-        ledger,
-        observed,
-        warnings,
-        stop_reason,
-        ..
-    } = inputs;
-    if let Some(reason) = stop_reason {
-        return Err(cleanup_wrapper_error(CleanupWrapper {
-            primary: stop_error(
-                reason,
-                format!("run was {} during teardown", reason.description()),
-            ),
-            output: Some(observed.output),
-            cleanup: Some(failure),
-            cleanup_verified: false,
-            recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
-            warnings,
-        }));
-    }
-    Err(RunError::Teardown {
-        completed: Some(Box::new(observed)),
-        source: Box::new(failure),
-        warnings,
-    })
 }
 
 /// Inputs for reporting a teardown failure after the workload completed.
@@ -255,3 +197,7 @@ where
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "outcome_tests.rs"]
+mod tests;

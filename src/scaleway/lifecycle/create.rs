@@ -213,8 +213,17 @@ impl ScalewayBackend {
             if let Some(identity) = self.run_identity.as_ref()
                 && let Some(reason) = self.work_stopped_reason()
             {
+                let detail = error.to_string();
                 return self
-                    .recover_after_stop(identity, reason, recovery.scope)
+                    .recover_after_stop(
+                        identity,
+                        reason,
+                        &super::reconcile_create::RecoveryTarget {
+                            tag: recovery.tag,
+                            scope: recovery.scope,
+                            detail: &detail,
+                        },
+                    )
                     .await;
             }
             return Err(ScalewayBackendError::Provider {

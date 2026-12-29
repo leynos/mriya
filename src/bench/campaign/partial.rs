@@ -103,3 +103,7 @@ pub(super) fn verify_tree(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "partial_tests.rs"]
+mod tests;

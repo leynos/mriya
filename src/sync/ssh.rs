@@ -252,6 +252,17 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Executes `remote_command` over SSH, reading `HOME` from `env`.
     ///
+    /// # Parameters
+    ///
+    /// - `networking`: public address and SSH port of the target.
+    /// - `remote_command`: workload command run in the remote workspace.
+    /// - `env`: environment supplying `HOME` for a `~/` identity.
+    ///
+    /// # Returns
+    ///
+    /// The verified workload output carrying the command's exit status and
+    /// captured streams.
+    ///
     /// # Errors
     ///
     /// Returns the same failures as [`Syncer::run_remote`].

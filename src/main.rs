@@ -38,6 +38,7 @@ pub(crate) use cli_commands::{
     apply_instance_overrides_with,
     build_backend_and_request,
     build_backend_and_request_with,
+    resolve_cloud_init_for_run_with,
 };
 use cli_commands::{init_command, run_command};
 #[cfg(test)]
@@ -53,6 +54,9 @@ use mriya::{
 };
 
 mod cli_args;
+
+#[cfg(test)]
+mod cli_commands_tests;
 
 #[cfg(test)]
 mod main_request_tests;

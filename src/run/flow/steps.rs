@@ -81,7 +81,7 @@ where
                 return Err(finish_failure(
                     ledger,
                     RunFailureInputs {
-                        primary: RunError::Provision(error),
+                        primary: RunError::provision(error),
                         warnings: Vec::new(),
                     },
                     cancellation,

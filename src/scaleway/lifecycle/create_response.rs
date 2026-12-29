@@ -194,7 +194,7 @@ impl ScalewayBackend {
                 format!("{message}; the recovered server {id} could not be recorded: {error}"),
             ));
         }
-        let root = match recover_root(self, &scope, server, self.run_identity.as_ref()).await {
+        let root = match recover_root(self, &scope, server).await {
             Ok(root) => root,
             Err(error) => {
                 return Err(recovered_unknown(

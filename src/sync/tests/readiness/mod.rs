@@ -5,6 +5,7 @@
 //! order and diagnostics rather than a fake gate's idea of them.
 
 mod deadline;
+mod gate_stop;
 mod retries;
 
 use std::time::Duration;

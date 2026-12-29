@@ -50,7 +50,12 @@ pub(crate) struct ReadinessCall<'a, E: Env + ?Sized> {
 /// Why a controlled authenticated-readiness wait did not complete.
 pub(crate) enum ControlledReadinessFailure {
     /// The run control recorded a stop before authentication completed.
-    Stopped(StopReason),
+    Stopped {
+        /// Recorded stop reason.
+        reason: StopReason,
+        /// Cleanup warning from the stopped probe, empty when none.
+        stop_note: String,
+    },
     /// Authentication did not succeed before the readiness budget expired.
     Failure(AccessReadinessFailure),
 }
@@ -159,8 +164,8 @@ impl<R: CommandRunner> Syncer<R> {
             .await
         {
             Ok(()) => Ok(()),
-            Err(gate::GateError::Stopped(reason)) => {
-                Err(ControlledReadinessFailure::Stopped(reason))
+            Err(gate::GateError::Stopped { reason, stop_note }) => {
+                Err(ControlledReadinessFailure::Stopped { reason, stop_note })
             }
             Err(gate::GateError::Readiness(error)) => {
                 Err(ControlledReadinessFailure::Failure(error.into()))

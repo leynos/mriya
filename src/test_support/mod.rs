@@ -4,7 +4,6 @@ use std::{ffi::OsString, time::Instant};
 
 /// Scripted command runner that returns pre-seeded responses in FIFO order.
 ///
-/// Used to drive deterministic command outcomes without spawning processes.
 /// A response is either a captured output or an error, and an error can be
 /// queued in place so a test can arm it for a specific call rather than for the
 /// next call made.
@@ -31,10 +30,9 @@ struct ScriptedResponse {
     output: crate::sync::CommandOutput,
     /// Whether the output bypasses the workload completion protocol.
     ///
-    /// A raw response models an SSH-level failure, such as OpenSSH exiting
-    /// 255 or terminating without a status. A non-raw response models the
-    /// workload's own status and is wrapped the way the remote shell wrapper
-    /// would report it.
+    /// A raw response models an SSH-level result such as OpenSSH exiting 255;
+    /// a non-raw response models the workload's own status and is wrapped the
+    /// way the remote shell wrapper would report it.
     raw: bool,
 }
 
@@ -124,6 +122,16 @@ impl ScriptedRunner {
     /// the completion protocol. Ordinary [`ScriptedRunner::push_output`] calls
     /// model the workload's own result and are wrapped as the remote shell
     /// would report them.
+    ///
+    /// # Parameters
+    ///
+    /// - `code`: process exit status, or `None` when SSH terminated without one.
+    /// - `stdout`: captured standard output.
+    /// - `stderr`: captured standard error.
+    ///
+    /// # Returns
+    ///
+    /// `()` after the raw response is queued at the back of the queue.
     pub fn push_raw_output(
         &self,
         code: Option<i32>,
@@ -214,21 +222,37 @@ impl ScriptedRunner {
             return Err(error);
         }
 
-        let response = self.responses.borrow_mut().pop_front().unwrap_or_else(|| {
+        let response = self.next_response(program)?;
+        Ok(self.finish_response(args, response))
+    }
+
+    /// Pops the next scripted response, reporting a script underrun as a
+    /// spawn error naming `program`.
+    fn next_response(&self, program: &str) -> Result<ScriptedResponse, crate::sync::SyncError> {
+        self.responses.borrow_mut().pop_front().unwrap_or_else(|| {
             Err(crate::sync::SyncError::Spawn {
                 program: program.to_owned(),
                 message: String::from("no scripted response available"),
             })
-        })?;
+        })
+    }
+
+    /// Wraps a non-raw workload response in the completion record when the
+    /// invocation carries the protocol nonce.
+    fn finish_response(
+        &self,
+        args: &[std::ffi::OsString],
+        response: ScriptedResponse,
+    ) -> crate::sync::CommandOutput {
         let nonce = args
             .last()
             .and_then(|arg| arg.to_str())
             .and_then(crate::sync::extract_completion_nonce);
         match nonce {
             Some(found_nonce) if !response.raw => {
-                Ok(wrap_scripted_workload(response.output, &found_nonce))
+                wrap_scripted_workload(response.output, &found_nonce)
             }
-            _ => Ok(response.output),
+            _ => response.output,
         }
     }
 }

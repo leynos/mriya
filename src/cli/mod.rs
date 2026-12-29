@@ -243,39 +243,25 @@ mod tests {
         assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
     }
 
-    /// An override before `--` applies to Mriya; the same spelling after `--`
+    /// A Mriya option before `--` applies locally; the same spelling after `--`
     /// stays in the remote command.
-    #[test]
-    fn run_applies_override_before_double_dash_only() {
-        let command = parse_run(&[
-            "mriya",
-            "run",
-            "--instance-type",
-            "LOCAL",
-            "--",
-            "--instance-type",
-            "REMOTE",
-        ]);
+    #[rstest]
+    #[case::instance_type("--instance-type", "LOCAL", "REMOTE")]
+    #[case::timeout("--timeout-seconds", "90", "3600")]
+    fn run_options_respect_the_double_dash_boundary(
+        #[case] flag: &str,
+        #[case] local: &str,
+        #[case] remote: &str,
+    ) {
+        let command = parse_run(&["mriya", "run", flag, local, "--", flag, remote]);
 
-        assert_eq!(command.instance_type.as_deref(), Some("LOCAL"));
-        assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
-    }
-
-    /// A timeout flag applies before `--` and stays remote after it.
-    #[test]
-    fn run_timeout_flag_respects_double_dash_boundary() {
-        let command = parse_run(&[
-            "mriya",
-            "run",
-            "--timeout-seconds",
-            "90",
-            "--",
-            "--timeout-seconds",
-            "3600",
-        ]);
-
-        assert_eq!(command.timeout_seconds.as_deref(), Some("90"));
-        assert_eq!(command.command, vec!["--timeout-seconds", "3600"]);
+        let parsed = match flag {
+            "--instance-type" => command.instance_type.as_deref(),
+            "--timeout-seconds" => command.timeout_seconds.as_deref(),
+            other => panic!("unexpected flag {other}"),
+        };
+        assert_eq!(parsed, Some(local));
+        assert_eq!(command.command, vec![flag, remote]);
     }
 
     /// `mriya init --force` parses, and an unknown flag is rejected.

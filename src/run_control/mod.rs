@@ -22,82 +22,13 @@ use std::{
 use tokio::sync::watch;
 
 mod inventory;
+mod stop_reason;
 #[cfg(test)]
 mod tests;
 
 pub use inventory::KnownResource;
 use inventory::RunInventory;
-
-/// Why a run stopped before the workload completed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StopReason {
-    /// The process received `SIGINT`.
-    Interrupted,
-    /// The process received `SIGTERM`.
-    Terminated,
-    /// The run's finite time budget expired.
-    TimedOut,
-}
-
-impl StopReason {
-    /// Returns the shell-compatible exit status for this stop reason.
-    ///
-    /// Interrupted runs use 130, terminated runs 143, and timeouts 124, the
-    /// conventional values a shell reports for a command stopped this way.
-    #[must_use]
-    pub const fn exit_status(self) -> i32 {
-        match self {
-            Self::Interrupted => 130,
-            Self::Terminated => 143,
-            Self::TimedOut => 124,
-        }
-    }
-
-    /// Returns the short label used in infrastructure diagnostics.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Interrupted => "SIGINT",
-            Self::Terminated => "SIGTERM",
-            Self::TimedOut => "timeout",
-        }
-    }
-
-    /// Returns a human-readable description of the stop.
-    #[must_use]
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Interrupted => "interrupted by SIGINT",
-            Self::Terminated => "terminated by SIGTERM",
-            Self::TimedOut => "run timeout reached",
-        }
-    }
-
-    /// Returns the numeric encoding used inside the shared atomic.
-    const fn code(self) -> u8 {
-        match self {
-            Self::Interrupted => 1,
-            Self::Terminated => 2,
-            Self::TimedOut => 3,
-        }
-    }
-
-    /// Decodes a value written by [`StopReason::code`].
-    const fn from_code(value: u8) -> Option<Self> {
-        match value {
-            1 => Some(Self::Interrupted),
-            2 => Some(Self::Terminated),
-            3 => Some(Self::TimedOut),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for StopReason {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.description())
-    }
-}
+pub use stop_reason::StopReason;
 
 /// Mutable state shared by every [`RunControl`] clone.
 struct Inner {
@@ -138,10 +69,22 @@ impl Default for RunControl {
 
 impl RunControl {
     /// Creates a control with no deadline that never stops on its own.
+    ///
+    /// # Returns
+    ///
+    /// A new control that records only explicit stops.
     #[must_use]
     pub fn new() -> Self { Self::with_optional_deadline(None) }
 
     /// Creates a control whose run budget expires at `deadline`.
+    ///
+    /// # Parameters
+    ///
+    /// - `deadline`: absolute instant at which the run records a timeout.
+    ///
+    /// # Returns
+    ///
+    /// A new control carrying that deadline.
     #[must_use]
     pub fn with_deadline(deadline: Instant) -> Self { Self::with_optional_deadline(Some(deadline)) }
 
@@ -161,10 +104,18 @@ impl RunControl {
     }
 
     /// Returns the configured absolute run deadline, when one exists.
+    ///
+    /// # Returns
+    ///
+    /// The configured deadline, or `None` when the run has no time budget.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> { self.inner.deadline }
 
     /// Returns the time left before the run deadline, saturating at zero.
+    ///
+    /// # Returns
+    ///
+    /// The remaining duration, or `None` when no deadline is configured.
     #[must_use]
     pub fn remaining(&self) -> Option<Duration> {
         self.inner.deadline.map(|deadline| {
@@ -175,6 +126,10 @@ impl RunControl {
     }
 
     /// Returns whether a stop has already been requested.
+    ///
+    /// # Returns
+    ///
+    /// `true` once any stop reason has been recorded.
     #[must_use]
     pub fn is_stopped(&self) -> bool { self.stop_reason().is_some() }
 
@@ -183,17 +138,32 @@ impl RunControl {
     /// Signals are counted independently of the first stop reason, so a
     /// timeout recorded before the first signal does not turn that signal into
     /// a repeated one.
+    ///
+    /// # Returns
+    ///
+    /// The one-based delivery count including this signal.
     #[must_use]
     pub fn record_signal(&self) -> u32 { self.inner.signals.fetch_add(1, Ordering::AcqRel) + 1 }
 
     /// Returns the number of signals delivered so far.
+    ///
+    /// # Returns
+    ///
+    /// The total number of signals recorded.
     #[must_use]
     pub fn signal_count(&self) -> u32 { self.inner.signals.load(Ordering::Acquire) }
 
     /// Records `reason` as the first stop reason if none was recorded yet.
     ///
-    /// Returns the first recorded reason, which may be `reason` or the reason
-    /// recorded earlier. Repeated calls never replace the first reason.
+    /// Repeated calls never replace the first reason.
+    ///
+    /// # Parameters
+    ///
+    /// - `reason`: stop reason to record when no stop exists yet.
+    ///
+    /// # Returns
+    ///
+    /// The first recorded reason, which may be `reason` or an earlier one.
     #[must_use]
     pub fn request_stop(&self, reason: StopReason) -> StopReason {
         let code = reason.code();
@@ -209,6 +179,10 @@ impl RunControl {
     }
 
     /// Returns the recorded stop reason without checking the deadline.
+    ///
+    /// # Returns
+    ///
+    /// The recorded reason, or `None` before any stop.
     #[must_use]
     pub fn stop_reason(&self) -> Option<StopReason> {
         StopReason::from_code(self.inner.stop.load(Ordering::Acquire))
@@ -219,6 +193,10 @@ impl RunControl {
     /// This is the synchronous check used by the process runner and by phase
     /// boundaries. A timeout is recorded once, so a later signal cannot replace
     /// the reason that actually stopped the run.
+    ///
+    /// # Returns
+    ///
+    /// The recorded stop reason, or `None` while the run continues.
     #[must_use]
     pub fn poll_stop(&self) -> Option<StopReason> {
         if let Some(reason) = self.stop_reason() {
@@ -236,9 +214,12 @@ impl RunControl {
 
     /// Waits until a stop is requested or the run deadline passes.
     ///
-    /// Returns the first recorded stop reason. The future is cancellation-safe:
-    /// dropping it does not lose a stop notification because the watch channel
-    /// retains the latest value.
+    /// The future is cancellation-safe: dropping it does not lose a stop
+    /// notification because the watch channel retains the latest value.
+    ///
+    /// # Returns
+    ///
+    /// The first recorded stop reason.
     #[must_use]
     pub async fn stopped(&self) -> StopReason {
         let mut receiver = self.inner.notify.subscribe();
@@ -264,6 +245,14 @@ impl RunControl {
 
     /// Sleeps for `duration`, returning early with the stop reason if the run
     /// is stopped or its deadline passes first.
+    ///
+    /// # Parameters
+    ///
+    /// - `duration`: maximum pause length.
+    ///
+    /// # Returns
+    ///
+    /// The stop reason if the run stopped before `duration` elapsed.
     pub async fn sleep(&self, duration: Duration) -> Option<StopReason> {
         if let Some(reason) = self.poll_stop() {
             return Some(reason);
@@ -275,6 +264,12 @@ impl RunControl {
     }
 
     /// Records the run tag, project, and zone for forced-exit diagnostics.
+    ///
+    /// # Parameters
+    ///
+    /// - `run_tag`: production run tag or test correlation tag.
+    /// - `project_id`: provider project identifier.
+    /// - `zone`: availability zone.
     pub fn set_run_context(
         &self,
         run_tag: impl Into<String>,
@@ -285,15 +280,28 @@ impl RunControl {
     }
 
     /// Records a provider resource identifier as soon as it is known.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: short resource kind such as `instance` or `volume`.
+    /// - `id`: provider identifier.
     pub fn record_resource(&self, kind: impl Into<String>, id: impl Into<String>) {
         self.inventory_mut().record_resource(kind, id);
     }
 
     /// Returns every resource identifier recorded so far.
+    ///
+    /// # Returns
+    ///
+    /// A snapshot of the known resources, in first-seen order.
     #[must_use]
     pub fn known_resources(&self) -> Vec<KnownResource> { self.inventory().known_resources() }
 
     /// Returns the production run tag, when one was recorded.
+    ///
+    /// # Returns
+    ///
+    /// The recorded run tag, if a context was installed.
     #[must_use]
     pub fn run_tag(&self) -> Option<String> { self.inventory().run_tag() }
 
@@ -301,6 +309,10 @@ impl RunControl {
     ///
     /// The summary names the first stop reason, the run tag, project, zone,
     /// and every known resource identifier. It never contains credentials.
+    ///
+    /// # Returns
+    ///
+    /// The diagnostic text without credentials.
     #[must_use]
     pub fn diagnostic_summary(&self) -> String {
         let reason = self.stop_reason().map_or_else(
@@ -322,11 +334,19 @@ impl RunControl {
     fn inventory_mut(&self) -> std::sync::MutexGuard<'_, RunInventory> { self.inventory() }
 
     /// Registers `pgid` as the active local child process group.
+    ///
+    /// # Parameters
+    ///
+    /// - `pgid`: process-group identifier of the running child.
     pub fn register_active_group(&self, pgid: u32) {
         self.inner.active_group.store(pgid, Ordering::Release);
     }
 
     /// Clears the active group when it is still `pgid`.
+    ///
+    /// # Parameters
+    ///
+    /// - `pgid`: process-group identifier that has finished running.
     pub fn clear_active_group(&self, pgid: u32) {
         let _swapped =
             self.inner
@@ -336,8 +356,11 @@ impl RunControl {
 
     /// Makes one bounded attempt to stop the active local process group.
     ///
-    /// Returns `true` when a group was signalled. On non-Unix targets no
-    /// process group exists, so this returns `false`.
+    /// On non-Unix targets no process group exists, so this returns `false`.
+    ///
+    /// # Returns
+    ///
+    /// `true` when a group was signalled.
     #[must_use]
     pub fn stop_active_group(&self) -> bool {
         let pgid = self.inner.active_group.load(Ordering::Acquire);

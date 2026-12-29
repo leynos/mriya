@@ -14,10 +14,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::ensure;
 use mriya::{
     CancelHandle,
     RunError,
     RunOrchestrator,
+    bench::{
+        observe::{Observation, RunObserver},
+        record::PhaseKind,
+    },
     run::RunInputs,
     run_control::{RunControl, StopReason},
     sync::{CommandOutput, CommandRunner, SyncError, Syncer},
@@ -34,17 +39,17 @@ use super::{
 
 /// Runner that records a stop at a chosen call and reports a killed child.
 #[derive(Clone, Debug)]
-struct StopOnCallRunner {
+pub(super) struct StopOnCallRunner {
     /// Scripted outcomes for calls before the stop.
-    inner: ScriptedRunner,
+    pub(super) inner: ScriptedRunner,
     /// Shared control that receives the stop.
-    control: RunControl,
+    pub(super) control: RunControl,
     /// Stop reason to record.
-    reason: StopReason,
+    pub(super) reason: StopReason,
     /// Zero-based call index at which the stop is recorded.
-    stop_at: usize,
+    pub(super) stop_at: usize,
     /// Calls observed so far.
-    calls: Arc<AtomicUsize>,
+    pub(super) calls: Arc<AtomicUsize>,
 }
 
 impl CommandRunner for StopOnCallRunner {
@@ -62,7 +67,7 @@ impl CommandRunner for StopOnCallRunner {
 }
 
 /// Runs the controlled orchestrator for `runner` and `control`.
-fn run_controlled(
+pub(super) fn run_controlled(
     context: &RunContext,
     runner: impl CommandRunner + 'static,
     control: RunControl,
@@ -100,8 +105,8 @@ fn a_stop_during_a_phase_cleans_up_once(
     #[case] reason: StopReason,
     #[case] stop_at: usize,
     #[case] expected_status: i32,
-) {
-    let context = run_context_result.expect("the fixture should build");
+) -> anyhow::Result<()> {
+    let context = run_context_result?;
     context.runner.push_success();
     if stop_at > 1 {
         context.runner.push_success();
@@ -116,38 +121,40 @@ fn a_stop_during_a_phase_cleans_up_once(
     };
     let before = Instant::now();
 
-    let error = run_controlled(&context, runner, control.clone())
-        .expect_err("a stopped phase must not complete the run");
+    let error = match run_controlled(&context, runner, control.clone()) {
+        Ok(_) => anyhow::bail!("a stopped phase must not complete the run"),
+        Err(error) => error,
+    };
 
-    assert_eq!(error.stop_reason(), Some(reason), "{error:?}");
-    assert_eq!(reason.exit_status(), expected_status);
-    assert_eq!(
-        context.backend.destroy_calls(),
-        1,
+    ensure!(error.stop_reason() == Some(reason), "{error:?}");
+    ensure!(reason.exit_status() == expected_status);
+    ensure!(
+        context.backend.destroy_calls() == 1,
         "cleanup must destroy the instance exactly once"
     );
-    assert_eq!(context.backend.successful_destroy_calls(), 1);
-    assert_eq!(
-        context.backend.destroyed_ids(),
-        vec![String::from("scripted-id")]
-    );
+    ensure!(context.backend.successful_destroy_calls() == 1);
+    ensure!(context.backend.destroyed_ids() == vec![String::from("scripted-id")]);
     let deadlines = context.backend.cleanup_deadlines();
-    assert_eq!(deadlines.len(), 1, "teardown must run once");
+    ensure!(deadlines.len() == 1, "teardown must run once");
     let deadline = deadlines
         .first()
-        .and_then(|deadline| *deadline)
-        .expect("the teardown budget must supply a deadline");
+        .copied()
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("the teardown budget must supply a deadline"))?;
     let earliest = before + Duration::from_secs(120);
-    assert!(
+    ensure!(
         deadline >= earliest && deadline <= Instant::now() + Duration::from_secs(120),
         "teardown deadline {deadline:?} is outside its 120-second budget"
     );
+    Ok(())
 }
 
 /// A stop during cleanup retains the first status and reports the wrapper.
 #[rstest]
-fn a_stop_during_teardown_retains_the_first_status(run_context_result: RunContextResult) {
-    let context = run_context_result.expect("the fixture should build");
+fn a_stop_during_teardown_retains_the_first_status(
+    run_context_result: RunContextResult,
+) -> anyhow::Result<()> {
+    let context = run_context_result?;
     context.runner.push_success();
     context.runner.push_success();
     context.runner.push_exit_code(0);
@@ -156,15 +163,17 @@ fn a_stop_during_teardown_retains_the_first_status(run_context_result: RunContex
         .backend
         .stop_during_cleanup(control.clone(), StopReason::Terminated);
 
-    let error = run_controlled(&context, context.runner.clone(), control)
-        .expect_err("a stop during teardown must be reported");
-
-    assert_eq!(error.stop_reason(), Some(StopReason::Terminated));
-    let RunError::Cleanup { failure } = error else {
-        panic!("expected a cleanup wrapper, got {error:?}");
+    let error = match run_controlled(&context, context.runner.clone(), control) {
+        Ok(_) => anyhow::bail!("a stop during teardown must be reported"),
+        Err(error) => error,
     };
-    assert!(failure.cleanup_verified, "{failure:?}");
-    assert!(
+
+    ensure!(error.stop_reason() == Some(StopReason::Terminated));
+    let RunError::Cleanup { failure } = error else {
+        anyhow::bail!("expected a cleanup wrapper, got {error:?}");
+    };
+    ensure!(failure.cleanup_verified, "{failure:?}");
+    ensure!(
         matches!(
             failure.primary.as_deref(),
             Some(RunError::Stopped {
@@ -175,31 +184,201 @@ fn a_stop_during_teardown_retains_the_first_status(run_context_result: RunContex
         "{:?}",
         failure.primary
     );
-    assert_eq!(
-        failure.output.as_ref().and_then(|output| output.exit_code),
-        Some(0),
+    ensure!(
+        failure.output.as_ref().and_then(|output| output.exit_code) == Some(0),
         "the completed workload status must be preserved"
     );
-    assert_eq!(context.backend.destroy_calls(), 1);
+    ensure!(context.backend.destroy_calls() == 1);
+    Ok(())
 }
 
 /// An expired deadline before allocation stops without provider calls.
 #[rstest]
-fn a_deadline_before_allocation_makes_no_provider_calls(run_context_result: RunContextResult) {
-    let context = run_context_result.expect("the fixture should build");
+fn a_deadline_before_allocation_makes_no_provider_calls(
+    run_context_result: RunContextResult,
+) -> anyhow::Result<()> {
+    let context = run_context_result?;
     let control = RunControl::with_deadline(past_deadline());
 
-    let error = run_controlled(&context, context.runner.clone(), control)
-        .expect_err("an expired deadline must stop the run");
+    let error = match run_controlled(&context, context.runner.clone(), control) {
+        Ok(_) => anyhow::bail!("an expired deadline must stop the run"),
+        Err(error) => error,
+    };
 
-    assert_eq!(error.stop_reason(), Some(StopReason::TimedOut));
-    assert_eq!(context.backend.destroy_calls(), 0);
-    assert_eq!(
-        context.backend.cleanup_deadlines(),
-        Vec::<Option<Instant>>::new()
-    );
-    assert!(
+    ensure!(error.stop_reason() == Some(StopReason::TimedOut));
+    ensure!(context.backend.destroy_calls() == 0);
+    ensure!(context.backend.cleanup_deadlines() == Vec::<Option<Instant>>::new());
+    ensure!(
         context.runner.invocations().is_empty(),
         "no local child may start after the deadline"
     );
+    Ok(())
+}
+
+/// Observer that waits until the run's deadline passes as sync ends.
+///
+/// Arranging this gap deterministically exercises the path where cloud-init
+/// sees an expired run deadline before its first probe.
+struct DeadlineExpiryObserver {
+    /// Shared run control carrying the deadline.
+    control: RunControl,
+}
+
+impl RunObserver for DeadlineExpiryObserver {
+    fn observe(&self, observation: Observation<'_>) {
+        if let Observation::PhaseFinished {
+            phase: PhaseKind::Sync,
+            ..
+        } = observation
+            && let Some(deadline) = self.control.deadline()
+        {
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// Runs a controlled orchestrator with cloud-init configured and tuned timing.
+struct CloudInitTiming {
+    /// Delay between cloud-init probes.
+    poll_interval: Duration,
+    /// Maximum wait for cloud-init completion.
+    wait_timeout: Duration,
+}
+
+fn run_controlled_cloud_init(
+    context: &RunContext,
+    control: RunControl,
+    observer: Box<dyn RunObserver>,
+    timing: &CloudInitTiming,
+) -> Result<mriya::run::RunOutcome, RunError<ScriptedBackendError>> {
+    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
+        .expect("the syncer should build");
+    let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer)
+        .with_run_control(control)
+        .with_teardown_budget(Duration::from_secs(120))
+        .with_cloud_init_poll_interval(timing.poll_interval)
+        .with_cloud_init_wait_timeout(timing.wait_timeout)
+        .with_observer(observer);
+    let (_, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
+    let ledger = ledger(context);
+    Runtime::new()
+        .expect("the async runtime should start")
+        .block_on(orchestrator.execute_owned(RunInputs {
+            request: &context.request,
+            ledger: &ledger,
+            source: (&context.source).into(),
+            remote_command: "echo ok",
+            cancellation: &cancellation,
+        }))
+}
+
+/// A run deadline that expires before the cloud-init loop reports the timeout
+/// stop reason and exit status rather than a provisioning timeout.
+#[rstest]
+fn a_run_deadline_before_cloud_init_reports_the_run_timeout(
+    run_context_result: RunContextResult,
+) -> anyhow::Result<()> {
+    let mut context = run_context_result?;
+    context.request.cloud_init_user_data = Some(String::from("#cloud-config\n"));
+    // The fixture already queued the readiness probe; this response is sync.
+    context.runner.push_success();
+    let control = RunControl::with_deadline(Instant::now() + Duration::from_secs(1));
+    let observer = DeadlineExpiryObserver {
+        control: control.clone(),
+    };
+
+    let error = match run_controlled_cloud_init(
+        &context,
+        control,
+        Box::new(observer),
+        &CloudInitTiming {
+            poll_interval: Duration::from_millis(1),
+            wait_timeout: Duration::from_secs(60),
+        },
+    ) {
+        Ok(_) => anyhow::bail!("an expired run deadline must fail the cloud-init wait"),
+        Err(error) => error,
+    };
+
+    ensure!(
+        error.stop_reason() == Some(StopReason::TimedOut),
+        "{error:?}"
+    );
+    ensure!(
+        error.to_string().contains("cloud-init wait stopped"),
+        "the stop must come from the cloud-init wait: {error}"
+    );
+    ensure!(
+        context.runner.invocations().len() == 2,
+        "no cloud-init probe may start after the run deadline: {:?}",
+        context.runner.invocations()
+    );
+    ensure!(context.backend.destroy_calls() == 1);
+    Ok(())
+}
+
+/// An expired cloud-init budget with no run stop still reports the
+/// provisioning timeout rather than a stop reason.
+#[rstest]
+fn a_cloud_init_budget_expiry_reports_a_provisioning_timeout(
+    run_context_result: RunContextResult,
+) -> anyhow::Result<()> {
+    let mut context = run_context_result?;
+    context.request.cloud_init_user_data = Some(String::from("#cloud-config\n"));
+    context.runner.push_success();
+    for _ in 0..64 {
+        context.runner.push_exit_code(1);
+    }
+    let control = RunControl::new();
+
+    let error = match run_controlled_cloud_init(
+        &context,
+        control,
+        Box::new(mriya::bench::observe::NoopObserver),
+        &CloudInitTiming {
+            poll_interval: Duration::from_millis(1),
+            wait_timeout: Duration::from_millis(20),
+        },
+    ) {
+        Ok(_) => anyhow::bail!("a slow cloud-init must fail the wait"),
+        Err(error) => error,
+    };
+
+    ensure!(
+        matches!(error, RunError::ProvisioningTimeout { .. }),
+        "expected a provisioning timeout, got {error:?}"
+    );
+    ensure!(error.stop_reason().is_none(), "{error:?}");
+    ensure!(context.backend.destroy_calls() == 1);
+    Ok(())
+}
+/// A controlled readiness stop reports the stop reason and still cleans up.
+#[rstest]
+fn a_stopped_backend_readiness_reports_the_stop_and_cleans_up(
+    run_context_result: RunContextResult,
+) -> anyhow::Result<()> {
+    let context = run_context_result?;
+    context.backend.stop_on_wait();
+    let control = RunControl::new();
+
+    let error = match run_controlled(&context, context.runner.clone(), control) {
+        Ok(_) => anyhow::bail!("a stopped readiness wait must not complete the run"),
+        Err(error) => error,
+    };
+
+    ensure!(
+        error.stop_reason() == Some(StopReason::Terminated),
+        "{error:?}"
+    );
+    ensure!(
+        error
+            .to_string()
+            .contains("readiness wait stopped because the run was terminated by SIGTERM"),
+        "the diagnostic must name the readiness stop: {error}"
+    );
+    ensure!(context.backend.destroy_calls() == 1);
+    ensure!(context.runner.invocations().is_empty());
+    Ok(())
 }

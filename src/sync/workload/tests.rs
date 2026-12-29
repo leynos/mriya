@@ -142,6 +142,46 @@ fn the_wrapper_escapes_the_workload_and_embeds_the_nonce() {
     );
 }
 
+/// Transport diagnostics withhold a matching completion record while keeping
+/// workload stderr, so a lost result does not print the protocol control line.
+#[test]
+fn transport_diagnostics_remove_the_matching_record() {
+    let stderr = format!("progress\n\n{COMPLETION_RECORD_PREFIX}nonce-1:7\n");
+    for code in [Some(255), Some(1), None] {
+        let error = verify_completion(raw(code, &stderr), "nonce-1")
+            .expect_err("every transport path must stay a transport failure");
+
+        let SyncError::Transport { message } = &error else {
+            panic!("expected a transport failure, got {error:?}");
+        };
+        assert!(
+            message.contains("progress"),
+            "workload stderr must survive the diagnostic: {message}"
+        );
+        assert!(
+            !message.contains(COMPLETION_RECORD_PREFIX),
+            "the matching completion record must be withheld: {message}"
+        );
+    }
+}
+
+/// A mismatched completion record is workload output and stays visible in a
+/// transport diagnostic, just as it stays in a verified workload's stderr.
+#[test]
+fn transport_diagnostics_keep_a_record_for_another_invocation() {
+    let stderr = format!("{COMPLETION_RECORD_PREFIX}other:9\n");
+    let error = verify_completion(raw(Some(255), &stderr), "nonce-1")
+        .expect_err("status 255 must remain a transport failure");
+
+    let SyncError::Transport { message } = &error else {
+        panic!("expected a transport failure, got {error:?}");
+    };
+    assert!(
+        message.contains(&format!("{COMPLETION_RECORD_PREFIX}other:9")),
+        "another invocation's record is workload output: {message}"
+    );
+}
+
 /// A matching record that reaches EOF without its newline is truncated and
 /// must never be accepted as a verified status.
 #[test]

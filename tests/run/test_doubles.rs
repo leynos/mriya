@@ -25,16 +25,11 @@ use mriya::{
     ResourceLedger,
     RootVolume,
     Signal,
-    VolumeBackend,
-    VolumeHandle,
-    VolumeRequest,
     backend::BackendFuture,
     run_control::{RunControl, StopReason},
 };
-use thiserror::Error;
 
-/// Test double for [`Backend`] that wraps shared [`State`] to record teardown
-/// attempts and optionally simulate a destroy failure for orchestrator tests.
+/// Test double for [`Backend`] recording teardown attempts and scripted failures.
 #[derive(Clone, Debug)]
 pub struct ScriptedBackend {
     state: Arc<Mutex<State>>,
@@ -49,6 +44,8 @@ enum FailureMode {
     Detach,
     /// Fail the backend readiness wait.
     Wait,
+    /// Report readiness stopped by the shared control.
+    Stopped,
 }
 
 impl FailureMode {
@@ -58,6 +55,7 @@ impl FailureMode {
             Self::Destroy => 0b001,
             Self::Detach => 0b010,
             Self::Wait => 0b100,
+            Self::Stopped => 0b1000,
         }
     }
 }
@@ -116,8 +114,7 @@ impl ScriptedBackend {
 
     pub fn fail_on_destroy(&self) { self.lock().failures.set(FailureMode::Destroy); }
 
-    /// Makes `create` record a boot allocation, so a test can prove the report
-    /// carries a populated record rather than only its absence.
+    /// Makes `create` record a boot allocation for report assertions.
     pub fn record_boot_volume(&self) { self.lock().record_boot_volume = true; }
 
     pub fn preflight_calls(&self) -> u32 { self.lock().preflight_calls }
@@ -128,17 +125,29 @@ impl ScriptedBackend {
     /// Makes the backend's TCP readiness wait fail.
     pub fn fail_on_wait(&self) { self.lock().failures.set(FailureMode::Wait); }
 
+    /// Makes the controlled readiness wait report a recorded stop.
+    pub fn stop_on_wait(&self) { self.lock().failures.set(FailureMode::Stopped); }
+
     /// Sends `Signal::Interrupt` through `handle` when cleanup starts.
     pub fn signal_during_cleanup(&self, handle: CancelHandle) {
         self.lock().cleanup_signal = Some(handle);
     }
 
     /// Records `reason` on `control` when cleanup starts.
+    ///
+    /// # Parameters
+    ///
+    /// - `control`: shared run control stopped when cleanup starts.
+    /// - `reason`: stop reason recorded at cleanup start.
     pub fn stop_during_cleanup(&self, control: RunControl, reason: StopReason) {
         self.lock().cleanup_stop = Some((control, reason));
     }
 
     /// Returns the teardown deadlines supplied to `cleanup_until`.
+    ///
+    /// # Returns
+    ///
+    /// A snapshot of the deadlines in call order, `None` when unset.
     pub fn cleanup_deadlines(&self) -> Vec<Option<Instant>> {
         self.lock().cleanup_deadlines.clone()
     }
@@ -163,23 +172,13 @@ impl ScriptedBackend {
     pub fn successful_destroy_calls(&self) -> u32 { self.lock().successful_destroy_calls }
 }
 
-/// Error variants surfaced by [`ScriptedBackend`], modelling scripted failure
-/// points in backend lifecycle operations.
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub enum ScriptedBackendError {
-    /// Raised when the scripted backend is instructed to fail teardown.
-    #[error("destroy failure")]
-    Destroy,
-    /// Raised when the scripted backend is instructed to fail readiness.
-    #[error("wait failure")]
-    Wait,
-    /// Raised if a run test ever asks the backend to create a volume.
-    #[error("scripted backend does not create volumes")]
-    VolumeUnsupported,
-    /// Raised when the scripted backend cannot record its allocation.
-    #[error("ownership ledger failure: {0}")]
-    Ledger(String),
-}
+pub use test_doubles_error::ScriptedBackendError;
+
+#[path = "test_doubles_error.rs"]
+mod test_doubles_error;
+
+#[path = "test_doubles_volume.rs"]
+mod test_doubles_volume;
 
 impl Backend for ScriptedBackend {
     type Error = ScriptedBackendError;
@@ -256,6 +255,32 @@ impl Backend for ScriptedBackend {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                 ssh_port: 22,
             })
+        })
+    }
+
+    fn wait_for_ready_controlled<'a>(
+        &'a self,
+        handle: &'a InstanceHandle,
+        budget: std::time::Duration,
+        control: &'a RunControl,
+    ) -> BackendFuture<'a, mriya::backend::ReadinessWait, Self::Error> {
+        Box::pin(async move {
+            let should_stop = {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.failures.contains(FailureMode::Stopped)
+            };
+            if should_stop {
+                let _recorded = control.request_stop(StopReason::Terminated);
+                return Ok(mriya::backend::ReadinessWait::Stopped(
+                    StopReason::Terminated,
+                ));
+            }
+            let ready = self.wait_for_ready(handle).await?;
+            let _ = budget;
+            Ok(mriya::backend::ReadinessWait::Ready(ready))
         })
     }
 
@@ -371,19 +396,5 @@ impl ScriptedBackend {
         }
         state.successful_destroy_calls += 1;
         Ok(())
-    }
-}
-
-impl VolumeBackend for ScriptedBackend {
-    fn device_ref(&self, volume_id: &str) -> mriya::DeviceRef {
-        mriya::DeviceRef::new(format!("/dev/disk/by-id/scsi-0SCW_BSSD_{volume_id}"))
-    }
-
-    fn create_volume<'a>(
-        &'a self,
-        _request: &'a VolumeRequest,
-        _ledger: &'a ResourceLedger,
-    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        Box::pin(async { Err(ScriptedBackendError::VolumeUnsupported) })
     }
 }

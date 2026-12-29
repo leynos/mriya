@@ -6,6 +6,7 @@ mod boot_volume_mismatch;
 mod cleanup;
 mod cleanup_support;
 mod cleanup_volumes;
+mod configure;
 mod create_flow;
 mod error;
 mod expiry_sweep;
@@ -83,6 +84,12 @@ pub struct ScalewayBackend {
     http_client: reqwest::Client,
     /// Deadline applied to each wait before a timeout error is returned.
     wait_timeout: Duration,
+    /// Absolute deadline bounding every provider wait on this backend.
+    ///
+    /// Cleanup sets this from its teardown deadline so a wait that starts
+    /// late in the budget cannot open a fresh window past it. `None` lets
+    /// each wait use its configured `wait_timeout`.
+    absolute_wait_deadline: Option<tokio::time::Instant>,
     /// Optional benchmark sink that receives the identifiers of the resources
     /// this backend creates and tears down.
     ///
@@ -150,107 +157,13 @@ impl ScalewayBackend {
             ssh_port: DEFAULT_SSH_PORT,
             poll_interval: POLL_INTERVAL,
             wait_timeout: WAIT_TIMEOUT,
+            absolute_wait_deadline: None,
             http_client: lifecycle::default_http_client(),
             lifecycle_sink: None,
             run_identity: None,
             control: None,
             enforce_work_deadline: true,
         })
-    }
-
-    /// Installs an explicit production run identity.
-    #[must_use]
-    pub fn with_run_identity(mut self, identity: RunIdentity) -> Self {
-        self.run_identity = Some(identity);
-        self
-    }
-
-    /// Installs a shared run control for inventory recording and cancellation.
-    #[must_use]
-    pub fn with_run_control(mut self, control: RunControl) -> Self {
-        self.control = Some(control);
-        self
-    }
-
-    /// Returns the production run identity, when one is installed.
-    #[must_use]
-    pub const fn run_identity(&self) -> Option<&RunIdentity> { self.run_identity.as_ref() }
-
-    /// Returns the installed run control, when there is one.
-    #[must_use]
-    pub const fn run_control(&self) -> Option<&RunControl> { self.control.as_ref() }
-
-    /// Records a provider resource identifier on the shared run control.
-    fn record_resource(&self, kind: &str, id: &str) {
-        if let Some(control) = self.control.as_ref() {
-            control.record_resource(kind, id);
-        }
-    }
-
-    /// Attaches a benchmark lifecycle sink.
-    ///
-    /// The sink receives the identifier of every resource this backend creates
-    /// and the outcome of every teardown. Nothing reads back from it, so an
-    /// attached sink cannot change what the backend does.
-    ///
-    /// # Parameters
-    ///
-    /// - `sink`: the shared sink to notify. Cloned backends share it, so every clone reports to the
-    ///   same collector.
-    ///
-    /// # Returns
-    ///
-    /// This backend with the sink attached.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// let sink = Arc::new(RecordingSink::default());
-    /// let backend = ScalewayBackend::new(config)?.with_lifecycle_sink(sink);
-    /// ```
-    #[must_use]
-    pub fn with_lifecycle_sink(
-        mut self,
-        sink: crate::bench::lifecycle::SharedLifecycleSink,
-    ) -> Self {
-        self.lifecycle_sink = Some(sink);
-        self
-    }
-
-    /// Replaces the HTTP client used for direct Scaleway API requests.
-    ///
-    /// # Parameters
-    ///
-    /// - `client`: the client every later request through this backend uses.
-    ///
-    /// # Returns
-    ///
-    /// This backend with the client attached.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// let backend = ScalewayBackend::new(config)?.with_http_client(reqwest::Client::new());
-    /// ```
-    #[must_use]
-    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
-        self.http_client = client;
-        self
-    }
-
-    /// Replaces the Instances and Block Storage API base URLs.
-    ///
-    /// Intended for tests and compatible endpoints; production leaves the
-    /// documented Scaleway defaults in place.
-    #[must_use]
-    pub fn with_api_bases(
-        mut self,
-        instance_api_base: impl Into<String>,
-        block_api_base: impl Into<String>,
-    ) -> Self {
-        self.instance_api_base = instance_api_base.into();
-        self.block_api_base = block_api_base.into();
-        self
     }
 
     /// Reports an event to the configured sink, if any.
@@ -379,5 +292,5 @@ impl ScalewayBackend {
 }
 
 #[cfg(test)]
-#[path = "backend_tests.rs"]
-mod tests;
+#[path = "configuration_tests.rs"]
+mod configuration_tests;

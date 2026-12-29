@@ -174,3 +174,7 @@ fn git_output_with_input(
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
+
+#[cfg(test)]
+#[path = "tree_pin_tests.rs"]
+mod tests;

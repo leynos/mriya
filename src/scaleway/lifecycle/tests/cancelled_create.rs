@@ -56,8 +56,9 @@ async fn wait_for_create_request(api: &FakeApi) {
     .expect("the create request must reach the provider");
 }
 
-/// A stop recorded while the create response is lost adopts the tagged server
-/// once and leaves teardown able to remove every owned resource.
+/// A stop recorded while the create response is lost reconciles the tagged
+/// server once, reports the allocation unknown because its create-time root is
+/// unproven, and leaves cleanup unable to delete that server.
 #[rstest]
 #[tokio::test]
 async fn a_stopped_create_with_a_lost_response_is_reconciled_by_run_tag() -> Result<()> {
@@ -84,7 +85,14 @@ async fn a_stopped_create_with_a_lost_response_is_reconciled_by_run_tag() -> Res
         () = stop => create.await,
     };
 
-    let handle = result.expect("the reconciled server must be adopted for teardown");
+    let error = result.expect_err("a server recovered by run tag has no create-time root evidence");
+    assert!(
+        matches!(
+            error,
+            crate::scaleway::ScalewayBackendError::AllocationOutcomeUnknown { .. }
+        ),
+        "{error:?}"
+    );
     assert_eq!(control.stop_reason(), Some(StopReason::Interrupted));
     let request_lines = api.lock().requests.clone();
     let creates = request_lines
@@ -102,39 +110,54 @@ async fn a_stopped_create_with_a_lost_response_is_reconciled_by_run_tag() -> Res
         "reconciliation must list by the production run tag: {request_lines:?}"
     );
 
-    let server_tags = api
+    let server = api
         .lock()
         .servers
-        .get(&handle.id)
-        .map_or_else(Vec::new, |server| server.tags.clone());
+        .values()
+        .next()
+        .cloned()
+        .expect("the reconciled server must remain recorded");
     assert!(
-        server_tags.contains(&identity.run_tag().to_owned()),
-        "the create request must carry the run tag: {server_tags:?}"
+        server.tags.contains(&identity.run_tag().to_owned()),
+        "the create request must carry the run tag: {:?}",
+        server.tags
     );
     assert!(
-        server_tags.contains(&identity.expiry_tag()),
-        "the create request must carry the expiry tag: {server_tags:?}"
+        server.tags.contains(&identity.expiry_tag()),
+        "the create request must carry the expiry tag: {:?}",
+        server.tags
+    );
+    assert!(
+        ledger.find(ResourceKind::Server, &server.id).is_some(),
+        "the reconciled server must be recorded"
+    );
+    assert!(
+        ledger.has_unproven_root(),
+        "a server recovered by tag keeps its root unproven"
     );
 
-    let report = backend
+    let cleanup = backend
         .cleanup(&ledger)
         .await
-        .expect("cleanup removes the reconciled server and its owned resources");
+        .expect_err("an unproven root blocks server deletion");
     assert!(
-        report
-            .removed
+        cleanup
+            .causes
             .iter()
-            .any(|resource| resource.kind() == ResourceKind::Server),
-        "{report:?}"
+            .any(|cause| cause.contains("create-time root volume could not be proven")),
+        "{cleanup:?}"
     );
-    assert!(api.server_ids().is_empty(), "the server must be gone");
+    let request_lines = api.lock().requests.clone();
     assert!(
-        api.block_volume_ids().is_empty(),
-        "the surviving SBS root must be removed"
+        !request_lines
+            .iter()
+            .any(|line| line.starts_with("DELETE ") && line.contains("/servers/")),
+        "the retained server must not be deleted: {request_lines:?}"
     );
-    assert!(
-        api.ip_ids().is_empty(),
-        "the surviving dynamic address must be released"
+    assert_eq!(
+        api.server_ids(),
+        vec![server.id.clone()],
+        "the unproven server must remain present"
     );
     Ok(())
 }

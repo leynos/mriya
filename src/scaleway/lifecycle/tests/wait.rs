@@ -35,7 +35,7 @@ fn poll_settings(wait_timeout: Duration) -> PollSettings {
     PollSettings {
         ssh_port: DEFAULT_SSH_PORT,
         poll_interval: POLL_INTERVAL,
-        wait_timeout,
+        wait_deadline: tokio::time::Instant::now() + wait_timeout,
     }
 }
 
@@ -166,6 +166,7 @@ async fn wait_for_ssh_ready_matches_listener_state(
         ssh_port: DEFAULT_SSH_PORT,
         poll_interval: Duration::from_millis(1),
         wait_timeout: Duration::from_millis(50),
+        absolute_wait_deadline: None,
         http_client: super::super::default_http_client(),
         lifecycle_sink: None,
         run_identity: None,

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{ScalewayBackend, run_identity::EXPIRY_SWEEP_GRACE};
+use super::ScalewayBackend;
 use crate::{
     cleanup::ResidualResource,
     ownership::{Disposition, ResourceRef},
@@ -17,6 +17,7 @@ use crate::{
 
 mod discover;
 mod fresh;
+mod fresh_support;
 mod group;
 
 /// Explicit project and zones the production expiry sweep may inspect.
@@ -30,6 +31,10 @@ pub struct ExpirySweepScope {
 
 impl ExpirySweepScope {
     /// Validates that the scope names a project and at least one zone.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` when the scope is usable for discovery.
     ///
     /// # Errors
     ///
@@ -89,12 +94,20 @@ pub struct ExpirySweepReport {
 
 impl ExpirySweepReport {
     /// Reports whether every expired resource it found was verified clean.
+    ///
+    /// # Returns
+    ///
+    /// `true` when there are no failures, causes, or warnings.
     #[must_use]
     pub const fn is_clean(&self) -> bool {
         self.failures.is_empty() && self.causes.is_empty() && self.warnings.is_empty()
     }
 
     /// Returns whether any residual resource or cause remains.
+    ///
+    /// # Returns
+    ///
+    /// `true` when at least one failure or cause remains.
     #[must_use]
     pub const fn has_residual(&self) -> bool {
         !self.failures.is_empty() || !self.causes.is_empty()
@@ -128,7 +141,19 @@ impl FreshResources {
 /// Expired resources are selected by exact production run and expiry tags
 /// after the sweep grace, re-read, and passed to the shared cleanup routine
 /// one run at a time. An individual run failure is recorded and the sweep
-/// continues with the remaining runs.
+/// continues with the remaining runs. Validation failures and cleanup failures
+/// appear in the returned report rather than as a separate error.
+///
+/// # Parameters
+///
+/// - `backend`: backend used for discovery, re-reads, tagging, and cleanup.
+/// - `scope`: explicit project and zones the sweep may inspect.
+/// - `now_epoch_secs`: current time as Unix epoch seconds.
+///
+/// # Returns
+///
+/// A report naming swept runs, verified removals, preserved resources, and any
+/// residual failures, causes, or warnings.
 ///
 /// # Examples
 ///
@@ -155,17 +180,12 @@ pub async fn sweep_expired_runs(
             zone: &zone,
             now_epoch_secs,
             groups: &mut groups,
+            blocked: std::collections::BTreeSet::new(),
             report: &mut report,
         };
         discovery.run().await;
     }
     for ((_, zone), group) in groups {
-        if !group
-            .identity
-            .is_sweepable_at(now_epoch_secs, EXPIRY_SWEEP_GRACE)
-        {
-            continue;
-        }
         group::sweep_group(
             group::SweepTarget {
                 backend,

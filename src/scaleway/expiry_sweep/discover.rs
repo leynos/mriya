@@ -1,12 +1,15 @@
 //! Discovery of expired production resources by exact tags.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::ExpirySweepReport;
 use crate::scaleway::{
     ScalewayBackend,
     ScalewayBackendError,
-    lifecycle::ListQuery,
+    lifecycle::{
+        ListQuery,
+        models::{BlockVolumeModel, PublicIpModel, ServerModel, VolumeModel},
+    },
     run_identity::{EXPIRY_SWEEP_GRACE, RunIdentity, parse_production_tags},
 };
 
@@ -24,12 +27,6 @@ pub(super) struct RunGroup {
     pub(super) public_ips: Vec<String>,
 }
 
-/// One resource carrying candidate tags.
-struct TaggedResource<'a> {
-    /// Resource tags.
-    tags: &'a [String],
-}
-
 /// Shared state while discovering expired resources in one zone.
 pub(super) struct ZoneDiscovery<'a> {
     /// Provider backend used for listings.
@@ -42,6 +39,8 @@ pub(super) struct ZoneDiscovery<'a> {
     pub(super) now_epoch_secs: u64,
     /// Candidate groups keyed by run tag and zone.
     pub(super) groups: &'a mut BTreeMap<(String, String), RunGroup>,
+    /// Keys excluded for the rest of discovery after a tag conflict.
+    pub(super) blocked: BTreeSet<(String, String)>,
     /// Report receiving candidates, warnings, and causes.
     pub(super) report: &'a mut ExpirySweepReport,
 }
@@ -49,119 +48,78 @@ pub(super) struct ZoneDiscovery<'a> {
 impl ZoneDiscovery<'_> {
     /// Lists each resource family in the zone and records expired candidates.
     pub(super) async fn run(&mut self) {
-        if let Err(error) = self.discover_servers().await {
-            self.report
-                .causes
-                .push(format!("listing servers in {}: {error}", self.zone));
-        }
-        self.discover_instance_volumes().await;
-        self.discover_block_volumes().await;
-        self.discover_ips().await;
-    }
-
-    /// Lists servers in the zone and records expired tagged candidates.
-    async fn discover_servers(&mut self) -> Result<(), ScalewayBackendError> {
         let query = ListQuery {
             zone: self.zone,
             project_id: self.project_id,
             tag: None,
         };
-        for server in self.backend.list_servers(query).await? {
-            if !server.is_in_zone(self.zone) || !server.is_in_project(self.project_id) {
-                continue;
-            }
-            let outcome = self.record_candidate(&TaggedResource { tags: &server.tags }, |group| {
-                group.servers.push(server.id.clone());
-            });
-            self.record_warning(outcome);
-        }
-        Ok(())
-    }
-
-    /// Lists Instances API volumes in the zone and records candidates.
-    async fn discover_instance_volumes(&mut self) {
+        let servers = self.backend.list_servers(query).await;
+        self.record_scoped(ScopedListing {
+            label: "servers",
+            accept: |_| true,
+            family: Family::Servers,
+            listed: servers,
+        });
         let query = ListQuery {
             zone: self.zone,
             project_id: self.project_id,
             tag: None,
         };
-        let volumes = match self.backend.list_instance_volumes(query).await {
-            Ok(volumes) => volumes,
+        let volumes = self.backend.list_instance_volumes(query).await;
+        self.record_scoped(ScopedListing {
+            label: "instance volumes",
+            accept: |_| true,
+            family: Family::InstanceVolumes,
+            listed: volumes,
+        });
+        let query = ListQuery {
+            zone: self.zone,
+            project_id: self.project_id,
+            tag: None,
+        };
+        let volumes = self.backend.list_block_volumes(query).await;
+        self.record_scoped(ScopedListing {
+            label: "block volumes",
+            accept: |_| true,
+            family: Family::BlockVolumes,
+            listed: volumes,
+        });
+        let ips: Result<Vec<PublicIpModel>, ScalewayBackendError> =
+            self.backend.list_ips(self.zone, self.project_id).await;
+        self.record_scoped(ScopedListing {
+            label: "public IPs",
+            accept: |ip: &PublicIpModel| ip.dynamic,
+            family: Family::PublicIps,
+            listed: ips,
+        });
+    }
+
+    /// Records expired candidates from one listing, reporting a listing failure
+    /// as a cause and continuing with the other resource families.
+    fn record_scoped<T: ScopedResource>(&mut self, listing: ScopedListing<'_, T>) {
+        let listed = match listing.listed {
+            Ok(listed) => listed,
             Err(error) => {
                 self.report.causes.push(format!(
-                    "listing instance volumes in {}: {error}",
-                    self.zone
+                    "listing {} in {}: {error}",
+                    listing.label, self.zone
                 ));
                 return;
             }
         };
-        for volume in volumes {
-            if !volume.project.trim().is_empty() && volume.project != self.project_id {
+        for resource in listed {
+            if !(listing.accept)(&resource)
+                || !scope_matches(
+                    resource.project(),
+                    resource.zone(),
+                    self.project_id,
+                    self.zone,
+                )
+            {
                 continue;
             }
-            if !volume.zone.trim().is_empty() && volume.zone != self.zone {
-                continue;
-            }
-            let outcome = self.record_candidate(&TaggedResource { tags: &volume.tags }, |group| {
-                group.instance_volumes.push(volume.id.clone());
-            });
-            self.record_warning(outcome);
-        }
-    }
-
-    /// Lists Block Storage volumes in the zone and records candidates.
-    async fn discover_block_volumes(&mut self) {
-        let query = ListQuery {
-            zone: self.zone,
-            project_id: self.project_id,
-            tag: None,
-        };
-        let volumes = match self.backend.list_block_volumes(query).await {
-            Ok(volumes) => volumes,
-            Err(error) => {
-                self.report
-                    .causes
-                    .push(format!("listing block volumes in {}: {error}", self.zone));
-                return;
-            }
-        };
-        for volume in volumes {
-            if !volume.project_id.trim().is_empty() && volume.project_id != self.project_id {
-                continue;
-            }
-            if !volume.zone.trim().is_empty() && volume.zone != self.zone {
-                continue;
-            }
-            let outcome = self.record_candidate(&TaggedResource { tags: &volume.tags }, |group| {
-                group.block_volumes.push(volume.id.clone());
-            });
-            self.record_warning(outcome);
-        }
-    }
-
-    /// Lists public IPs in the zone and records tagged dynamic candidates.
-    async fn discover_ips(&mut self) {
-        let ips = match self.backend.list_ips(self.zone, self.project_id).await {
-            Ok(ips) => ips,
-            Err(error) => {
-                self.report
-                    .causes
-                    .push(format!("listing public IPs in {}: {error}", self.zone));
-                return;
-            }
-        };
-        for ip in ips {
-            if !ip.dynamic {
-                continue;
-            }
-            if !ip.project.trim().is_empty() && ip.project != self.project_id {
-                continue;
-            }
-            if !ip.zone.trim().is_empty() && ip.zone != self.zone {
-                continue;
-            }
-            let outcome = self.record_candidate(&TaggedResource { tags: &ip.tags }, |group| {
-                group.public_ips.push(ip.id.clone());
+            let outcome = self.record_candidate(resource.tags(), |group| {
+                listing.family.push(group, resource.id());
             });
             self.record_warning(outcome);
         }
@@ -171,14 +129,15 @@ impl ZoneDiscovery<'_> {
     /// expired.
     ///
     /// Returns a warning when a valid expired tag conflicts with another expiry
-    /// already grouped under the same run tag, so conflicting resources are left
-    /// untouched.
+    /// already grouped under the same run tag. The conflicting group is removed
+    /// and its key blocked for the rest of discovery, so cleanup never depends
+    /// on listing order; groups with consistent tags remain eligible.
     fn record_candidate(
         &mut self,
-        candidate: &TaggedResource<'_>,
+        tags: &[String],
         push: impl FnOnce(&mut RunGroup),
     ) -> Result<(), String> {
-        let Ok(Some(parsed)) = parse_production_tags(candidate.tags) else {
+        let Ok(Some(parsed)) = parse_production_tags(tags) else {
             return Ok(());
         };
         if !parsed.is_expired_at(self.now_epoch_secs, EXPIRY_SWEEP_GRACE) {
@@ -187,10 +146,28 @@ impl ZoneDiscovery<'_> {
         let zone = self.zone;
         let identity = RunIdentity::from_tags(parsed.run_tag.clone(), parsed.expires_at_epoch_secs)
             .map_err(|error| format!("invalid production identity in zone {zone}: {error}"))?;
+        self.add_group_candidate(identity, push)
+    }
+
+    /// Adds one expired resource to the group for its identity, blocking a
+    /// conflicting group.
+    fn add_group_candidate(
+        &mut self,
+        identity: RunIdentity,
+        push: impl FnOnce(&mut RunGroup),
+    ) -> Result<(), String> {
+        let zone = self.zone;
         let key = (identity.run_tag().to_owned(), zone.to_owned());
-        if let Some(existing) = self.groups.get(&key)
-            && existing.identity != identity
+        if self.blocked.contains(&key) {
+            return Ok(());
+        }
+        if self
+            .groups
+            .get(&key)
+            .is_some_and(|existing| existing.identity != identity)
         {
+            self.groups.remove(&key);
+            self.blocked.insert(key);
             return Err(format!(
                 "run {} carries conflicting production expiry tags in zone {zone}",
                 identity.run_tag()
@@ -215,4 +192,92 @@ impl ZoneDiscovery<'_> {
                 .push(format!("{}: {message}", self.zone));
         }
     }
+}
+
+/// One provider listing and the rules for recording its candidates.
+struct ScopedListing<'a, T> {
+    /// Human-readable resource family name for failure causes.
+    label: &'a str,
+    /// Predicate selecting candidates eligible for the sweep.
+    accept: fn(&T) -> bool,
+    /// Family whose identifier list receives each candidate.
+    family: Family,
+    /// Result of the provider listing call.
+    listed: Result<Vec<T>, ScalewayBackendError>,
+}
+
+/// The resource family a discovered candidate belongs to.
+#[derive(Clone, Copy)]
+enum Family {
+    /// Instances API server.
+    Servers,
+    /// Instances API volume.
+    InstanceVolumes,
+    /// Block Storage volume.
+    BlockVolumes,
+    /// Dynamic public IP address.
+    PublicIps,
+}
+
+impl Family {
+    /// Records one candidate identifier on its run group.
+    fn push(self, group: &mut RunGroup, id: &str) {
+        let target = match self {
+            Self::Servers => &mut group.servers,
+            Self::InstanceVolumes => &mut group.instance_volumes,
+            Self::BlockVolumes => &mut group.block_volumes,
+            Self::PublicIps => &mut group.public_ips,
+        };
+        target.push(id.to_owned());
+    }
+}
+
+/// Reports whether reported project and zone belong to the sweep's scope.
+///
+/// An omitted field is not evidence of a mismatch; only a non-blank value that
+/// differs from the expected scope rejects the resource.
+fn scope_matches(project: &str, zone: &str, expected_project: &str, expected_zone: &str) -> bool {
+    let project_ok = project.trim().is_empty() || project == expected_project;
+    let zone_ok = zone.trim().is_empty() || zone == expected_zone;
+    project_ok && zone_ok
+}
+
+/// A listed provider resource carrying the fields discovery reads.
+trait ScopedResource {
+    /// Returns the provider identifier.
+    fn id(&self) -> &str;
+    /// Returns the project reported for the resource.
+    fn project(&self) -> &str;
+    /// Returns the zone reported for the resource.
+    fn zone(&self) -> &str;
+    /// Returns the resource's tags.
+    fn tags(&self) -> &[String];
+}
+
+impl ScopedResource for ServerModel {
+    fn id(&self) -> &str { &self.id }
+    fn project(&self) -> &str { &self.project }
+    fn zone(&self) -> &str { &self.zone }
+    fn tags(&self) -> &[String] { &self.tags }
+}
+
+impl ScopedResource for VolumeModel {
+    fn id(&self) -> &str { &self.id }
+    fn project(&self) -> &str { &self.project }
+    fn zone(&self) -> &str { &self.zone }
+    fn tags(&self) -> &[String] { &self.tags }
+}
+
+impl ScopedResource for BlockVolumeModel {
+    fn id(&self) -> &str { &self.id }
+    fn project(&self) -> &str { &self.project_id }
+    fn zone(&self) -> &str { &self.zone }
+    fn tags(&self) -> &[String] { &self.tags }
+}
+
+impl ScopedResource for PublicIpModel {
+    fn id(&self) -> &str { &self.id }
+    fn project(&self) -> &str { &self.project }
+    fn zone(&self) -> &str { &self.zone }
+    fn tags(&self) -> &[String] { &self.tags }
 }

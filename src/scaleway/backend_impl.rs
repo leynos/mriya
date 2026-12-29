@@ -166,16 +166,12 @@ impl Backend for ScalewayBackend {
         deadline: Option<std::time::Instant>,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
         Box::pin(async move {
-            // Clamp provider polling waits to the teardown budget so a wait
-            // for a server to stop or disappear cannot outlive it. Cleanup's
-            // cooperative deadline stops new work; this keeps any single
-            // reconciliation or power-off wait bounded by the same budget.
+            // Bound every provider wait by the absolute teardown deadline.
+            // Clamping the duration once at cleanup start would let a wait
+            // that starts late open a fresh window past the deadline; the
+            // absolute field is read when each wait begins instead.
             let mut backend = self.without_work_deadline();
-            if let Some(teardown_deadline) = deadline {
-                let remaining =
-                    teardown_deadline.saturating_duration_since(std::time::Instant::now());
-                backend.wait_timeout = backend.wait_timeout.min(remaining);
-            }
+            backend.absolute_wait_deadline = deadline.map(tokio::time::Instant::from_std);
             super::cleanup::cleanup_ledger_until(&backend, ledger, deadline).await
         })
     }
@@ -345,3 +341,7 @@ pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
 #[cfg(test)]
 #[path = "backend_impl_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "backend_impl_more_tests.rs"]
+mod more_tests;

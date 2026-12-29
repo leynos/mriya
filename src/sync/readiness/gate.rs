@@ -7,7 +7,7 @@ use mockable::Env;
 use tokio::time::{Instant, sleep};
 
 use super::{
-    super::{CommandRunner, SyncError, Syncer},
+    super::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
     ReadinessCall,
     deadline::{attempt_pause, next_attempt_deadline},
     diagnostics::{ProbeFailure, ReadinessOutcome, ReadinessTarget, SshReadinessError},
@@ -20,8 +20,14 @@ use crate::{
 
 /// Why a controlled readiness gate did not complete.
 pub(in crate::sync) enum GateError {
-    /// The run control recorded a stop.
-    Stopped(StopReason),
+    /// The run control recorded a stop, with any cleanup warning from a
+    /// stopped probe.
+    Stopped {
+        /// Recorded stop reason deciding the exit status.
+        reason: StopReason,
+        /// Cleanup warning from the stopped probe, empty when none.
+        stop_note: String,
+    },
     /// The gate failed for an authentication or command reason.
     Readiness(SshReadinessError),
 }
@@ -49,13 +55,13 @@ impl<R: CommandRunner> Syncer<R> {
             .await
         {
             Ok(()) => Ok(()),
-            Err(GateError::Stopped(_)) => Err(SshReadinessError::Command {
+            Err(GateError::Stopped { reason, stop_note }) => Err(SshReadinessError::Command {
                 attempts: 0,
                 elapsed: std::time::Duration::ZERO,
                 source: SyncError::Cancelled {
                     program: String::from("ssh"),
-                    reason: StopReason::Interrupted,
-                    stop_note: String::new(),
+                    reason,
+                    stop_note,
                 },
             }),
             Err(GateError::Readiness(error)) => Err(error),
@@ -77,65 +83,99 @@ impl<R: CommandRunner> Syncer<R> {
             .readiness_target(networking, call.env, policy)
             .map_err(GateError::Readiness)?;
         let gate_started = Instant::now();
-        let policy_deadline = gate_started + policy.timeout();
-        let run_deadline = call
-            .control
-            .and_then(RunControl::deadline)
-            .map(Instant::from_std);
-        let deadline = run_deadline.map_or(policy_deadline, |limit| limit.min(policy_deadline));
+        let deadline = gate_deadline(policy, gate_started, call.control);
         let mut outcome = ReadinessOutcome::default();
 
         while let Some(attempt_deadline) = next_attempt_deadline(deadline) {
             if let Some(reason) = stopped(call.control) {
-                return Err(GateError::Stopped(reason));
+                return Err(GateError::Stopped {
+                    reason,
+                    stop_note: String::new(),
+                });
             }
             outcome.attempts += 1;
             let probe = self.probe_until_with_env(networking, attempt_deadline, call);
-            match probe {
-                // A runner that ignores the per-call deadline can still return
-                // success after the gate's budget is spent. That is a timeout,
-                // not readiness within the deadline, so remote work must not
-                // start on it.
-                Ok(output)
-                    if output.exit_code == Some(0) && next_attempt_deadline(deadline).is_some() =>
-                {
-                    return stopped(call.control)
-                        .map_or(Ok(()), |reason| Err(GateError::Stopped(reason)));
+            let mut probe_context = ProbeContext {
+                deadline,
+                control: call.control,
+                gate_started,
+                outcome: &mut outcome,
+            };
+            match self.after_probe(probe, &mut probe_context)? {
+                ProbeStep::Ready => return Ok(()),
+                ProbeStep::Stop { reason, stop_note } => {
+                    return Err(GateError::Stopped { reason, stop_note });
                 }
-                Ok(output) if output.exit_code == Some(0) => break,
-                Ok(output) => outcome.last_probe = Some(ProbeFailure::from_output(&output)),
-                Err(SyncError::Cancelled { reason, .. }) => {
-                    return Err(GateError::Stopped(reason));
-                }
-                Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
-                    // Keep the runner's cleanup warning: the group could not be
-                    // signalled, so descendants may remain alive.
-                    outcome.cleanup_warning = stop_note;
-                    break;
-                }
-                Err(source) => {
-                    return Err(GateError::Readiness(SshReadinessError::Command {
-                        attempts: outcome.attempts,
-                        elapsed: gate_started.elapsed(),
-                        source,
-                    }));
-                }
+                ProbeStep::Continue => {}
+                ProbeStep::DeadlineReached => break,
             }
 
             let Some(pause) = attempt_pause(deadline, policy.interval()) else {
                 break;
             };
             if let Some(reason) = pause_until_stop(call.control, pause).await {
-                return Err(GateError::Stopped(reason));
+                return Err(GateError::Stopped {
+                    reason,
+                    stop_note: String::new(),
+                });
             }
         }
 
         if let Some(reason) = stopped(call.control) {
-            return Err(GateError::Stopped(reason));
+            return Err(GateError::Stopped {
+                reason,
+                stop_note: std::mem::take(&mut outcome.cleanup_warning),
+            });
         }
         Err(GateError::Readiness(
             outcome.into_timeout(&target, gate_started.elapsed()),
         ))
+    }
+
+    /// Classifies one probe result into the gate's next step.
+    fn after_probe(
+        &self,
+        probe: Result<RemoteCommandOutput, SyncError>,
+        context: &mut ProbeContext<'_>,
+    ) -> Result<ProbeStep, GateError> {
+        let deadline = context.deadline;
+        let control = context.control;
+        let gate_started = context.gate_started;
+        let outcome = &mut *context.outcome;
+        match probe {
+            // A runner that ignores the per-call deadline can still return
+            // success after the gate's budget is spent. That is a timeout, not
+            // readiness within the deadline, so remote work must not start.
+            Ok(output)
+                if output.exit_code == Some(0) && next_attempt_deadline(deadline).is_some() =>
+            {
+                Ok(
+                    stopped(control).map_or(ProbeStep::Ready, |reason| ProbeStep::Stop {
+                        reason,
+                        stop_note: String::new(),
+                    }),
+                )
+            }
+            Ok(output) if output.exit_code == Some(0) => Ok(ProbeStep::DeadlineReached),
+            Ok(output) => {
+                outcome.last_probe = Some(ProbeFailure::from_output(&output));
+                Ok(ProbeStep::Continue)
+            }
+            Err(SyncError::Cancelled {
+                reason, stop_note, ..
+            }) => Ok(ProbeStep::Stop { reason, stop_note }),
+            Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
+                // Keep the runner's cleanup warning: the group could not be
+                // signalled, so descendants may remain alive.
+                outcome.cleanup_warning = stop_note;
+                Ok(ProbeStep::DeadlineReached)
+            }
+            Err(source) => Err(GateError::Readiness(SshReadinessError::Command {
+                attempts: outcome.attempts,
+                elapsed: gate_started.elapsed(),
+                source,
+            })),
+        }
     }
 
     /// Builds the readiness target from the configured identity.
@@ -160,6 +200,48 @@ impl<R: CommandRunner> Syncer<R> {
             timeout: policy.timeout(),
         })
     }
+}
+
+/// State shared while classifying one probe result.
+struct ProbeContext<'a> {
+    /// Gate deadline, bounded by the run deadline.
+    deadline: Instant,
+    /// Shared run control when the gate belongs to a controlled run.
+    control: Option<&'a RunControl>,
+    /// When the gate started, used for elapsed-time diagnostics.
+    gate_started: Instant,
+    /// Accumulated probe outcome for this gate run.
+    outcome: &'a mut ReadinessOutcome,
+}
+
+/// What the gate should do after one probe attempt.
+enum ProbeStep {
+    /// The instance authenticated within the gate's budget.
+    Ready,
+    /// The attempt failed and a later retry may succeed.
+    Continue,
+    /// A stop was recorded while the attempt ran.
+    Stop {
+        /// Recorded stop reason deciding the exit status.
+        reason: StopReason,
+        /// Cleanup warning from the stopped probe, empty when none.
+        stop_note: String,
+    },
+    /// The gate's budget is spent, so no further attempt may start.
+    DeadlineReached,
+}
+
+/// Returns the gate deadline, limited by the run's deadline when configured.
+fn gate_deadline(
+    policy: SshReadinessPolicy,
+    started: Instant,
+    control: Option<&RunControl>,
+) -> Instant {
+    let policy_deadline = started + policy.timeout();
+    control
+        .and_then(RunControl::deadline)
+        .map(Instant::from_std)
+        .map_or(policy_deadline, |limit| limit.min(policy_deadline))
 }
 
 /// Returns the stop reason shared by `control`, when there is one.

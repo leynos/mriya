@@ -45,7 +45,7 @@ fn readiness_cases() -> Vec<(RunError<StubError>, &'static str)> {
 
     vec![
         (
-            RunError::Provision(StubError::Stub),
+            RunError::provision(StubError::Stub),
             "failed to create instance",
         ),
         (

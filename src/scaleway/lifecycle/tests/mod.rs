@@ -97,6 +97,10 @@ mod cleanup_root_flow;
 mod cleanup_root_presence;
 mod cleanup_root_resolution;
 
+mod reconcile_stopped;
+
+mod reconcile_stopped_identity;
+
 mod records_persist;
 mod records_persist_duplicates;
 mod records_persist_unaccounted;
@@ -128,6 +132,8 @@ mod create_failure_ips;
 
 mod create_flow;
 
+mod create_flow_journal;
+
 mod create_flow_observed;
 mod create_flow_probe;
 
@@ -139,6 +145,10 @@ mod create_recovery_ips;
 mod create_recovery_replay;
 
 mod create_root_cancel;
+
+mod create_stop_boot;
+
+mod production_tagging;
 
 mod create_unproven;
 
@@ -157,12 +167,23 @@ mod create_workflow;
 mod decode;
 mod decode_cleanup;
 mod expiry_sweep;
+mod expiry_sweep_conflict;
 mod expiry_sweep_delete;
+mod expiry_sweep_fresh;
+mod expiry_sweep_fresh_failures;
+mod expiry_sweep_fresh_owned;
+
+mod expiry_sweep_fresh_reads;
+mod expiry_sweep_pre_tagged;
 mod expiry_sweep_support;
 
 mod image;
 
 mod wait;
+mod wait_controlled;
+mod wait_timeout_stop;
+
+mod work_deadline_tests;
 
 mod fake_api;
 

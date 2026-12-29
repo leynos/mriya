@@ -144,6 +144,15 @@ where
     /// With a control installed, phase boundaries stop admitting work after a
     /// signal or deadline, runner calls use the controlled process-group path,
     /// and a stop is reported as [`RunError::Stopped`].
+    ///
+    /// # Parameters
+    ///
+    /// - `control`: shared control carrying the deadline, stop signal, and resource inventory for
+    ///   this run.
+    ///
+    /// # Returns
+    ///
+    /// This orchestrator with the run control installed.
     #[must_use]
     pub fn with_run_control(mut self, control: crate::run_control::RunControl) -> Self {
         self.control = Some(control);
@@ -151,6 +160,11 @@ where
     }
 
     /// Returns the installed run control, when there is one.
+    ///
+    /// # Returns
+    ///
+    /// A reference to the installed run control, or `None` when the run is not
+    /// controlled.
     #[must_use]
     pub const fn run_control(&self) -> Option<&crate::run_control::RunControl> {
         self.control.as_ref()
@@ -159,8 +173,19 @@ where
     /// Sets a separate budget for teardown, measured from when teardown starts.
     ///
     /// The budget bounds cleanup only: the run's work budget keeps its own
-    /// deadline and does not consume teardown time. `mriya run` installs the
-    /// 120-second teardown budget; `init` and benchmarks leave it unset.
+    /// deadline and does not consume teardown time. It applies only to
+    /// controlled execution, which calls `Backend::cleanup_until` with the
+    /// deadline derived from this budget; the non-controlled `execute` path
+    /// ignores it. `mriya run` installs the 120-second teardown budget; `init`
+    /// and benchmarks leave it unset.
+    ///
+    /// # Parameters
+    ///
+    /// - `budget`: maximum time teardown may take from when it starts.
+    ///
+    /// # Returns
+    ///
+    /// This orchestrator with the teardown budget installed.
     #[must_use]
     pub const fn with_teardown_budget(mut self, budget: Duration) -> Self {
         self.teardown_budget = Some(budget);
@@ -168,6 +193,11 @@ where
     }
 
     /// Returns the configured teardown budget, when one is installed.
+    ///
+    /// # Returns
+    ///
+    /// The configured teardown duration, or `None` when teardown shares the
+    /// provider's default wait window.
     #[must_use]
     pub const fn teardown_budget(&self) -> Option<Duration> { self.teardown_budget }
 

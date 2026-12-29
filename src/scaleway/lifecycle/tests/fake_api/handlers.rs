@@ -43,6 +43,12 @@ pub(super) fn list_servers(state: &FakeState, _zone: &str, request: &Request) ->
 
 /// Returns one server.
 pub(super) fn get_server(state: &FakeState, id: &str) -> Response {
+    if state.knobs.hide_server_get {
+        return Response::error(404, "no such server");
+    }
+    if state.knobs.fail_get_server {
+        return Response::error(500, "server read failed");
+    }
     state.servers.get(id).map_or_else(
         || Response::error(404, "no such server"),
         |server| Response::json(200, &json!({ "server": server_json(server) })),

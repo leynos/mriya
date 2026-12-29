@@ -204,7 +204,7 @@ fn carries_cleanup(error: &mriya::RunError<ScalewayBackendError>) -> bool {
         | mriya::RunError::Teardown { .. }
         | mriya::RunError::TeardownRetained { .. } => true,
         mriya::RunError::Cancelled(cancelled) => cancelled.cleanup.is_some(),
-        mriya::RunError::Provision(_)
+        mriya::RunError::Provision { .. }
         | mriya::RunError::Stopped { .. }
         | mriya::RunError::Transport { .. }
         | mriya::RunError::Wait { .. }

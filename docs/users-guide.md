@@ -153,10 +153,12 @@ Teardown is structural for every resolved outcome. Readiness, the optional
 cache mount, workspace sync, the optional cloud-init wait, the optional hooks
 and the workload all run inside one scope, and any error they return is
 followed by exactly one teardown attempt. The guarantee does not cover outcomes
-that never resolve: a cancelled future, a panic, a killed process or a signal
-can end the scope before teardown runs, and a provider may delete an instance
-for its own reasons. A teardown failure also cannot prove that nothing billable
-remains; check the provider console.
+that never resolve: a cancelled future, a panic, or an external kill can end
+the scope before teardown runs, and a provider may delete an instance for its
+own reasons. `mriya run` handles `SIGINT` and `SIGTERM` by recording a stop
+reason and letting the same teardown run; only a second signal can force an
+exit before teardown finishes. A teardown failure also cannot prove that
+nothing billable remains; check the provider console.
 
 ## Run a command remotely
 
@@ -175,15 +177,17 @@ that order of precedence. Existing phase limits still apply when they are
 shorter than the run budget. A value of zero, or one that cannot be represented
 as a deadline, is rejected before any provider request.
 
-The workload runs inside a child shell that emits a per-invocation completion
-record after it exits. Mriya accepts a remote status only when SSH itself
-succeeded and exactly one matching record arrived. That lets a workload's own
-exit status of 255 remain distinct from OpenSSH's transport status of 255, and
-it means a disconnect, a missing record, or a malformed record is reported as
-an infrastructure transport failure with exit status 255. The completion record
-is withheld from displayed stderr, while the workload's own output is
-preserved. Readiness probes, cache mounts, and cloud-init checks use raw SSH
-and do not use this protocol.
+The workload runs inside a POSIX `sh -c` child shell (`/bin/sh`, which is
+`dash` on Ubuntu 24.04) that emits a per-invocation completion record after it
+exits. Bash-only syntax such as `[[ ... ]]` is not supported unless the
+workload invokes Bash explicitly. Mriya accepts a remote status only when SSH
+itself succeeded and exactly one matching record arrived. That lets a
+workload's own exit status of 255 remain distinct from OpenSSH's transport
+status of 255, and it means a disconnect, a missing record, or a malformed
+record is reported as an infrastructure transport failure with exit status 255.
+The completion record is withheld from displayed stderr, while the workload's
+own output is preserved. Readiness probes, cache mounts, and cloud-init checks
+use raw SSH and do not use this protocol.
 
 Direct SSH and rsync's `--rsh` share keepalive options: `ConnectTimeout=10`,
 `ServerAliveInterval=15`, and `ServerAliveCountMax=3`. They reuse the existing
@@ -734,8 +738,11 @@ they are part of the configuration surface users already have on disk.
   The verification covers servers, both volume families, and public addresses;
   see
   [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation). A
-  cancelled future, a panic, or a process signal can end the scope before
-  cleanup runs; the journal then lets `mriya recover` reconcile the run.
+  cancelled future, a panic, or an external kill can end the scope before
+  cleanup runs; the journal then lets `mriya recover` reconcile the run. A
+  `SIGINT` or `SIGTERM` received by `mriya run` is recorded as a stop and still
+  reaches the ownership-aware cleanup path; only a second signal can force an
+  early exit after reporting known resource identifiers.
 
 Every Scaleway API request — including product-catalogue and image lookup,
 instance reads and lists, server or volume creation, cloud-init user-data
@@ -1414,8 +1421,7 @@ repository. Treat them as the check to run before relying on cleanup for an
 account with resources you care about.
 
 The janitor used by the live test suite remains tag-scoped to one test run and
-does not sweep resources created outside it, unless you run it with
-`--production`.
+does not sweep resources created outside it, unless invoked with `--production`.
 
 ### Concurrency
 

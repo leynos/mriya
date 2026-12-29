@@ -11,6 +11,7 @@ use std::{
 };
 
 use clap::Parser;
+use mockable::DefaultEnv;
 use mriya::{
     janitor::{
         DEFAULT_SCW_BIN,
@@ -46,7 +47,7 @@ struct Cli {
     #[arg(long = "zone", value_delimiter = ',', action = clap::ArgAction::Append)]
     zones: Vec<String>,
     /// Scaleway API secret key used in production mode.
-    #[arg(long, env = "SCW_SECRET_KEY")]
+    #[arg(long)]
     secret_key: Option<String>,
     /// Repeat the production sweep every N seconds (0 runs it once).
     #[arg(long, default_value_t = 0)]
@@ -60,7 +61,7 @@ fn main() -> Result<(), String> {
             .enable_all()
             .build()
             .map_err(|err| format!("failed to start async runtime: {err}"))?;
-        runtime.block_on(production_main(cli))
+        runtime.block_on(production_main(cli, &DefaultEnv))
     } else {
         test_run_main(cli)
     }
@@ -85,24 +86,44 @@ fn test_run_main(cli: Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolves the production secret key, preferring `--secret-key`.
+///
+/// The fallback reads `SCW_SECRET_KEY` through the injected environment, so
+/// the named read stays inside the environment boundary and tests can supply
+/// a mock. An undecodable value is reported rather than treated as absent.
+fn resolve_secret_key(cli_key: Option<String>, env: &impl mockable::Env) -> Result<String, String> {
+    if let Some(key) = cli_key {
+        return Ok(key);
+    }
+    match env.raw("SCW_SECRET_KEY") {
+        Ok(value) => Ok(value),
+        Err(std::env::VarError::NotPresent) => Ok(String::new()),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(String::from("SCW_SECRET_KEY is not valid Unicode"))
+        }
+    }
+}
+
 /// Runs the production expiry sweep once or on an interval.
-async fn production_main(cli: Cli) -> Result<(), String> {
-    let config = ProductionJanitorConfig::new(
-        cli.project_id,
-        cli.zones,
-        cli.secret_key.unwrap_or_default(),
-    )
-    .map_err(|err| err.to_string())?;
+async fn production_main(cli: Cli, env: &impl mockable::Env) -> Result<(), String> {
+    let secret_key = resolve_secret_key(cli.secret_key, env)?;
+    let config = ProductionJanitorConfig::new(cli.project_id, cli.zones, secret_key)
+        .map_err(|err| err.to_string())?;
     let janitor = ProductionJanitor::new(&config).map_err(|err| err.to_string())?;
-    if cli.interval_seconds == 0 {
-        let report = run_sweep(&janitor).await?;
+    run_production(&janitor, Duration::from_secs(cli.interval_seconds)).await
+}
+
+/// Runs the production sweep once when `interval` is zero, otherwise on a loop.
+async fn run_production(janitor: &ProductionJanitor, interval: Duration) -> Result<(), String> {
+    if interval.is_zero() {
+        let report = run_sweep(janitor).await?;
         print_report(&report)?;
         if !report.is_clean() {
             return Err(format_summary(&report));
         }
         return Ok(());
     }
-    run_loop(&janitor, Duration::from_secs(cli.interval_seconds)).await
+    run_loop(janitor, interval).await
 }
 
 /// Runs production sweeps until the interval loop is interrupted.
@@ -183,4 +204,91 @@ fn format_summary(report: &ExpirySweepReport) -> String {
         report.causes.len(),
         report.warnings.len()
     )
+}
+
+#[cfg(test)]
+#[path = "mriya_janitor_support/tests.rs"]
+mod binary_tests;
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for secret-key resolution and CLI parsing.
+
+    use std::collections::HashMap;
+
+    use clap::Parser;
+    use mockable::MockEnv;
+
+    use super::*;
+
+    /// Builds a mock environment answering `raw` from a fixed table.
+    fn mock_env(pairs: &[(&str, &str)]) -> MockEnv {
+        let table: HashMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        let for_raw = table.clone();
+        let mut env = MockEnv::new();
+        env.expect_string()
+            .returning(move |key| table.get(key).cloned());
+        env.expect_raw().returning(move |key| {
+            for_raw
+                .get(key)
+                .cloned()
+                .ok_or(std::env::VarError::NotPresent)
+        });
+        env
+    }
+
+    /// Builds a mock environment whose `raw` answers through `responds`.
+    fn mock_env_with_raw(
+        responds: impl Fn(&str) -> Result<String, std::env::VarError> + Send + Sync + 'static,
+    ) -> MockEnv {
+        let shared = std::sync::Arc::new(responds);
+        let for_raw = std::sync::Arc::clone(&shared);
+        let mut env = MockEnv::new();
+        env.expect_raw().returning(move |key| for_raw(key));
+        env.expect_string().returning(move |key| shared(key).ok());
+        env
+    }
+
+    #[test]
+    fn a_cli_secret_key_wins_over_the_environment() {
+        let env = mock_env(&[("SCW_SECRET_KEY", "from-env")]);
+        let key =
+            resolve_secret_key(Some(String::from("from-cli")), &env).expect("the CLI key resolves");
+        assert_eq!(key, "from-cli");
+    }
+
+    #[test]
+    fn the_environment_supplies_the_secret_key_fallback() {
+        let env = mock_env(&[("SCW_SECRET_KEY", "from-env")]);
+        let key = resolve_secret_key(None, &env).expect("the environment key resolves");
+        assert_eq!(key, "from-env");
+    }
+
+    #[test]
+    fn an_absent_secret_key_stays_empty_for_config_validation() {
+        let env = mock_env(&[]);
+        let key = resolve_secret_key(None, &env).expect("absence is not a decoding error");
+        assert!(key.is_empty(), "{key:?}");
+    }
+
+    #[test]
+    fn an_undecodable_secret_key_is_an_error() {
+        let env = mock_env_with_raw(|_| {
+            Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                "bad",
+            )))
+        });
+        let error = resolve_secret_key(None, &env).expect_err("undecodable is an error");
+        assert!(error.contains("not valid Unicode"), "{error}");
+    }
+
+    #[test]
+    fn parsing_does_not_read_the_secret_from_the_environment() {
+        let cli = Cli::try_parse_from(["mriya-janitor", "--project-id", "proj", "--production"])
+            .expect("the CLI parses without a secret");
+        assert!(cli.secret_key.is_none());
+    }
 }

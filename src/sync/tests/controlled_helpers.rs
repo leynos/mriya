@@ -1,62 +1,152 @@
 //! Shared process observation helpers for real-child sync tests.
+//!
+//! File and process observations go through capability handles and UTF-8
+//! paths, so the helpers follow the repository filesystem policy. The
+//! process-existence probe asks Linux `/proc` for the process directory; it is
+//! compiled only on Linux, and every test that proves a descendant exited is gated with it.
+//! A non-Linux target cannot accidentally pass that assertion through a stub.
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
-/// Waits for `path` to appear before the limit.
-pub(super) fn wait_for_file(path: &Path, limit: Duration) -> bool {
+use camino::Utf8Path;
+use cap_std::{ambient_authority, fs_utf8::Dir};
+
+/// Waits for `path` to become a regular file before `limit` passes.
+///
+/// The parent directory is opened as a capability handle, so the observation
+/// stays inside the repository's filesystem policy. The final check after the
+/// deadline closes the window where the file appears on the last poll.
+///
+/// # Parameters
+///
+/// - `path`: absolute path of the file to wait for.
+/// - `limit`: maximum time to wait.
+///
+/// # Returns
+///
+/// `true` once `path` is a regular file, or `false` when the limit passes
+/// first.
+#[cfg(target_os = "linux")]
+pub(super) fn wait_for_file(path: &Utf8Path, limit: Duration) -> bool {
+    let Ok(dir) = open_parent(path) else {
+        return false;
+    };
+    let name = file_name(path);
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
-        if path.is_file() {
+        if dir.is_file(name) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    path.is_file()
+    dir.is_file(name)
 }
 
-/// Records whether the descendant PID is still present.
-#[cfg(target_os = "linux")]
-pub(super) fn pid_exists(pid: u32) -> bool { Path::new(&format!("/proc/{pid}")).exists() }
-
-#[cfg(not(target_os = "linux"))]
-pub(super) fn pid_exists(_pid: u32) -> bool { false }
-
-/// Reads the recorded descendant PID.
+/// Returns whether the recorded path exists as an entry in its parent.
 ///
-/// The parent directory is opened as a capability handle, so the helper stays
-/// inside the repository's filesystem policy rather than reading the ambient
-/// path directly.
-pub(super) fn read_pid(path: &Path) -> u32 {
+/// # Parameters
+///
+/// - `path`: absolute path to check.
+///
+/// # Returns
+///
+/// `true` when the entry exists, or `false` when it is absent or its parent
+/// cannot be opened.
+pub(super) fn path_exists(path: &Utf8Path) -> bool {
+    open_parent(path).is_ok_and(|dir| dir.exists(file_name(path)))
+}
+
+/// Reports whether `path` exists as a regular file in its parent directory.
+///
+/// # Parameters
+///
+/// - `path`: absolute path to check.
+///
+/// # Returns
+///
+/// `true` when the entry is a regular file, or `false` when it is absent, is
+/// not a regular file, or its parent cannot be opened.
+#[cfg(target_os = "linux")]
+pub(super) fn path_is_file(path: &Utf8Path) -> bool {
+    open_parent(path).is_ok_and(|dir| dir.is_file(file_name(path)))
+}
+
+/// Opens the parent directory of `path` through ambient authority.
+fn open_parent(path: &Utf8Path) -> std::io::Result<Dir> {
     let parent = path
         .parent()
-        .expect("the PID file must have a parent directory");
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .expect("the PID file name must be UTF-8");
-    let dir = cap_std::fs::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
-        .expect("the PID file directory should open");
-    dir.read_to_string(name)
-        .expect("the fixture should record the descendant PID")
-        .trim()
-        .parse::<u32>()
-        .expect("the recorded PID must be numeric")
+        .ok_or_else(|| std::io::Error::other("path has no parent directory"))?;
+    Dir::open_ambient_dir(parent, ambient_authority())
 }
 
-/// Waits for a stopped descendant to leave the process table.
+/// Returns the non-empty file name of `path`.
+fn file_name(path: &Utf8Path) -> &str { path.file_name().unwrap_or(path.as_str()) }
+
+/// Reports whether Linux still lists `pid` in `/proc`.
+///
+/// `/proc` is opened through a capability handle, like the other process
+/// observation in this module, so no ambient path probe is used. Only
+/// compiled on Linux, where `/proc` exists; its callers are gated the same
+/// way.
+#[cfg(target_os = "linux")]
+pub(super) fn pid_exists(pid: u32) -> bool {
+    let Ok(proc_dir) = Dir::open_ambient_dir("/proc", ambient_authority()) else {
+        return false;
+    };
+    proc_dir.exists(pid.to_string().as_str())
+}
+
+/// Reads the recorded descendant PID through the PID file's parent capability.
+///
+/// # Parameters
+///
+/// - `path`: absolute path of the PID file written by the fixture script.
+///
+/// # Returns
+///
+/// The numeric process identifier recorded in the file.
+///
+/// # Errors
+///
+/// Returns a message when the parent directory cannot be opened, the file
+/// cannot be read, or its trimmed contents are not a valid `u32`. Those are
+/// fixture failures rather than verdicts about production behaviour.
+#[cfg(target_os = "linux")]
+pub(super) fn read_pid(path: &Utf8Path) -> Result<u32, String> {
+    let dir = open_parent(path)
+        .map_err(|error| format!("opening PID file directory {}: {error}", path.as_str()))?;
+    let contents = dir
+        .read_to_string(file_name(path))
+        .map_err(|error| format!("reading PID file {}: {error}", path.as_str()))?;
+    contents
+        .trim()
+        .parse::<u32>()
+        .map_err(|error| format!("decoding PID file {}: {error}", path.as_str()))
+}
+
+/// Waits for a stopped descendant to leave the Linux process table.
 ///
 /// The group signal is delivered asynchronously, so a descendant may still be
-/// visible for a moment after the runner returns.
-pub(super) fn wait_for_pid_gone(pid: u32) {
+/// visible for a moment after the runner returns. Only compiled on Linux; all
+/// callers are gated the same way so a non-Linux host does not silently pass.
+///
+/// # Parameters
+///
+/// - `pid`: descendant process identifier recorded by the fixture.
+///
+/// # Errors
+///
+/// Returns a message when the process is still present after the two-second
+/// limit.
+#[cfg(target_os = "linux")]
+pub(super) fn wait_for_pid_gone(pid: u32) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(2);
     while pid_exists(pid) {
-        assert!(
-            Instant::now() < deadline,
-            "the descendant {pid} must be gone after the stop"
-        );
+        if Instant::now() >= deadline {
+            return Err(format!("the descendant {pid} must be gone after the stop"));
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+    Ok(())
 }

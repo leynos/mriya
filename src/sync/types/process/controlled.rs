@@ -99,7 +99,6 @@ pub(in crate::sync) fn run_streaming_controlled(
     } = spawn_controlled_child(command)?;
     let (id, already_cancelled) = register_child(scope, child, true);
     let _registration = Registration { id };
-    #[cfg(unix)]
     control.register_active_group(group);
 
     if already_cancelled {
@@ -113,7 +112,6 @@ pub(in crate::sync) fn run_streaming_controlled(
     // outliving the command. The leader has not been reaped yet, so its pinned
     // identity still reserves the group.
     let stop_note = terminate_registered_child(id);
-    #[cfg(unix)]
     control.clear_active_group(group);
 
     let stdout = drain_forwarder(stdout_handle, program, "stdout");
@@ -185,6 +183,7 @@ fn spawn_controlled_child(
     }
 
     let mut child = spawned.spawn().map_err(|err| spawn_error(program, &err))?;
+    let group = process_group_id(&child);
     let completion_nonce = completion_nonce_from_args(command.args);
     let stdout_handle = child
         .stdout
@@ -195,10 +194,6 @@ fn spawn_controlled_child(
         .take()
         .map(|stderr| forward_stream_with_completion(stderr, true, program, completion_nonce));
 
-    #[cfg(unix)]
-    let group = child.id();
-    #[cfg(not(unix))]
-    let group = 0_u32;
     Ok(ControlledChild {
         child,
         group,
@@ -206,6 +201,14 @@ fn spawn_controlled_child(
         stderr_handle,
     })
 }
+
+/// Returns the child's process-group identifier on Unix, or zero elsewhere.
+#[cfg(unix)]
+fn process_group_id(child: &Child) -> u32 { child.id() }
+
+/// Returns zero on platforms with no process-group signalling.
+#[cfg(not(unix))]
+const fn process_group_id(_child: &Child) -> u32 { 0 }
 
 /// Combines two stop notes without duplicating the earlier one.
 fn combine_stop_notes(first: String, second: String) -> String {
@@ -230,45 +233,66 @@ fn wait_controlled(
 ) -> Result<ExitStatus, SyncError> {
     loop {
         if let Some(reason) = control.poll_stop() {
-            let stop_note = terminate_registered_child(id);
-            return Err(cancelled_error(program, reason, stop_note));
+            return Err(cancelled_error(
+                program,
+                reason,
+                terminate_registered_child(id),
+            ));
         }
-        match poll_registered_child(id) {
-            Ok(Some(status)) => {
-                if deadline.is_none_or(|limit| completed_in_time(Instant::now(), limit)) {
-                    return Ok(status);
-                }
-                return Err(SyncError::DeadlineExceeded {
-                    program: program.to_owned(),
-                    stop_note: String::new(),
-                });
-            }
-            Ok(None) => {}
-            Err(failure) => {
-                return Err(SyncError::Wait {
-                    program: program.to_owned(),
-                    message: failure.error.to_string(),
-                    stop_note: failure.stop_note,
-                });
-            }
+        if let Some(outcome) = poll_wait_outcome(id, program, deadline)? {
+            return Ok(outcome);
         }
         let now = Instant::now();
-        if let Some(limit) = deadline
-            && now >= limit
-        {
-            let stop_note = terminate_registered_child(id);
+        if let Some(stop_note) = deadline_stop(id, deadline, now) {
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
                 stop_note,
             });
         }
-        let pause = deadline
-            .and_then(|limit| limit.checked_duration_since(now))
-            .map_or(DEADLINE_POLL_INTERVAL, |remaining| {
-                remaining.min(DEADLINE_POLL_INTERVAL)
-            });
-        thread::sleep(pause);
+        thread::sleep(wait_pause(deadline, now));
     }
+}
+
+/// Polls one registered child, distinguishing a completed exit from a deadline.
+fn poll_wait_outcome(
+    id: u64,
+    program: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<ExitStatus>, SyncError> {
+    match poll_registered_child(id) {
+        Ok(Some(status)) => {
+            if deadline.is_none_or(|limit| completed_in_time(Instant::now(), limit)) {
+                Ok(Some(status))
+            } else {
+                Err(SyncError::DeadlineExceeded {
+                    program: program.to_owned(),
+                    stop_note: String::new(),
+                })
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(failure) => Err(SyncError::Wait {
+            program: program.to_owned(),
+            message: failure.error.to_string(),
+            stop_note: failure.stop_note,
+        }),
+    }
+}
+
+/// Stops the child group and returns the cleanup note when `now` passed the
+/// per-call deadline.
+fn deadline_stop(id: u64, deadline: Option<Instant>, now: Instant) -> Option<String> {
+    let limit = deadline?;
+    (now >= limit).then(|| terminate_registered_child(id))
+}
+
+/// Returns how long to wait before polling the child again.
+fn wait_pause(deadline: Option<Instant>, now: Instant) -> std::time::Duration {
+    deadline
+        .and_then(|limit| limit.checked_duration_since(now))
+        .map_or(DEADLINE_POLL_INTERVAL, |remaining| {
+            remaining.min(DEADLINE_POLL_INTERVAL)
+        })
 }
 
 /// Joins one forwarder with the shared bounded cleanup grace.

@@ -89,44 +89,40 @@ pub(crate) fn build_remote_command(config: &SyncConfig, remote_command: &str) ->
 }
 
 /// Builds a shell prefix that exports build cache locations under the
-/// volume mount path, but only when the path is a mount point at run time.
+/// volume mount path, only when the path is a mount point at run time.
 ///
 /// Returns an empty string when cache routing is disabled.
 fn cache_routing_preamble(config: &SyncConfig) -> String {
     if !config.route_build_caches {
         return String::new();
     }
-
-    let mount_path = &config.volume_mount_path;
-    let escaped_mount = escape(mount_path.as_str().into());
-
-    let exports = [
-        ("CARGO_HOME", format!("{mount_path}/cargo")),
-        ("RUSTUP_HOME", format!("{mount_path}/rustup")),
-        ("CARGO_TARGET_DIR", format!("{mount_path}/target")),
-        ("GOMODCACHE", format!("{mount_path}/go/pkg/mod")),
-        ("GOCACHE", format!("{mount_path}/go/build-cache")),
-        ("PIP_CACHE_DIR", format!("{mount_path}/pip/cache")),
-        ("npm_config_cache", format!("{mount_path}/npm/cache")),
-        ("YARN_CACHE_FOLDER", format!("{mount_path}/yarn/cache")),
-        ("PNPM_STORE_PATH", format!("{mount_path}/pnpm/store")),
-    ];
-
-    let mut preamble = String::new();
-    preamble.push_str("if mountpoint -q ");
-    preamble.push_str(escaped_mount.as_ref());
-    preamble.push_str(" 2>/dev/null; then ");
-    for (key, value) in exports {
+    let mount_path = config.volume_mount_path.as_str();
+    let escaped_mount = escape(mount_path.into());
+    let mut preamble = format!(
+        "if mountpoint -q {} 2>/dev/null; then ",
+        escaped_mount.as_ref()
+    );
+    for (key, subdir) in CACHE_EXPORTS {
+        let value = format!("{mount_path}/{subdir}");
         let escaped_value = escape(value.into());
-        preamble.push_str("export ");
-        preamble.push_str(key);
-        preamble.push('=');
-        preamble.push_str(escaped_value.as_ref());
-        preamble.push_str("; ");
+        preamble.push_str(&format!("export {key}={}; ", escaped_value.as_ref()));
     }
     preamble.push_str("fi; ");
     preamble
 }
+
+/// Cache environment variables and their subdirectories under the mount path.
+const CACHE_EXPORTS: &[(&str, &str)] = &[
+    ("CARGO_HOME", "cargo"),
+    ("RUSTUP_HOME", "rustup"),
+    ("CARGO_TARGET_DIR", "target"),
+    ("GOMODCACHE", "go/pkg/mod"),
+    ("GOCACHE", "go/build-cache"),
+    ("PIP_CACHE_DIR", "pip/cache"),
+    ("npm_config_cache", "npm/cache"),
+    ("YARN_CACHE_FOLDER", "yarn/cache"),
+    ("PNPM_STORE_PATH", "pnpm/store"),
+];
 
 /// Builds the shell command that mounts the cache volume and reports its result.
 ///
@@ -193,6 +189,13 @@ pub const COMPLETION_RECORD_PREFIX: &str = "__MRIYA_COMPLETION__:";
 /// final status is always zero: the workload's status is carried in the record,
 /// while a non-zero wrapper status would mean the record could not be
 /// delivered.
+///
+/// Runs the workload through a POSIX `sh -c` child shell.
+///
+/// The child shell is `/bin/sh` (`dash` on Ubuntu 24.04), not the login shell,
+/// so Bash-only syntax is unsupported unless the workload invokes Bash itself.
+/// The wrapper emits one completion record after the workload exits, keeping a
+/// workload exit status of 255 distinct from SSH's own status 255.
 pub(crate) fn build_completion_wrapper(remote_command: &str, nonce: &str) -> String {
     let escaped_command = escape(remote_command.into());
     let escaped_nonce = escape(nonce.into());
@@ -214,6 +217,16 @@ pub(crate) fn build_completion_wrapper(remote_command: &str, nonce: &str) -> Str
 /// so it can be appended directly to a workload's stderr. Test doubles use it
 /// to emulate the remote wrapper; production verification accepts the same
 /// shape from the shell wrapper.
+///
+/// # Parameters
+///
+/// - `nonce`: per-invocation nonce the record must carry.
+/// - `status`: workload exit status to report.
+///
+/// # Returns
+///
+/// The complete record, including both the leading separator newline and the
+/// trailing newline.
 #[must_use]
 pub fn completion_record_line(nonce: &str, status: i32) -> String {
     format!("\n{COMPLETION_RECORD_PREFIX}{nonce}:{status}\n")

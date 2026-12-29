@@ -213,7 +213,7 @@ fn run_marker_lifecycle(
             }
         } else {
             (
-                Err(mriya::RunError::Provision(ScalewayBackendError::Provider {
+                Err(mriya::RunError::provision(ScalewayBackendError::Provider {
                     message: String::from("the first run did not complete"),
                 })),
                 None,

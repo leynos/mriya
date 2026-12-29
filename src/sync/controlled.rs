@@ -41,6 +41,15 @@ pub struct ControlledCall<'a, E: Env + ?Sized> {
 
 impl<'a, E: Env + ?Sized> ControlledCall<'a, E> {
     /// Builds a call context from a run control and an injected environment.
+    ///
+    /// # Parameters
+    ///
+    /// - `control`: shared stop, deadline, and process-group state.
+    /// - `env`: environment supplying `HOME` for a `~/` identity.
+    ///
+    /// # Returns
+    ///
+    /// A borrowed call context reused across one controlled run's sync calls.
     #[must_use]
     pub const fn new(control: &'a RunControl, env: &'a E) -> Self { Self { control, env } }
 }
@@ -55,6 +64,17 @@ struct ControlledInvocation<'a, E: Env + ?Sized> {
     env: &'a E,
 }
 
+impl<'a, E: Env + ?Sized> ControlledInvocation<'a, E> {
+    /// Binds a call to a program name under the given run control.
+    const fn new(control: &'a RunControl, program: &'a str, env: &'a E) -> Self {
+        Self {
+            control,
+            program,
+            env,
+        }
+    }
+}
+
 impl<R: CommandRunner> Syncer<R> {
     /// Builds a sync destination using the configured SSH settings.
     #[must_use]
@@ -67,6 +87,16 @@ impl<R: CommandRunner> Syncer<R> {
     /// A stop recorded on the control prevents the transfer or terminates its
     /// process group and reports [`SyncError::Cancelled`].
     ///
+    /// # Parameters
+    ///
+    /// - `source`: local workspace root to copy.
+    /// - `destination`: remote destination built from the instance networking.
+    /// - `call`: run control and environment for this sync.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` after a successful transfer, or a sync failure.
+    ///
     /// # Errors
     ///
     /// Returns the same failures as [`Syncer::sync_with_env`], plus
@@ -77,15 +107,7 @@ impl<R: CommandRunner> Syncer<R> {
         destination: &SyncDestination,
         call: &ControlledCall<'_, E>,
     ) -> Result<(), SyncError> {
-        self.sync_with_control(
-            source,
-            destination,
-            &ControlledInvocation {
-                control: call.control,
-                program: &self.config.rsync_bin,
-                env: call.env,
-            },
-        )
+        self.sync_with_control(source, destination, call)
     }
 
     /// Copies the workspace under a borrowed controlled-call context.
@@ -93,8 +115,10 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         source: &Utf8Path,
         destination: &SyncDestination,
-        call: &ControlledInvocation<'_, E>,
+        call: &ControlledCall<'_, E>,
     ) -> Result<(), SyncError> {
+        let invocation = ControlledInvocation::new(call.control, &self.config.rsync_bin, call.env);
+        let call = &invocation;
         stop_error_if_stopped(call.control, call.program)?;
         let args = self.build_rsync_args(source, destination, call.env)?;
         let output = self
@@ -130,6 +154,17 @@ impl<R: CommandRunner> Syncer<R> {
     /// malformed record is a [`SyncError::Transport`] rather than a workload
     /// status.
     ///
+    /// # Parameters
+    ///
+    /// - `networking`: public address and SSH port of the target.
+    /// - `remote_command`: workload command run in the remote workspace.
+    /// - `call`: run control and environment for this call.
+    ///
+    /// # Returns
+    ///
+    /// The verified remote-command output, with its work
+    /// [`exit_code`](RemoteCommandOutput::exit_code) and streams.
+    ///
     /// # Errors
     ///
     /// Returns the same failures as [`Syncer::run_remote_with_env`], plus
@@ -140,15 +175,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         call: &ControlledCall<'_, E>,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_remote_with_control(
-            networking,
-            remote_command,
-            &ControlledInvocation {
-                control: call.control,
-                program: &self.config.ssh_bin,
-                env: call.env,
-            },
-        )
+        self.run_remote_with_control(networking, remote_command, call)
     }
 
     /// Executes a raw remote command over SSH under `call`.
@@ -156,6 +183,16 @@ impl<R: CommandRunner> Syncer<R> {
     /// This path deliberately omits the completion protocol, so readiness
     /// probes, cache mounts, hooks, and cloud-init checks are not reported as
     /// workload transport failures.
+    ///
+    /// # Parameters
+    ///
+    /// - `networking`: public address and SSH port of the target.
+    /// - `remote_command`: raw shell command sent over SSH.
+    /// - `call`: run control and environment for this call.
+    ///
+    /// # Returns
+    ///
+    /// The SSH command output with its raw exit status and streams.
     ///
     /// # Errors
     ///
@@ -167,21 +204,21 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         call: &ControlledCall<'_, E>,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_raw_with_control(
-            &SshCall {
-                networking,
-                command: remote_command,
-                deadline: None,
-            },
-            &ControlledInvocation {
-                control: call.control,
-                program: &self.config.ssh_bin,
-                env: call.env,
-            },
-        )
+        let ssh_call = SshCall::new(networking, remote_command, None);
+        self.run_raw_controlled(&ssh_call, call)
     }
 
     /// Executes a raw remote command bounded by `bounded.deadline` under `call`.
+    ///
+    /// # Parameters
+    ///
+    /// - `networking`: public address and SSH port of the target.
+    /// - `bounded`: raw command and its per-call absolute deadline.
+    /// - `call`: run control and environment for this call.
+    ///
+    /// # Returns
+    ///
+    /// The SSH command output with its raw exit status and streams.
     ///
     /// # Errors
     ///
@@ -193,29 +230,20 @@ impl<R: CommandRunner> Syncer<R> {
         bounded: &super::BoundedRemoteCommand<'_>,
         call: &ControlledCall<'_, E>,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_raw_with_control(
-            &SshCall {
-                networking,
-                command: bounded.command,
-                deadline: Some(bounded.deadline),
-            },
-            &ControlledInvocation {
-                control: call.control,
-                program: &self.config.ssh_bin,
-                env: call.env,
-            },
-        )
+        let ssh_call = SshCall::new(networking, bounded.command, Some(bounded.deadline));
+        self.run_raw_controlled(&ssh_call, call)
     }
 
-    /// Executes a raw SSH call under a controlled-call context.
-    fn run_raw_with_control<E: Env + ?Sized>(
+    /// Executes one raw SSH call under a controlled-call context.
+    fn run_raw_controlled<E: Env + ?Sized>(
         &self,
-        call: &SshCall<'_>,
-        context: &ControlledInvocation<'_, E>,
+        ssh_call: &SshCall<'_>,
+        call: &ControlledCall<'_, E>,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        stop_error_if_stopped(context.control, context.program)?;
-        let output = self.run_ssh_controlled(call, context.env, Some(context.control))?;
-        stop_error_if_stopped(context.control, context.program)?;
+        let invocation = ControlledInvocation::new(call.control, &self.config.ssh_bin, call.env);
+        stop_error_if_stopped(invocation.control, invocation.program)?;
+        let output = self.run_ssh_controlled(ssh_call, invocation.env, Some(invocation.control))?;
+        stop_error_if_stopped(invocation.control, invocation.program)?;
         Ok(output)
     }
 
@@ -323,18 +351,19 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         networking: &InstanceNetworking,
         remote_command: &str,
-        context: &ControlledInvocation<'_, E>,
+        call: &ControlledCall<'_, E>,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        stop_error_if_stopped(context.control, context.program)?;
+        let invocation = ControlledInvocation::new(call.control, &self.config.ssh_bin, call.env);
+        stop_error_if_stopped(invocation.control, invocation.program)?;
         let output = self.run_remote_verified_with_env(
             networking,
             remote_command,
             &VerifiedCall {
-                env: context.env,
-                control: Some(context.control),
+                env: invocation.env,
+                control: Some(invocation.control),
             },
         )?;
-        stop_error_if_stopped(context.control, context.program)?;
+        stop_error_if_stopped(invocation.control, invocation.program)?;
         Ok(output)
     }
 }

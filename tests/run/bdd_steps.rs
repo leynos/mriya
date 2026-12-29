@@ -247,7 +247,7 @@ fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKi
         return RunFailureKind::Cleanup;
     }
     match err {
-        mriya::RunError::Provision(_) => RunFailureKind::Provision,
+        mriya::RunError::Provision { .. } => RunFailureKind::Provision,
         mriya::RunError::Stopped { .. } => RunFailureKind::Stopped,
         mriya::RunError::Transport { .. } => RunFailureKind::Transport,
         mriya::RunError::Wait { .. } | mriya::RunError::BootstrapTimeout { .. } => {

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use camino::Utf8Path;
-use cap_std::{ambient_authority, fs_utf8::Dir};
+use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
 
 use super::{
     super::{
@@ -111,4 +111,58 @@ fn a_tree_pin_records_the_commit_and_detects_a_dirty_tree() {
         .expect("the file rewrites");
     let dirty = tree_pin(&directory, "rsync").expect("the dirty tree pins");
     assert!(dirty.dirty && dirty.commit == clean.commit && dirty.tree_digest != clean.tree_digest);
+}
+
+#[test]
+fn a_tree_pin_reports_a_missing_rsync_binary() {
+    let temporary = tempfile::tempdir().expect("a temporary directory");
+    let directory = Utf8Path::from_path(temporary.path())
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+    let handle = Dir::open_ambient_dir(&directory, ambient_authority())
+        .expect("the temporary directory opens");
+    handle.write("README.md", "hello").expect("the file writes");
+    git(&directory, &["init", "-q"]);
+    git(&directory, &["add", "."]);
+    git(&directory, &["commit", "-q", "-m", "initial"]);
+
+    let error = tree_pin(&directory, "/nonexistent/mriya-rsync-binary")
+        .expect_err("a missing rsync binary cannot list the tree");
+    assert!(error.contains("rsync listing"), "{error}");
+}
+
+#[test]
+fn a_tree_pin_reports_a_failing_rsync_binary() {
+    let temporary = tempfile::tempdir().expect("a temporary directory");
+    let directory = Utf8Path::from_path(temporary.path())
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+    let handle = Dir::open_ambient_dir(&directory, ambient_authority())
+        .expect("the temporary directory opens");
+    handle.write("README.md", "hello").expect("the file writes");
+    git(&directory, &["init", "-q"]);
+    git(&directory, &["add", "."]);
+    git(&directory, &["commit", "-q", "-m", "initial"]);
+    handle
+        .write("failing-rsync", "#!/bin/sh\nexit 1\n")
+        .expect("the script writes");
+    handle
+        .set_permissions("failing-rsync", cap_std::fs::Permissions::from_mode(0o755))
+        .expect("the script is executable");
+
+    let error = tree_pin(&directory, &directory.join("failing-rsync").into_string())
+        .expect_err("a failing rsync cannot list the tree");
+    assert!(error.contains("rsync listing failed"), "{error}");
+}
+
+#[test]
+fn a_tree_pin_requires_a_git_repository() {
+    let temporary = tempfile::tempdir().expect("a temporary directory");
+    let directory = Utf8Path::from_path(temporary.path())
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+
+    let error =
+        tree_pin(&directory, "rsync").expect_err("a directory without Git cannot be pinned");
+    assert!(error.contains("git rev-parse HEAD failed"), "{error}");
 }

@@ -2,7 +2,17 @@
 
 use std::collections::HashMap;
 
-use super::FreshResources;
+use super::{
+    FreshResources,
+    fresh_support::{
+        attachment_disposition,
+        field_matches,
+        identity_matches,
+        parse_tags_for,
+        parsed_matches,
+        volume_ref,
+    },
+};
 use crate::{
     cleanup::ResidualResource,
     ownership::{AllocationScope, Disposition, ResourceRef, StorageFamily},
@@ -13,7 +23,7 @@ use crate::{
             models::{PublicIpModel, ServerModel, VolumeModel},
             records::resolve_storage_family,
         },
-        run_identity::{RunIdentity, parse_production_tags},
+        run_identity::RunIdentity,
     },
 };
 
@@ -95,25 +105,30 @@ impl<'a> FreshReader<'a> {
             String::from("its root volume was not reported in the attachment map")
         })?;
         let root_family = self.resolve_attachment_family(root).await?;
-        self.tag_volume(&root.id, root_family, resources).await;
+        if self.needs_tagging(&root.tags, &root.id, "root volume")? {
+            self.tag_volume(&root.id, root_family, resources).await;
+        }
         resources.volumes.push((
             volume_ref(&root.id, &self.scope.zone, root_family),
             Disposition::Owned,
         ));
+        self.collect_other_attachments(attachments, resources).await
+    }
+
+    /// Records every non-root attachment as owned or retained.
+    async fn collect_other_attachments(
+        &self,
+        attachments: &HashMap<String, VolumeModel>,
+        resources: &mut FreshResources,
+    ) -> Result<(), String> {
         for (index, volume) in attachments {
             if index == "0" {
                 continue;
             }
             let family = self.resolve_attachment_family(volume).await?;
-            let disposition = if identity_matches(&volume.tags, self.identity) {
-                Disposition::Owned
-            } else {
-                Disposition::Retained
-            };
-            resources.volumes.push((
-                volume_ref(&volume.id, &self.scope.zone, family),
-                disposition,
-            ));
+            let reference = volume_ref(&volume.id, &self.scope.zone, family);
+            let disposition = attachment_disposition(volume, self.identity);
+            resources.volumes.push((reference, disposition));
         }
         Ok(())
     }
@@ -152,43 +167,38 @@ impl<'a> FreshReader<'a> {
                     ip.id
                 ));
             }
-            let fresh = match self.backend.get_ip(&self.scope.zone, &ip.id).await {
-                Ok(fresh) => fresh,
-                Err(ScalewayBackendError::NotFound { .. }) => continue,
-                Err(error) => {
-                    return Err(format!(
-                        "attached public IP {} could not be re-read: {error}",
-                        ip.id
-                    ));
-                }
-            };
-            if !fresh.dynamic || !self.scope_matches(&fresh.project, &fresh.zone) {
+            self.re_read_attached_ip(&ip.id, resources).await?;
+        }
+        Ok(())
+    }
+
+    /// Re-reads one attached dynamic address and records it when owned.
+    async fn re_read_attached_ip(
+        &self,
+        ip_id: &str,
+        resources: &mut FreshResources,
+    ) -> Result<(), String> {
+        let fresh = match self.backend.get_ip(&self.scope.zone, ip_id).await {
+            Ok(fresh) => fresh,
+            Err(ScalewayBackendError::NotFound { .. }) => return Ok(()),
+            Err(error) => {
                 return Err(format!(
-                    "attached public IP {} no longer matches the server scope",
-                    ip.id
+                    "attached public IP {ip_id} could not be re-read: {error}"
                 ));
             }
-            match parse_production_tags(&fresh.tags) {
-                Ok(None) => self.tag_attached_ip(&fresh.id, resources).await,
-                Ok(Some(parsed)) if !parsed_matches(&parsed, self.identity) => {
-                    return Err(format!(
-                        "attached public IP {} carries conflicting production tags",
-                        fresh.id
-                    ));
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "attached public IP {} tags could not be parsed: {error}",
-                        fresh.id
-                    ));
-                }
-                Ok(Some(_)) => {}
-            }
-            resources.ips.push((
-                ResourceRef::public_ip(&fresh.id, &self.scope.zone, true),
-                Disposition::Owned,
+        };
+        if !fresh.dynamic || !self.scope_matches(&fresh.project, &fresh.zone) {
+            return Err(format!(
+                "attached public IP {ip_id} no longer matches the server scope"
             ));
         }
+        if self.needs_tagging(&fresh.tags, &fresh.id, "attached public IP")? {
+            self.tag_attached_ip(&fresh.id, resources).await;
+        }
+        resources.ips.push((
+            ResourceRef::public_ip(&fresh.id, &self.scope.zone, true),
+            Disposition::Owned,
+        ));
         Ok(())
     }
 
@@ -289,14 +299,23 @@ impl<'a> FreshReader<'a> {
             && identity_matches(&ip.tags, self.identity)
     }
 
-    /// Reports whether reported project and zone belong to the run's scope.
+    /// Reports whether a resource has no production tags and needs tagging.
     ///
-    /// A response that omits either field is not evidence of a mismatch, so
-    /// only a non-blank value that differs from the scope rejects the resource.
+    /// Conflicting tags are an error because the sweep must never overwrite
+    /// tags that establish a different run's ownership.
+    fn needs_tagging(&self, tags: &[String], id: &str, label: &str) -> Result<bool, String> {
+        match parse_tags_for(tags, id, label)? {
+            None => Ok(true),
+            Some(parsed) if !parsed_matches(&parsed, self.identity) => {
+                Err(format!("{label} {id} carries conflicting production tags"))
+            }
+            Some(_) => Ok(false),
+        }
+    }
+
+    /// Reports whether reported project and zone belong to the run's scope.
     fn scope_matches(&self, project: &str, zone: &str) -> bool {
-        let project_ok = project.trim().is_empty() || project == self.scope.project_id;
-        let zone_ok = zone.trim().is_empty() || zone == self.scope.zone;
-        project_ok && zone_ok
+        field_matches(project, &self.scope.project_id) && field_matches(zone, &self.scope.zone)
     }
 
     /// Tags an attached dynamic public IP, recording a non-fatal warning.
@@ -334,27 +353,5 @@ impl<'a> FreshReader<'a> {
                 "root volume {volume_id} could not be tagged: {error}"
             ));
         }
-    }
-}
-
-/// Reports whether tags carry exactly `identity`'s production tag pair.
-fn identity_matches(tags: &[String], identity: &RunIdentity) -> bool {
-    let Ok(Some(parsed)) = parse_production_tags(tags) else {
-        return false;
-    };
-    parsed_matches(&parsed, identity)
-}
-
-/// Reports whether a parsed identity equals `identity`.
-fn parsed_matches(parsed: &crate::scaleway::ParsedRunIdentity, identity: &RunIdentity) -> bool {
-    parsed.run_tag == identity.run_tag()
-        && parsed.expires_at_epoch_secs == identity.expires_at_epoch_secs()
-}
-
-/// Builds a volume reference for `id` in `zone` under `family`.
-fn volume_ref(id: &str, zone: &str, family: StorageFamily) -> ResourceRef {
-    match family {
-        StorageFamily::Block => ResourceRef::block_volume(id, zone),
-        StorageFamily::Instance => ResourceRef::instance_volume(id, zone),
     }
 }

@@ -9,7 +9,6 @@
 use std::{fmt::Display, sync::Mutex, time::Instant};
 
 use super::{
-    RunPhase,
     RunScopeState,
     RunTeardownError,
     TeardownHandle,
@@ -23,6 +22,7 @@ use super::{
         compose_controlled_teardown_failure,
         stop_error,
     },
+    steps::RunPhase,
     take_report,
 };
 use crate::{
@@ -176,7 +176,7 @@ where
                 Ok(handle)
             }
             Err(error) => Err(control.poll_stop().map_or_else(
-                || RunError::Provision(error),
+                || RunError::provision(error),
                 |reason| {
                     stop_error(
                         reason,

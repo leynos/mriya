@@ -18,6 +18,20 @@ pub(super) fn deadline_after(timeout: Duration) -> Instant {
     deadline_after_at(Instant::now(), timeout)
 }
 
+impl crate::scaleway::ScalewayBackend {
+    /// Returns the deadline for the next provider wait.
+    ///
+    /// The wait uses its configured timeout, but never runs past the
+    /// absolute teardown deadline when cleanup installed one. Reading the
+    /// clock here, at the start of each wait, keeps a late wait bounded by
+    /// what remains of the teardown budget.
+    pub(in crate::scaleway) fn wait_deadline(&self) -> Instant {
+        let configured = deadline_after(self.wait_timeout);
+        self.absolute_wait_deadline
+            .map_or(configured, |limit| configured.min(limit))
+    }
+}
+
 /// Reports whether `now` has reached or passed `deadline`.
 pub(super) fn has_expired_at(now: Instant, deadline: Instant) -> bool { now >= deadline }
 
@@ -83,6 +97,22 @@ mod tests {
     //! Boundary behaviour of the lifecycle deadline helpers.
 
     use super::*;
+
+    /// The backend wait deadline never extends past an installed teardown
+    /// deadline.
+    #[tokio::test(start_paused = true)]
+    async fn wait_deadline_honours_the_absolute_cleanup_deadline() {
+        let mut backend = super::super::tests::backend_fixture();
+        backend.wait_timeout = Duration::from_secs(300);
+        let limit = Instant::now() + Duration::from_millis(10);
+        backend.absolute_wait_deadline = Some(limit);
+        assert_eq!(backend.wait_deadline(), limit);
+        backend.absolute_wait_deadline = None;
+        assert_eq!(
+            backend.wait_deadline(),
+            Instant::now() + Duration::from_secs(300)
+        );
+    }
 
     /// Every helper agrees on its boundary reading.
     #[test]

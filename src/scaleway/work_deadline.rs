@@ -41,15 +41,16 @@ impl ScalewayBackend {
     }
 
     /// Returns the remaining work budget when it bounds this backend.
+    ///
+    /// A recorded stop means no further work request is admitted; a request
+    /// already in flight is still bounded by the remaining time to the run's
+    /// deadline, so an operation started just before a signal cannot hang for
+    /// a full request timeout.
     fn remaining_work_budget(&self) -> Option<Duration> {
         if !self.enforce_work_deadline {
             return None;
         }
-        let control = self.control.as_ref()?;
-        if control.stop_reason().is_some() {
-            return None;
-        }
-        control.remaining()
+        self.control.as_ref()?.remaining()
     }
 
     /// Returns a clone whose provider requests are not bounded by work stops.

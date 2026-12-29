@@ -22,7 +22,7 @@ fn permission_denied() -> ScalewayBackendError {
 fn permission_cleanup_failure() -> RunError<ScalewayBackendError> {
     RunError::Cleanup {
         failure: Box::new(RunCleanupFailure {
-            primary: Some(Box::new(RunError::Provision(
+            primary: Some(Box::new(RunError::provision(
                 ScalewayBackendError::AccessDenied {
                     operation: String::from("create server"),
                     status: 403,
@@ -42,7 +42,7 @@ fn permission_cleanup_failure() -> RunError<ScalewayBackendError> {
 
 /// A permission-denied failure that did not run cleanup.
 fn permission_only_failure() -> RunError<ScalewayBackendError> {
-    RunError::Provision(permission_denied())
+    RunError::provision(permission_denied())
 }
 
 /// A teardown failure whose source reports a permission denial.

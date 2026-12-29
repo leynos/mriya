@@ -51,27 +51,33 @@ pub(crate) fn verify_completion(
     match output.exit_code {
         Some(0) => {}
         Some(SSH_TRANSPORT_FAILURE) => {
+            let stderr = stderr_without_record(&output.stderr, nonce);
             return Err(SyncError::Transport {
                 message: format!(
                     "SSH transport failure while running the workload (status 255): {}",
-                    display_stderr(&output.stderr)
+                    display_stderr(&stderr)
                 ),
             });
         }
         None => {
+            let stderr = stderr_without_record(&output.stderr, nonce);
             return Err(SyncError::Transport {
                 message: format!(
                     "SSH transport failure while running the workload (no exit status): {}",
-                    display_stderr(&output.stderr)
+                    display_stderr(&stderr)
                 ),
             });
         }
         Some(status) => {
+            let stderr = stderr_without_record(&output.stderr, nonce);
             return Err(SyncError::Transport {
                 message: format!(
-                    "the workload completion record could not be delivered \
-                     (wrapper exited with status {status}): {}",
-                    display_stderr(&output.stderr)
+                    concat!(
+                        "the workload completion record could not be delivered ",
+                        "(wrapper exited with status {status}): {detail}"
+                    ),
+                    status = status,
+                    detail = display_stderr(&stderr)
                 ),
             });
         }
@@ -83,6 +89,24 @@ pub(crate) fn verify_completion(
         stdout: output.stdout,
         stderr: record.stderr,
     })
+}
+
+/// Removes matching completion records from workload stderr for a diagnostic.
+///
+/// A transport failure may arrive after the wrapper wrote its record, so the
+/// record is withheld from the displayed stderr while workload output stays.
+fn stderr_without_record(stderr: &str, nonce: &str) -> String {
+    let mut kept = String::with_capacity(stderr.len());
+    for segment in stderr.split_inclusive('\n') {
+        if matching_record(segment).is_some_and(|(record_nonce, _)| record_nonce == nonce) {
+            if kept.ends_with('\n') {
+                kept.pop();
+            }
+            continue;
+        }
+        kept.push_str(segment);
+    }
+    kept
 }
 
 /// Returns stderr text for a diagnostic, or a placeholder when it is empty.
@@ -97,67 +121,93 @@ fn display_stderr(stderr: &str) -> &str {
 
 /// Extracts the single matching completion record from `stderr`.
 fn parse_record(stderr: &str, nonce: &str) -> Result<CompletionRecord, SyncError> {
-    let mut matched: Option<i32> = None;
-    let mut cleaned = String::with_capacity(stderr.len());
-    let mut malformed: Option<String> = None;
-
+    let mut parser = RecordParser::new(nonce);
     for segment in stderr.split_inclusive('\n') {
-        let line = segment.trim_end_matches(['\n', '\r']);
-        let Some(rest) = line.strip_prefix(COMPLETION_RECORD_PREFIX) else {
-            cleaned.push_str(segment);
-            continue;
+        parser.consume(segment)?;
+    }
+    parser.finish()
+}
+
+/// Accumulates one workload invocation's stderr while locating its record.
+struct RecordParser<'a> {
+    /// Nonce identifying this invocation's record.
+    nonce: &'a str,
+    /// Workload stderr with the matching record removed.
+    cleaned: String,
+    /// Valid status from the single matching record, when seen.
+    matched: Option<i32>,
+    /// Invalid status text from a matching record, when seen.
+    malformed: Option<String>,
+}
+
+impl<'a> RecordParser<'a> {
+    /// Starts an empty parser for `nonce`.
+    fn new(nonce: &'a str) -> Self {
+        Self {
+            nonce,
+            cleaned: String::new(),
+            matched: None,
+            malformed: None,
+        }
+    }
+
+    /// Consumes one stderr line, retaining non-record output.
+    fn consume(&mut self, segment: &str) -> Result<(), SyncError> {
+        let Some((record_nonce, status_text)) = matching_record(segment) else {
+            self.cleaned.push_str(segment);
+            return Ok(());
         };
-        let Some((record_nonce, status_text)) = rest.split_once(':') else {
-            // A prefix without a nonce separator is workload output unless the
-            // nonce is somehow embedded; keep it untouched.
-            cleaned.push_str(segment);
-            continue;
-        };
-        if record_nonce != nonce {
-            cleaned.push_str(segment);
-            continue;
+        if record_nonce != self.nonce {
+            self.cleaned.push_str(segment);
+            return Ok(());
         }
         if !segment.ends_with('\n') {
             return Err(protocol_error(
                 "the workload completion record was truncated without a newline",
             ));
         }
-        if matched.is_some() {
+        if self.matched.is_some() {
             return Err(protocol_error(
                 "more than one completion record matched the workload invocation",
             ));
         }
-        // The wrapper separates its record from workload output with one
-        // synthetic newline. Removing it together with the record preserves
+        // The wrapper's synthetic newline precedes the record; popping it keeps
         // the workload's exact stderr, including a missing final newline.
-        if cleaned.ends_with('\n') {
-            cleaned.pop();
+        if self.cleaned.ends_with('\n') {
+            self.cleaned.pop();
         }
-        match parse_status(status_text) {
-            Some(status) => matched = Some(status),
-            None => {
-                malformed = Some(status_text.to_owned());
-            }
+        if let Some(status) = parse_status(status_text) {
+            self.matched = Some(status);
+        } else {
+            self.malformed = Some(status_text.to_owned());
         }
-        // The matching record line is consumed whether valid or malformed.
+        Ok(())
     }
 
-    if let Some(bad) = malformed {
-        return Err(protocol_error(format!(
-            "the workload completion record carried an invalid status {bad:?}"
-        )));
+    /// Returns the parsed record or the protocol failure that prevented it.
+    fn finish(self) -> Result<CompletionRecord, SyncError> {
+        if let Some(bad) = self.malformed {
+            return Err(protocol_error(format!(
+                "the workload completion record carried an invalid status {bad:?}"
+            )));
+        }
+        let status = self.matched.ok_or_else(|| {
+            protocol_error(
+                "the workload completion record was missing, so the exit status could not be verified",
+            )
+        })?;
+        Ok(CompletionRecord {
+            status,
+            stderr: self.cleaned,
+        })
     }
+}
 
-    let status = matched.ok_or_else(|| {
-        protocol_error(
-            "the workload completion record was missing, so the exit status could not be verified",
-        )
-    })?;
-
-    Ok(CompletionRecord {
-        status,
-        stderr: cleaned,
-    })
+/// Returns the nonce and status text of a completion record line, if present.
+fn matching_record(segment: &str) -> Option<(&str, &str)> {
+    let line = segment.trim_end_matches(['\n', '\r']);
+    let rest = line.strip_prefix(COMPLETION_RECORD_PREFIX)?;
+    rest.split_once(':')
 }
 
 /// Parses a shell exit status, accepting only `0..=255`.

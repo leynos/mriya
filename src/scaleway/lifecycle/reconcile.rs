@@ -9,7 +9,7 @@ use tokio::time::sleep;
 
 use super::{
     api::ListQuery,
-    deadline::{deadline_after, has_expired, pause_before},
+    deadline::{has_expired, pause_before},
     models::{ServerModel, VolumeModel},
 };
 use crate::{
@@ -69,7 +69,7 @@ impl ScalewayBackend {
         tag: &AllocationTag,
         scope: &AllocationScope,
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
-        let deadline = deadline_after(self.wait_timeout);
+        let deadline = self.wait_deadline();
         loop {
             // Never start a listing once the window has closed. A listing is
             // bounded by the remaining deadline, so a late match is unresolved.
@@ -164,7 +164,7 @@ impl ScalewayBackend {
         tag: &AllocationTag,
         scope: &AllocationScope,
     ) -> Result<Option<VolumeModel>, ScalewayBackendError> {
-        let deadline = deadline_after(self.wait_timeout);
+        let deadline = self.wait_deadline();
         loop {
             // Never start a listing once the window has closed. A listing is
             // bounded by the remaining deadline, so a late match is unresolved.

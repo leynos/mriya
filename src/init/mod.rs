@@ -344,7 +344,7 @@ where
                     message: stop.message,
                     source,
                 },
-                BootstrapFailure::BackendTimeout | BootstrapFailure::Stopped(_) => {
+                BootstrapFailure::BackendTimeout | BootstrapFailure::Stopped { .. } => {
                     InitError::BootstrapTimeout {
                         message: stop.message,
                     }

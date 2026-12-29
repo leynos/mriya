@@ -53,6 +53,15 @@ pub struct RunIdentity {
 impl RunIdentity {
     /// Creates an identity for `run_id` expiring at `expires_at`.
     ///
+    /// # Parameters
+    ///
+    /// - `run_id`: UUID identifying this run.
+    /// - `expires_at`: absolute expiration time.
+    ///
+    /// # Returns
+    ///
+    /// A production identity carrying the run and expiry tags.
+    ///
     /// # Errors
     ///
     /// Returns [`RunIdentityError::ExpiryUnrepresentable`] when `expires_at`
@@ -70,6 +79,14 @@ impl RunIdentity {
 
     /// Generates a new UUID and identity expiring at `expires_at`.
     ///
+    /// # Parameters
+    ///
+    /// - `expires_at`: absolute expiration time.
+    ///
+    /// # Returns
+    ///
+    /// A production identity for a freshly generated UUID.
+    ///
     /// # Errors
     ///
     /// Returns [`RunIdentityError::ExpiryUnrepresentable`] for an expiry that
@@ -79,6 +96,15 @@ impl RunIdentity {
     }
 
     /// Generates an identity expiring `timeout` from `now`.
+    ///
+    /// # Parameters
+    ///
+    /// - `now`: starting time.
+    /// - `timeout`: duration added to `now` for the expiry.
+    ///
+    /// # Returns
+    ///
+    /// A production identity expiring at `now + timeout`.
     ///
     /// # Errors
     ///
@@ -96,6 +122,15 @@ impl RunIdentity {
 
     /// Creates an identity for `run_tag` and `expires_at_epoch_secs`, used by
     /// the expiry sweep when it finds a resource by its exact production tag.
+    ///
+    /// # Parameters
+    ///
+    /// - `run_tag`: exact production run tag found on a resource.
+    /// - `expires_at_epoch_secs`: expiry time in Unix epoch seconds.
+    ///
+    /// # Returns
+    ///
+    /// A production identity wrapping that tag and expiry.
     ///
     /// # Errors
     ///
@@ -116,6 +151,10 @@ impl RunIdentity {
     }
 
     /// Returns the full identity as a parsed identity.
+    ///
+    /// # Returns
+    ///
+    /// A clone of the run tag and expiry in parsed form.
     #[must_use]
     pub fn parsed(&self) -> ParsedRunIdentity {
         ParsedRunIdentity {
@@ -125,14 +164,26 @@ impl RunIdentity {
     }
 
     /// Returns the exact production run tag.
+    ///
+    /// # Returns
+    ///
+    /// The `mriya-run-<uuid>` tag.
     #[must_use]
     pub fn run_tag(&self) -> &str { &self.run_tag }
 
     /// Returns the absolute expiry time as Unix seconds.
+    ///
+    /// # Returns
+    ///
+    /// The expiry time in Unix epoch seconds.
     #[must_use]
     pub const fn expires_at_epoch_secs(&self) -> u64 { self.expires_at_epoch_secs }
 
     /// Returns the absolute expiry tag.
+    ///
+    /// # Returns
+    ///
+    /// The `mriya-expires-<seconds>` tag.
     #[must_use]
     pub fn expiry_tag(&self) -> String {
         format!(
@@ -142,11 +193,24 @@ impl RunIdentity {
     }
 
     /// Returns the run tag and expiry tag as a pair.
+    ///
+    /// # Returns
+    ///
+    /// Two tags: the run tag followed by the expiry tag.
     #[must_use]
     pub fn tags(&self) -> Vec<String> { vec![self.run_tag.clone(), self.expiry_tag()] }
 
     /// Returns whether `now_epoch_secs` is past the expiry plus the sweep
     /// grace.
+    ///
+    /// # Parameters
+    ///
+    /// - `now_epoch_secs`: current time in Unix epoch seconds.
+    /// - `grace`: extra delay after expiry before sweeping.
+    ///
+    /// # Returns
+    ///
+    /// `true` once the expiry plus grace has elapsed.
     #[must_use]
     pub const fn is_sweepable_at(&self, now_epoch_secs: u64, grace: Duration) -> bool {
         now_epoch_secs >= self.expires_at_epoch_secs.saturating_add(grace.as_secs())
@@ -171,6 +235,15 @@ pub struct ParsedRunIdentity {
 impl ParsedRunIdentity {
     /// Returns whether this identity is expired at `now_epoch_secs` after the
     /// configured sweep grace.
+    ///
+    /// # Parameters
+    ///
+    /// - `now_epoch_secs`: current time in Unix epoch seconds.
+    /// - `grace`: extra delay after expiry before sweeping.
+    ///
+    /// # Returns
+    ///
+    /// `true` once the expiry plus grace has elapsed.
     #[must_use]
     pub const fn is_expired_at(&self, now_epoch_secs: u64, grace: Duration) -> bool {
         now_epoch_secs >= self.expires_at_epoch_secs.saturating_add(grace.as_secs())
@@ -203,53 +276,99 @@ impl fmt::Display for TagRejection {
 
 /// Parses the exact production run and expiry tags from `tags`.
 ///
-/// A resource without any production tag returns `Ok(None)` so untagged
-/// resources are ignored rather than treated as malformed. A production-looking
-/// tag with a bad format, or duplicate run/expiry tags, is rejected so a sweep
-/// never guesses ownership.
+/// Untagged resources return `Ok(None)`. A production-looking tag with a bad
+/// format, or duplicate tags, is rejected so a sweep never guesses ownership.
 ///
 /// # Errors
 ///
 /// Returns [`TagRejection`] when production tags are present but incomplete,
 /// ambiguous, or malformed.
 pub fn parse_production_tags(tags: &[String]) -> Result<Option<ParsedRunIdentity>, TagRejection> {
-    let mut run_tags: Vec<&str> = Vec::new();
-    let mut expiry_tags: Vec<&str> = Vec::new();
-    for tag in tags {
+    ProductionTagSet::collect(tags)?.validate()
+}
+
+/// One production tag classified while parsing a resource's tag list.
+enum ProductionTag<'a> {
+    /// Exact production run tag.
+    Run(&'a str),
+    /// Parsed absolute expiry seconds from an expiry tag.
+    Expiry(u64),
+}
+
+impl<'a> ProductionTag<'a> {
+    /// Classifies one tag, rejecting production-looking tags that cannot name
+    /// exact ownership.
+    fn classify(tag: &'a str) -> Result<Option<Self>, TagRejection> {
         if tag.starts_with(PRODUCTION_RUN_TAG_PREFIX) {
-            if !is_valid_run_tag(tag) {
-                return Err(TagRejection::Malformed(tag.clone()));
-            }
-            run_tags.push(tag);
-        } else if tag.starts_with(PRODUCTION_EXPIRY_TAG_PREFIX) {
-            if parse_expiry_tag(tag).is_none() {
-                return Err(TagRejection::Malformed(tag.clone()));
-            }
-            expiry_tags.push(tag);
+            return is_valid_run_tag(tag)
+                .then_some(Self::Run(tag))
+                .ok_or_else(|| TagRejection::Malformed(tag.to_owned()))
+                .map(Some);
         }
+        if tag.starts_with(PRODUCTION_EXPIRY_TAG_PREFIX) {
+            return parse_expiry_tag(tag)
+                .map(|expires_at| Some(Self::Expiry(expires_at)))
+                .ok_or_else(|| TagRejection::Malformed(tag.to_owned()));
+        }
+        Ok(None)
     }
-    if run_tags.is_empty() && expiry_tags.is_empty() {
-        return Ok(None);
+}
+
+/// Production tags collected from one resource before validation.
+#[derive(Default)]
+struct ProductionTagSet<'a> {
+    /// Exact run tags found, in input order.
+    run_tags: Vec<&'a str>,
+    /// Parsed expiry times found, in input order.
+    expiry_times: Vec<u64>,
+}
+
+impl<'a> ProductionTagSet<'a> {
+    /// Collects and classifies every tag on one resource.
+    fn collect(tags: &'a [String]) -> Result<Self, TagRejection> {
+        let mut collected = Self::default();
+        for tag in tags {
+            match ProductionTag::classify(tag)? {
+                Some(ProductionTag::Run(run_tag)) => collected.run_tags.push(run_tag),
+                Some(ProductionTag::Expiry(expires_at)) => {
+                    collected.expiry_times.push(expires_at);
+                }
+                None => {}
+            }
+        }
+        Ok(collected)
     }
-    if run_tags.len() > 1 || expiry_tags.len() > 1 {
-        return Err(TagRejection::Ambiguous);
+
+    /// Validates uniqueness and completeness for one tag pair.
+    fn validate(self) -> Result<Option<ParsedRunIdentity>, TagRejection> {
+        if self.run_tags.is_empty() && self.expiry_times.is_empty() {
+            return Ok(None);
+        }
+        if self.run_tags.len() > 1 || self.expiry_times.len() > 1 {
+            return Err(TagRejection::Ambiguous);
+        }
+        let run_tag = self.run_tags.first().ok_or(TagRejection::MissingRunTag)?;
+        let expires_at_epoch_secs = self
+            .expiry_times
+            .first()
+            .copied()
+            .ok_or(TagRejection::MissingExpiryTag)?;
+        Ok(Some(ParsedRunIdentity {
+            run_tag: (*run_tag).to_owned(),
+            expires_at_epoch_secs,
+        }))
     }
-    let Some(run_tag) = run_tags.first() else {
-        return Err(TagRejection::MissingRunTag);
-    };
-    let Some(expiry_tag) = expiry_tags.first() else {
-        return Err(TagRejection::MissingExpiryTag);
-    };
-    let Some(expires_at_epoch_secs) = parse_expiry_tag(expiry_tag) else {
-        return Err(TagRejection::Malformed((*expiry_tag).to_owned()));
-    };
-    Ok(Some(ParsedRunIdentity {
-        run_tag: (*run_tag).to_owned(),
-        expires_at_epoch_secs,
-    }))
 }
 
 /// Returns whether `tag` is a syntactically valid production run tag.
+///
+/// # Parameters
+///
+/// - `tag`: candidate tag text.
+///
+/// # Returns
+///
+/// `true` for `mriya-run-` followed by exactly 32 hexadecimal digits.
 #[must_use]
 pub fn is_valid_run_tag(tag: &str) -> bool {
     tag.strip_prefix(PRODUCTION_RUN_TAG_PREFIX)
@@ -258,7 +377,7 @@ pub fn is_valid_run_tag(tag: &str) -> bool {
         })
 }
 
-/// Parses the absolute expiry time from an expiry tag.
+/// Parses the Unix epoch seconds from an expiry tag, or `None` when invalid.
 #[must_use]
 pub fn parse_expiry_tag(tag: &str) -> Option<u64> {
     tag.strip_prefix(PRODUCTION_EXPIRY_TAG_PREFIX)?
@@ -267,67 +386,5 @@ pub fn parse_expiry_tag(tag: &str) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Unit tests for production tag formatting and parsing.
-
-    use super::*;
-
-    fn identity() -> RunIdentity {
-        RunIdentity::with_run_id(
-            Uuid::parse_str("00000000-0000-4000-8000-000000000001").expect("uuid"),
-            UNIX_EPOCH + Duration::from_secs(1_700_000_000),
-        )
-        .expect("identity")
-    }
-
-    #[test]
-    fn tags_round_trip_through_the_parser() {
-        let identity = identity();
-        let parsed = parse_production_tags(&identity.tags())
-            .expect("valid tags")
-            .expect("present");
-        assert_eq!(parsed.run_tag, identity.run_tag());
-        assert_eq!(parsed.expires_at_epoch_secs, 1_700_000_000);
-    }
-
-    #[test]
-    fn untagged_resources_return_none() {
-        assert_eq!(
-            parse_production_tags(&[String::from("mriya"), String::from("cache")]),
-            Ok(None)
-        );
-    }
-
-    #[test]
-    fn malformed_and_incomplete_tag_sets_are_rejected() {
-        let identity = identity();
-        assert_eq!(
-            parse_production_tags(&[identity.expiry_tag()]),
-            Err(TagRejection::MissingRunTag)
-        );
-        assert_eq!(
-            parse_production_tags(&[identity.run_tag().to_owned()]),
-            Err(TagRejection::MissingExpiryTag)
-        );
-        assert!(matches!(
-            parse_production_tags(&[String::from("mriya-run-not-a-uuid"), identity.expiry_tag()]),
-            Err(TagRejection::Malformed(_))
-        ));
-        assert!(matches!(
-            parse_production_tags(&[
-                identity.run_tag().to_owned(),
-                identity.run_tag().to_owned(),
-                identity.expiry_tag(),
-            ]),
-            Err(TagRejection::Ambiguous)
-        ));
-    }
-
-    #[test]
-    fn expiry_and_grace_are_both_required_before_sweeping() {
-        let identity = identity();
-        assert!(!identity.is_sweepable_at(1_700_000_000, EXPIRY_SWEEP_GRACE));
-        assert!(!identity.is_sweepable_at(1_700_000_119, EXPIRY_SWEEP_GRACE));
-        assert!(identity.is_sweepable_at(1_700_000_120, EXPIRY_SWEEP_GRACE));
-    }
-}
+#[path = "run_identity_tests.rs"]
+mod tests;

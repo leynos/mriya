@@ -69,21 +69,51 @@ async fn an_expired_run_is_removed_and_preserves_the_cache() -> Result<()> {
     assert_eq!(harness.api.ip_ids(), Vec::<String>::new());
     assert!(!harness.api.is_attached("srv-1-cache"));
 
-    // The root and dynamic address were tagged before deletion, proving the
-    // sweep establishes ownership through the verified server relationship.
-    let requests = harness.api.lock().requests.clone();
-    assert!(
-        requests
+    // The root and dynamic address received PATCHes carrying the run's
+    // ownership tags before the server was deleted, proving the sweep
+    // establishes ownership through the verified server relationship.
+    {
+        let locked = harness.api.lock();
+        let requests = locked.requests.clone();
+        let updates = locked.tag_updates.clone();
+        drop(locked);
+        assert!(
+            updates.iter().any(|update| {
+                update.method == "PATCH"
+                    && update.path.ends_with("/volumes/srv-1-root")
+                    && update.tags == identity.tags()
+            }),
+            "root volume must be tagged: {updates:?}"
+        );
+        assert!(
+            updates.iter().any(|update| {
+                update.method == "PATCH"
+                    && update.path.ends_with("/ips/srv-1-ip")
+                    && update.tags == identity.tags()
+            }),
+            "dynamic address must be tagged: {updates:?}"
+        );
+        let delete = requests
             .iter()
-            .any(|request| request.contains("/volumes/srv-1-root")),
-        "{requests:?}"
-    );
-    assert!(
-        requests
+            .position(|line| line.starts_with("DELETE ") && line.ends_with("/servers/srv-1"))
+            .expect("the server must be deleted");
+        let root_patch_line = requests
             .iter()
-            .any(|request| request.contains("/ips/srv-1-ip")),
-        "{requests:?}"
-    );
+            .position(|line| line.starts_with("PATCH ") && line.ends_with("/volumes/srv-1-root"))
+            .expect("root tag PATCH must be requested");
+        let ip_patch_line = requests
+            .iter()
+            .position(|line| line.starts_with("PATCH ") && line.ends_with("/ips/srv-1-ip"))
+            .expect("IP tag PATCH must be requested");
+        assert!(
+            root_patch_line < delete,
+            "root tagging must precede deletion: {requests:?}"
+        );
+        assert!(
+            ip_patch_line < delete,
+            "IP tagging must precede deletion: {requests:?}"
+        );
+    }
 
     let again = sweep_expired_runs(&harness.backend, &scope(), NOW).await;
     assert!(again.is_clean(), "{again:?}");

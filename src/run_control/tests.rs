@@ -1,6 +1,10 @@
 //! Unit tests for stop-reason recording, deadlines, and inventory.
 
-use std::time::{Duration, Instant};
+use std::{
+    future::Future as _,
+    task::{Context, Poll, Waker},
+    time::{Duration, Instant},
+};
 
 use super::*;
 
@@ -63,6 +67,26 @@ async fn stopped_waits_for_a_requested_stop() {
     );
 }
 
+/// A stop requested after the waiter has been polled pending wakes it.
+#[test]
+fn stopped_after_pending_wakes_the_waiter() {
+    let control = RunControl::new();
+    let mut waiter = Box::pin(control.stopped());
+    let mut context = Context::from_waker(Waker::noop());
+
+    assert!(
+        matches!(waiter.as_mut().poll(&mut context), Poll::Pending),
+        "no stop is recorded yet"
+    );
+    let _recorded = control.request_stop(StopReason::Terminated);
+
+    assert_eq!(
+        waiter.as_mut().poll(&mut context),
+        Poll::Ready(StopReason::Terminated),
+        "a stop recorded while pending must complete the waiter"
+    );
+}
+
 /// The diagnostic summary names the context and every known resource.
 #[test]
 fn diagnostic_summary_lists_context_and_resources() {
@@ -86,4 +110,137 @@ fn diagnostic_summary_lists_context_and_resources() {
         assert!(summary.contains(expected), "missing {expected}: {summary}");
     }
     assert_eq!(control.known_resources().len(), 2);
+}
+
+#[test]
+fn debug_default_and_signal_inventory_query_basics() {
+    let control = RunControl::default();
+    assert!(!control.is_stopped());
+    assert_eq!(control.signal_count(), 0);
+    assert_eq!(control.run_tag(), None);
+    assert!(control.diagnostic_summary().contains("none"));
+    let debug = format!("{control:?}");
+    assert!(debug.contains("RunControl"), "{debug}");
+    assert_eq!(control.record_signal(), 1);
+    assert_eq!(control.record_signal(), 2);
+    assert_eq!(control.signal_count(), 2);
+    assert!(!control.is_stopped());
+    control.set_run_context("mriya-run-1", "project", "zone");
+    assert_eq!(control.run_tag().as_deref(), Some("mriya-run-1"));
+}
+
+#[test]
+fn stop_reason_labels_describe_each_reason() {
+    assert_eq!(StopReason::Interrupted.label(), "SIGINT");
+    assert_eq!(StopReason::Terminated.label(), "SIGTERM");
+    assert_eq!(StopReason::TimedOut.label(), "timeout");
+    assert_eq!(
+        StopReason::Interrupted.description(),
+        "interrupted by SIGINT"
+    );
+    assert_eq!(
+        StopReason::Terminated.description(),
+        "terminated by SIGTERM"
+    );
+    assert_eq!(StopReason::TimedOut.description(), "run timeout reached");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopped_waits_until_the_deadline_records_a_timeout() {
+    let control = RunControl::with_deadline(Instant::now() + Duration::from_secs(60));
+    let waiter = control.clone();
+    let handle = tokio::spawn(async move { waiter.stopped().await });
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+
+    assert_eq!(
+        handle.await.expect("the waiter should finish"),
+        StopReason::TimedOut
+    );
+    assert_eq!(control.stop_reason(), Some(StopReason::TimedOut));
+}
+
+#[tokio::test]
+async fn sleep_returns_none_after_its_duration_without_a_stop() {
+    let control = RunControl::new();
+
+    let reason = control.sleep(Duration::from_millis(1)).await;
+
+    assert_eq!(reason, None);
+    assert_eq!(control.stop_reason(), None);
+}
+
+#[tokio::test]
+async fn sleep_returns_the_stop_reason_when_already_stopped() {
+    let control = RunControl::new();
+    let _recorded = control.request_stop(StopReason::Terminated);
+
+    let reason = control.sleep(Duration::from_secs(60)).await;
+
+    assert_eq!(reason, Some(StopReason::Terminated));
+}
+
+#[tokio::test]
+async fn sleep_wakes_early_when_a_stop_is_requested() {
+    let control = RunControl::new();
+    let signaller = control.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let _recorded = signaller.request_stop(StopReason::Interrupted);
+    });
+
+    let reason = control.sleep(Duration::from_secs(60)).await;
+
+    assert_eq!(reason, Some(StopReason::Interrupted));
+}
+
+#[tokio::test(start_paused = true)]
+async fn sleep_records_a_timeout_when_the_deadline_passes_first() {
+    let control = RunControl::with_deadline(Instant::now() + Duration::from_secs(5));
+
+    let reason = control.sleep(Duration::from_secs(60)).await;
+
+    assert_eq!(reason, Some(StopReason::TimedOut));
+}
+
+#[test]
+fn remaining_reports_none_without_a_deadline_and_saturates_at_zero() {
+    let none = RunControl::new();
+    assert_eq!(none.remaining(), None);
+    let past = RunControl::with_deadline(past_deadline());
+    let remaining = past.remaining();
+    assert_eq!(remaining, Some(Duration::ZERO));
+    assert!(past.poll_stop() == Some(StopReason::TimedOut));
+}
+
+#[test]
+fn clearing_the_active_group_only_matches_the_registered_group() {
+    let control = RunControl::new();
+    // Only non-signallable sentinels are registered so a regression in the
+    // guard cannot signal an unrelated real process group.
+    control.register_active_group(u32::MAX);
+    control.clear_active_group(999);
+    assert_eq!(control.inner.active_group.load(Ordering::Acquire), u32::MAX);
+    assert!(!control.stop_active_group());
+    control.clear_active_group(u32::MAX);
+    assert_eq!(control.inner.active_group.load(Ordering::Acquire), 0);
+    assert!(!control.stop_active_group());
+}
+
+#[test]
+fn recording_a_second_resource_of_the_same_kind_is_deduplicated() {
+    let control = RunControl::new();
+    control.record_resource("instance", "srv-1");
+    control.record_resource("instance", "srv-1");
+    control.record_resource("volume", "vol-1");
+
+    let resources = control.known_resources();
+    assert_eq!(resources.len(), 2, "{resources:?}");
+}
+
+#[test]
+fn a_stop_reason_displays_as_its_description() {
+    assert_eq!(StopReason::Interrupted.to_string(), "interrupted by SIGINT");
+    assert_eq!(StopReason::Terminated.to_string(), "terminated by SIGTERM");
+    assert_eq!(StopReason::TimedOut.to_string(), "run timeout reached");
 }

@@ -10,14 +10,11 @@ use thiserror::Error;
 
 use super::ObservedRun;
 pub use super::cancel_error::RunCancellation;
-use crate::{
-    readiness::AccessReadinessFailure,
-    run_control::StopReason,
-    sync::{RemoteCommandOutput, SyncError},
-};
+use crate::{readiness::AccessReadinessFailure, run_control::StopReason, sync::SyncError};
 
 mod warning;
-pub use warning::RunWarning;
+use warning::describe_completion;
+pub use warning::{RunOutcome, RunWarning};
 
 mod cleanup_failure;
 pub use cleanup_failure::RunCleanupFailure;
@@ -29,8 +26,14 @@ where
     BackendError: std::error::Error + 'static,
 {
     /// Raised when provisioning a new instance fails.
-    #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
+    #[error("failed to create instance: {message}")]
+    Provision {
+        /// Human-readable description of the provisioning failure.
+        message: String,
+        /// Underlying provider-specific error.
+        #[source]
+        source: BackendError,
+    },
     /// Raised when a run stops because of a signal or its finite time budget.
     #[error("run stopped: {message}")]
     Stopped {
@@ -158,7 +161,7 @@ where
     /// The instance is deliberately retained rather than risking the cache
     /// volume, or because the cleanup attempt did not complete in time. The
     /// message names the residual resources so an operator can sweep them.
-    #[error("failed to tear down instance: {message}{status}", status = teardown_status_note(completed.as_deref()))]
+    #[error("failed to tear down instance: {message}{status}", status = describe_completion(completed.as_deref()))]
     TeardownRetained {
         /// Why cleanup stopped, including any residual resource identifiers.
         message: String,
@@ -190,6 +193,27 @@ impl<BackendError> RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
+    /// Builds a provisioning failure from its typed backend error.
+    ///
+    /// The backend error's rendered text is kept as the message so the
+    /// diagnostic stays identical to the provider's own wording while the
+    /// source chain still reaches the typed error.
+    ///
+    /// # Parameters
+    ///
+    /// - `source`: backend error raised while provisioning the instance.
+    ///
+    /// # Returns
+    ///
+    /// A [`RunError::Provision`] carrying `source` and its rendered message.
+    #[must_use]
+    pub fn provision(source: BackendError) -> Self {
+        Self::Provision {
+            message: source.to_string(),
+            source,
+        }
+    }
+
     /// Returns the workload that completed before a teardown failure.
     ///
     /// For example, a run whose remote command exited 7 and whose teardown
@@ -248,6 +272,10 @@ where
     /// A cleanup wrapper preserves the primary outcome, so its stop reason is
     /// reported through the wrapper as well; that keeps the CLI's signal or
     /// timeout status intact while the cleanup residue stays visible.
+    ///
+    /// # Returns
+    ///
+    /// The recorded stop reason, or `None` when this is not a stopped run.
     #[must_use]
     pub fn stop_reason(&self) -> Option<StopReason> {
         match self {
@@ -263,6 +291,11 @@ where
     /// A cleanup wrapper around a transport failure still reports transport,
     /// so a lost workload result is not turned into an ordinary remote failure
     /// merely because teardown also had trouble.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the failure, or its wrapped primary failure, is a verified
+    /// workload transport failure.
     #[must_use]
     pub fn is_transport(&self) -> bool {
         match self {
@@ -276,7 +309,20 @@ where
     ///
     /// The provisioned scope calls this after the handle has passed to
     /// teardown, so a failed teardown is reported beside the original failure
-    /// instead of replacing it.
+    /// instead of replacing it. A provisioning failure keeps its typed source
+    /// and gains the note in its message. Teardown, cleanup, and cancellation
+    /// failures already carry their own teardown outcome, so they keep their
+    /// existing diagnostic unchanged.
+    ///
+    /// # Parameters
+    ///
+    /// - `teardown_error`: the teardown failure note, or `None` when teardown succeeded or did not
+    ///   run.
+    ///
+    /// # Returns
+    ///
+    /// This error with the note appended to its own diagnostic when one was
+    /// supplied.
     #[must_use]
     pub fn with_teardown_note(self, teardown_error: Option<&String>) -> Self {
         let Some(note) = teardown_error else {
@@ -301,17 +347,15 @@ where
             | Self::CacheMount { message }
             | Self::Remote { message, .. }
             | Self::TeardownRetained { message, .. } => message.clone(),
-            Self::Provision(_)
-            | Self::Teardown { .. }
-            | Self::Cleanup { .. }
-            | Self::Cancelled(_) => self.to_string(),
+            Self::Provision { message, .. } => message.clone(),
+            Self::Teardown { .. } | Self::Cleanup { .. } | Self::Cancelled(_) => self.to_string(),
         }
     }
 
     /// Replaces the error's own diagnostic, preserving variant payloads.
     fn replace_message(self, message: String) -> Self {
         match self {
-            Self::Provision(_) => self,
+            Self::Provision { source, .. } => Self::Provision { message, source },
             Self::Stopped { reason, .. } => Self::Stopped { reason, message },
             Self::Transport { source, .. } => Self::Transport { message, source },
             Self::Wait { source, .. } => Self::Wait { message, source },
@@ -333,25 +377,6 @@ where
             other @ (Self::Teardown { .. } | Self::Cleanup { .. } | Self::Cancelled(_)) => other,
         }
     }
-}
-
-/// Describes the status a completed workload reported.
-fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
-    completed.map_or_else(String::new, |run| {
-        run.output.exit_code.map_or_else(
-            || String::from(" (remote command terminated without an exit status)"),
-            |code| format!(" (remote command exited with status {code})"),
-        )
-    })
-}
-
-/// Successful run result, including notes the CLI prints on standard error.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunOutcome {
-    /// Output of the remote command.
-    pub output: RemoteCommandOutput,
-    /// Non-fatal notes, such as a cache volume that could not be unmounted.
-    pub warnings: Vec<RunWarning>,
 }
 
 #[cfg(test)]

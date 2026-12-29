@@ -108,3 +108,7 @@ fn numbered_phases(observations: &[RecordedObservation]) -> Vec<PartialPhase> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "scaleway_probe_tests.rs"]
+mod tests;

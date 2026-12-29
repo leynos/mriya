@@ -11,9 +11,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempfile::TempDir;
+#[cfg(target_os = "linux")]
+use camino::Utf8PathBuf;
+use rstest::rstest;
 
-use super::super::controlled_helpers::{read_pid, wait_for_file, wait_for_pid_gone};
+#[cfg(target_os = "linux")]
+use super::super::controlled_helpers::{path_is_file, read_pid, wait_for_file, wait_for_pid_gone};
+use super::super::{
+    controlled_helpers::path_exists,
+    controlled_support::{Sandbox, sandbox},
+};
 use crate::{
     run_control::RunControl,
     sync::{CommandRunner as _, ControlledCommand, StreamingCommandRunner, SyncError},
@@ -21,14 +28,15 @@ use crate::{
 
 /// Builds a script whose leader spawns a descendant that records its PID,
 /// writes a ready marker while holding stderr open, and sleeps.
-fn holding_descendant_script(marker: &TempDir) -> (String, std::path::PathBuf, std::path::PathBuf) {
-    let ready = marker.path().join("ready");
-    let child_pid = marker.path().join("child.pid");
+#[cfg(target_os = "linux")]
+fn holding_descendant_script(marker: &Sandbox) -> (String, Utf8PathBuf, Utf8PathBuf) {
+    let ready = marker.path("ready");
+    let child_pid = marker.path("child.pid");
     let script = format!(
         "sh -c 'printf %s $$ > \"$0\"; printf ready > \"$1\"; sleep 60' \
          \"{pids}\" \"{ready}\" & wait",
-        pids = child_pid.display(),
-        ready = ready.display(),
+        pids = child_pid.as_str(),
+        ready = ready.as_str(),
     );
     (script, ready, child_pid)
 }
@@ -42,9 +50,12 @@ fn past_deadline() -> Instant {
 
 /// A stop recorded while a descendant holds the output pipe bounds the return,
 /// returns `Cancelled`, and leaves neither process alive.
-#[test]
-fn a_stop_bounds_a_run_and_removes_a_descendant_holding_the_pipe() {
-    let sandbox = TempDir::new().expect("the sandbox should be created");
+#[cfg(target_os = "linux")]
+#[rstest]
+fn a_stop_bounds_a_run_and_removes_a_descendant_holding_the_pipe(
+    #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
+) {
+    let sandbox = sandbox_result.expect("the sandbox fixture should build");
     let (script, ready, child_pid) = holding_descendant_script(&sandbox);
     let control = RunControl::new();
     let stop_control = control.clone();
@@ -76,14 +87,17 @@ fn a_stop_bounds_a_run_and_removes_a_descendant_holding_the_pipe() {
         Err(SyncError::Cancelled { .. }) => {}
         other => panic!("expected SyncError::Cancelled, got {other:?}"),
     }
-    let descendant = read_pid(&child_pid);
-    wait_for_pid_gone(descendant);
+    let descendant = read_pid(&child_pid).expect("the fixture should record the descendant PID");
+    wait_for_pid_gone(descendant).expect("the descendant must be gone after the stop");
 }
 
 /// An expired per-call deadline stops the group and removes the descendant.
-#[test]
-fn a_deadline_stops_the_group_and_removes_the_descendant() {
-    let sandbox = TempDir::new().expect("the sandbox should be created");
+#[cfg(target_os = "linux")]
+#[rstest]
+fn a_deadline_stops_the_group_and_removes_the_descendant(
+    #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
+) {
+    let sandbox = sandbox_result.expect("the sandbox fixture should build");
     let (script, _ready, child_pid) = holding_descendant_script(&sandbox);
     let control = RunControl::new();
     let runner = StreamingCommandRunner::default();
@@ -102,9 +116,10 @@ fn a_deadline_stops_the_group_and_removes_the_descendant() {
         Err(SyncError::DeadlineExceeded { .. }) => {}
         other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
     }
-    if child_pid.is_file() {
-        let descendant = read_pid(&child_pid);
-        wait_for_pid_gone(descendant);
+    if path_is_file(&child_pid) {
+        let descendant =
+            read_pid(&child_pid).expect("the fixture should record the descendant PID");
+        wait_for_pid_gone(descendant).expect("the descendant must be gone after the stop");
     }
 }
 
@@ -133,11 +148,13 @@ fn an_already_recorded_stop_spawns_no_child() {
 }
 
 /// An expired per-call deadline before spawn returns without starting a child.
-#[test]
-fn a_deadline_before_spawn_starts_no_child() {
-    let sandbox = TempDir::new().expect("the sandbox should be created");
-    let marker = sandbox.path().join("spawned");
-    let script = format!("printf spawned > '{}'", marker.display());
+#[rstest]
+fn a_deadline_before_spawn_starts_no_child(
+    #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
+) {
+    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+    let marker = sandbox.path("spawned");
+    let script = format!("printf spawned > '{}'", marker.as_str());
     let control = RunControl::new();
     let runner = StreamingCommandRunner::default();
     let deadline = past_deadline();
@@ -153,17 +170,19 @@ fn a_deadline_before_spawn_starts_no_child() {
 
     assert!(matches!(result, Err(SyncError::DeadlineExceeded { .. })));
     assert!(
-        !marker.exists(),
+        !path_exists(&marker),
         "no child may run after the deadline passed"
     );
 }
 
 /// An expired run deadline before spawn reports the recorded timeout without a child.
-#[test]
-fn a_control_timeout_before_spawn_starts_no_child() {
-    let sandbox = TempDir::new().expect("the sandbox should be created");
-    let marker = sandbox.path().join("spawned");
-    let script = format!("printf spawned > '{}'", marker.display());
+#[rstest]
+fn a_control_timeout_before_spawn_starts_no_child(
+    #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
+) {
+    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+    let marker = sandbox.path("spawned");
+    let script = format!("printf spawned > '{}'", marker.as_str());
     let control = RunControl::with_deadline(past_deadline());
     let runner = StreamingCommandRunner::default();
 
@@ -183,7 +202,7 @@ fn a_control_timeout_before_spawn_starts_no_child() {
         other => panic!("expected SyncError::Cancelled, got {other:?}"),
     }
     assert!(
-        !marker.exists(),
+        !path_exists(&marker),
         "no child may run after the run timeout passed"
     );
 }

@@ -25,7 +25,10 @@ pub(crate) enum BootstrapFailure<BackendError> {
     /// The shared budget expired during the backend wait.
     BackendTimeout,
     /// A shared run control recorded a stop before readiness completed.
-    Stopped(StopReason),
+    Stopped {
+        /// Recorded stop reason deciding the exit status.
+        reason: StopReason,
+    },
     /// SSH did not authenticate as the configured user.
     Authentication(AccessReadinessFailure),
 }
@@ -79,7 +82,7 @@ where
         control,
     } = inputs;
     if let Some(reason) = control.and_then(RunControl::poll_stop) {
-        return Err(stopped(reason));
+        return Err(stopped(reason, String::new()));
     }
     let started = tokio::time::Instant::now();
     let budget = readiness.budget();
@@ -91,9 +94,9 @@ where
         .await
     {
         Ok(()) => Ok(networking),
-        Err(ControlledReadinessFailure::Stopped(reason)) => Err(BootstrapStop {
-            message: format!("SSH readiness stopped because the run was {reason}"),
-            failure: BootstrapFailure::Stopped(reason),
+        Err(ControlledReadinessFailure::Stopped { reason, stop_note }) => Err(BootstrapStop {
+            message: format!("SSH readiness stopped because the run was {reason}{stop_note}"),
+            failure: BootstrapFailure::Stopped { reason },
         }),
         Err(ControlledReadinessFailure::Failure(source)) => Err(BootstrapStop {
             message: source.to_string(),
@@ -125,11 +128,11 @@ where
         .await
     {
         Ok(ReadinessWait::Ready(networking)) => Ok(networking),
-        Ok(ReadinessWait::Stopped(reason)) => Err(stopped(reason)),
+        Ok(ReadinessWait::Stopped(reason)) => Err(stopped(reason, String::new())),
         Ok(ReadinessWait::TimedOut) => Err(budget_timeout(budget)),
         Err(source) => {
             if let Some(reason) = run_control.poll_stop() {
-                return Err(stopped(reason));
+                return Err(stopped(reason, String::new()));
             }
             Err(backend_failure(source))
         }
@@ -137,10 +140,10 @@ where
 }
 
 /// Builds the stop outcome for `reason`.
-fn stopped<BackendError>(reason: StopReason) -> BootstrapStop<BackendError> {
+fn stopped<BackendError>(reason: StopReason, stop_note: String) -> BootstrapStop<BackendError> {
     BootstrapStop {
-        message: format!("readiness wait stopped because the run was {reason}"),
-        failure: BootstrapFailure::Stopped(reason),
+        message: format!("readiness wait stopped because the run was {reason}{stop_note}"),
+        failure: BootstrapFailure::Stopped { reason },
     }
 }
 

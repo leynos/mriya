@@ -108,7 +108,7 @@ pub fn render_unknown_outcome_recovery() -> String {
 ///
 /// use mriya::{RunError, presentation::run::render_run_error};
 ///
-/// let error: RunError<io::Error> = RunError::Provision(io::Error::other("no quota"));
+/// let error: RunError<io::Error> = RunError::provision(io::Error::other("no quota"));
 /// assert_eq!(
 ///     render_run_error(&error),
 ///     "failed to create instance: no quota"

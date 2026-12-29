@@ -59,7 +59,7 @@ where
         while Instant::now() <= deadline {
             check_cancelled(cancellation)?;
             if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
-                return Err(stop_failure(reason));
+                return Err(stop_failure(reason, String::new()));
             }
             if self.probe_cloud_init(networking, &command, deadline)? {
                 return Ok(());
@@ -72,7 +72,10 @@ where
             self.pause_cloud_init(cancellation, deadline, now).await?;
         }
 
-        Err(self.cloud_init_timeout_error())
+        if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
+            return Err(stop_failure(reason, String::new()));
+        }
+        Err(self.cloud_init_timeout_error(""))
     }
 
     /// Pauses between probes, respecting a shared control or cancellation.
@@ -90,7 +93,7 @@ where
             return control
                 .sleep(pause)
                 .await
-                .map_or(Ok(()), |reason| Err(stop_failure(reason)));
+                .map_or(Ok(()), |reason| Err(stop_failure(reason, String::new())));
         }
         tokio::select! {
             () = sleep(pause) => Ok(()),
@@ -118,10 +121,10 @@ where
     ///
     /// Both the expired loop and a probe the deadline stopped share this
     /// error, because neither produced an exit code to report as a failure.
-    fn cloud_init_timeout_error(&self) -> StepFailure<B::Error> {
+    fn cloud_init_timeout_error(&self, stop_note: &str) -> StepFailure<B::Error> {
         StepFailure::Error(RunError::ProvisioningTimeout {
             message: format!(
-                "cloud-init did not finish within {} seconds",
+                "cloud-init did not finish within {} seconds{stop_note}",
                 self.cloud_init_wait_timeout.as_secs()
             ),
         })
@@ -157,11 +160,11 @@ where
         );
         match result {
             Ok(output) => Ok(matches!(output.exit_code, Some(0))),
-            Err(SyncError::DeadlineExceeded { .. }) => {
+            Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
                 if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
-                    return Err(stop_failure(reason));
+                    return Err(stop_failure(reason, stop_note));
                 }
-                Err(self.cloud_init_timeout_error())
+                Err(self.cloud_init_timeout_error(&stop_note))
             }
             Err(error @ SyncError::Cancelled { .. }) => Err(StepFailure::Error(
                 self.classify_sync_error(error, HookContext::Provisioning),
@@ -175,9 +178,12 @@ where
 }
 
 /// Builds the stop failure reported when the run ended during the wait.
-fn stop_failure<E: std::error::Error + 'static>(reason: StopReason) -> StepFailure<E> {
+fn stop_failure<E: std::error::Error + 'static>(
+    reason: StopReason,
+    stop_note: String,
+) -> StepFailure<E> {
     StepFailure::Error(RunError::Stopped {
         reason,
-        message: format!("cloud-init wait stopped because the run was {reason}"),
+        message: format!("cloud-init wait stopped because the run was {reason}{stop_note}"),
     })
 }

@@ -270,3 +270,7 @@ pub(crate) struct SharedObserver(pub(crate) Arc<RecordingObserver>);
 impl RunObserver for SharedObserver {
     fn observe(&self, observation: Observation<'_>) { self.0.observe(observation); }
 }
+
+#[cfg(test)]
+#[path = "scaleway_measure_tests.rs"]
+mod tests;

@@ -160,6 +160,20 @@ pub trait Backend {
     /// backend that polls provider state should override it and stop polling
     /// once `control` records a stop or `budget` expires.
     ///
+    /// # Parameters
+    ///
+    /// - `handle`: the instance to wait for.
+    /// - `budget`: maximum time the readiness wait may take.
+    /// - `control`: shared run control carrying the deadline and stop reason.
+    ///
+    /// # Returns
+    ///
+    /// [`ReadinessWait::Ready`] with the reachable networking details,
+    /// [`ReadinessWait::Stopped`] when `control` recorded a stop, or
+    /// [`ReadinessWait::TimedOut`] when only `budget` expired. The default
+    /// implementation ignores `budget` and `control` and reports `Ready` or
+    /// the backend error from [`Backend::wait_for_ready`].
+    ///
     /// # Errors
     ///
     /// Returns the backend's error when readiness cannot be determined before a
@@ -241,6 +255,22 @@ pub trait Backend {
     /// delegates to [`Backend::cleanup`] so existing backends keep their
     /// behaviour; a backend that polls provider state should override it and
     /// stop starting new cleanup work once `deadline` passes.
+    ///
+    /// # Parameters
+    ///
+    /// - `ledger`: every resource the run recorded, with its disposition.
+    /// - `deadline`: absolute teardown deadline, or `None` for no separate teardown budget.
+    ///
+    /// # Returns
+    ///
+    /// A [`CleanupReport`] listing what was removed, what was preserved, and
+    /// any non-fatal warnings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CleanupFailure`] with the resource identifiers that may remain
+    /// and the causes that prevented verification. The default implementation
+    /// ignores `deadline` and returns the result of [`Backend::cleanup`].
     fn cleanup_until<'a>(
         &'a self,
         ledger: &'a ResourceLedger,
@@ -250,3 +280,7 @@ pub trait Backend {
         self.cleanup(ledger)
     }
 }
+
+#[cfg(test)]
+#[path = "defaults_tests.rs"]
+mod defaults_tests;

@@ -42,44 +42,72 @@ impl ScalewayBackend {
         let deadline = control.deadline().map_or(budget_deadline, |run_deadline| {
             run_deadline.min(budget_deadline)
         });
-        let mut saw_running = false;
+        let networking = match self.wait_for_networking(handle, deadline, control).await? {
+            ReadyOutcome::Networking(networking) => networking,
+            ReadyOutcome::Wait(wait) => return Ok(wait),
+        };
+        Ok(self.wait_for_tcp_ready(networking, deadline, control).await)
+    }
 
-        let networking = loop {
+    /// Polls provider state until the instance exposes a public address.
+    async fn wait_for_networking(
+        &self,
+        handle: &InstanceHandle,
+        deadline: std::time::Instant,
+        control: &RunControl,
+    ) -> Result<ReadyOutcome, ScalewayBackendError> {
+        let mut saw_running = false;
+        loop {
             if let Some(reason) = control.poll_stop() {
-                return Ok(ReadinessWait::Stopped(reason));
+                return Ok(ReadyOutcome::Wait(ReadinessWait::Stopped(reason)));
             }
-            let checked_at = std::time::Instant::now();
-            if checked_at >= deadline && saw_running {
-                return Err(ScalewayBackendError::MissingPublicIp {
-                    instance_id: handle.id.clone(),
-                });
+            if let Some(expired) = expired_readiness(deadline, saw_running, handle) {
+                return expired;
             }
-            if checked_at >= deadline {
-                return Ok(ReadinessWait::TimedOut);
-            }
-            let server = match self.fetch_instance(handle).await {
-                Ok(server) => server,
-                Err(error) => {
-                    return control
-                        .poll_stop()
-                        .map_or(Err(error), |reason| Ok(ReadinessWait::Stopped(reason)));
+            let server = match self.fetch_for_readiness(handle, control).await? {
+                FetchOutcome::Server(server) => server,
+                FetchOutcome::Stopped(reason) => {
+                    return Ok(ReadyOutcome::Wait(ReadinessWait::Stopped(reason)));
                 }
             };
             if server.as_ref().is_some_and(Self::is_running) {
                 saw_running = true;
             }
-            if let Some(address) = server.as_ref().and_then(Self::running_public_address) {
-                break InstanceNetworking {
-                    public_ip: address,
-                    ssh_port: self.ssh_port,
-                };
+            if let Some(networking) = self.running_networking(server.as_ref()) {
+                return Ok(ReadyOutcome::Networking(networking));
             }
             if let Some(reason) = self.pause_controlled(control, deadline).await {
-                return Ok(ReadinessWait::Stopped(reason));
+                return Ok(ReadyOutcome::Wait(ReadinessWait::Stopped(reason)));
             }
-        };
+        }
+    }
 
-        Ok(self.wait_for_tcp_ready(networking, deadline, control).await)
+    /// Fetches one provider snapshot, reporting a concurrent stop separately.
+    async fn fetch_for_readiness(
+        &self,
+        handle: &InstanceHandle,
+        control: &RunControl,
+    ) -> Result<FetchOutcome, ScalewayBackendError> {
+        match self.fetch_instance(handle).await {
+            Ok(server) => Ok(FetchOutcome::Server(server)),
+            Err(error) => match control.poll_stop() {
+                Some(reason) => Ok(FetchOutcome::Stopped(reason)),
+                None => Err(error),
+            },
+        }
+    }
+
+    /// Returns networking details for a snapshot exposing a public address.
+    fn running_networking(
+        &self,
+        snapshot: Option<&InstanceSnapshot>,
+    ) -> Option<InstanceNetworking> {
+        snapshot
+            .and_then(Self::running_public_address)
+            .map(|public_ip| InstanceNetworking {
+                public_ip,
+                ssh_port: self.ssh_port,
+            })
     }
 
     /// Returns whether a provider snapshot reports the instance running.
@@ -146,11 +174,45 @@ impl ScalewayBackend {
     }
 }
 
-/// Reports the readiness outcome once the deadline has passed.
-fn timeout_or_stopped(control: &RunControl) -> ReadinessWait {
-    if control.stop_reason() == Some(StopReason::TimedOut) {
-        ReadinessWait::Stopped(StopReason::TimedOut)
-    } else {
-        ReadinessWait::TimedOut
+/// Outcome of waiting for the provider to expose a networking address.
+enum ReadyOutcome {
+    /// The instance has a public address and SSH port to connect to.
+    Networking(InstanceNetworking),
+    /// The wait ended with a stop or budget timeout.
+    Wait(ReadinessWait),
+}
+
+/// Outcome of one provider snapshot read during readiness polling.
+enum FetchOutcome {
+    /// The latest provider snapshot, when the instance exists.
+    Server(Option<InstanceSnapshot>),
+    /// A stop was recorded while the read was in flight.
+    Stopped(StopReason),
+}
+
+/// Returns the terminal readiness outcome once the deadline has passed.
+fn expired_readiness(
+    deadline: std::time::Instant,
+    saw_running: bool,
+    handle: &InstanceHandle,
+) -> Option<Result<ReadyOutcome, ScalewayBackendError>> {
+    if std::time::Instant::now() < deadline {
+        return None;
     }
+    if saw_running {
+        return Some(Err(ScalewayBackendError::MissingPublicIp {
+            instance_id: handle.id.clone(),
+        }));
+    }
+    Some(Ok(ReadyOutcome::Wait(ReadinessWait::TimedOut)))
+}
+
+/// Reports the readiness outcome once the deadline has passed.
+///
+/// A stop recorded during the final connection attempt keeps its reason; the
+/// budget timeout is reported only when no stop was recorded.
+pub(in crate::scaleway) fn timeout_or_stopped(control: &RunControl) -> ReadinessWait {
+    control
+        .stop_reason()
+        .map_or(ReadinessWait::TimedOut, ReadinessWait::Stopped)
 }

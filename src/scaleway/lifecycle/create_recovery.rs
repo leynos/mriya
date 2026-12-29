@@ -42,10 +42,6 @@ pub(in crate::scaleway) fn recovered_server(body: &[u8], id: &str) -> CreatedSer
         return fallback;
     };
     let addresses = recover_addresses(server);
-    let tags = server
-        .get("tags")
-        .and_then(|raw| serde_json::from_value::<Vec<String>>(raw.clone()).ok())
-        .unwrap_or_default();
     CreatedServer {
         id: id.to_owned(),
         zone: String::new(),
@@ -56,7 +52,6 @@ pub(in crate::scaleway) fn recovered_server(body: &[u8], id: &str) -> CreatedSer
             .unwrap_or_default()
             .to_owned(),
         allowed_actions: Vec::new(),
-        tags,
         public_ip: addresses.single,
         public_ips: addresses.list,
         volumes: server
@@ -75,7 +70,6 @@ fn fallback_server(id: &str) -> CreatedServer {
         project: String::new(),
         state: String::new(),
         allowed_actions: Vec::new(),
-        tags: Vec::new(),
         public_ip: None,
         public_ips: Vec::new(),
         volumes: None,

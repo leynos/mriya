@@ -10,13 +10,12 @@
 
 use std::{fmt::Write as _, io::Write as _};
 
-#[cfg(unix)]
-use tokio::signal::unix::SignalKind;
 use tokio::task::JoinHandle;
 
 use crate::run_control::{RunControl, StopReason};
 
 /// A signal the supervisor can receive.
+#[cfg(any(unix, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SignalEvent {
     /// `SIGINT`.
@@ -25,8 +24,14 @@ pub enum SignalEvent {
     Terminate,
 }
 
+#[cfg(any(unix, test))]
 impl SignalEvent {
     /// Returns the stop reason this signal records on first delivery.
+    ///
+    /// # Returns
+    ///
+    /// [`StopReason::Interrupted`] for `SIGINT`, or
+    /// [`StopReason::Terminated`] for `SIGTERM`.
     #[must_use]
     pub const fn stop_reason(self) -> StopReason {
         match self {
@@ -37,6 +42,7 @@ impl SignalEvent {
 }
 
 /// What the supervisor decided to do for one signal.
+#[cfg(any(unix, test))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SupervisorAction {
     /// The first signal was recorded; the run continues towards teardown.
@@ -59,6 +65,17 @@ pub enum SupervisorAction {
 /// stop reason. A repeated signal attempts to stop the active process group,
 /// then returns [`SupervisorAction::ForceExit`] carrying the first stop
 /// reason's status and the diagnostic summary.
+///
+/// # Parameters
+///
+/// - `control`: shared run control where the signal is recorded.
+/// - `event`: signal delivery being handled.
+///
+/// # Returns
+///
+/// [`SupervisorAction::Record`] for the first delivery, or
+/// [`SupervisorAction::ForceExit`] for a repeated one.
+#[cfg(any(unix, test))]
 #[must_use]
 pub fn handle_signal(control: &RunControl, event: SignalEvent) -> SupervisorAction {
     let reason = event.stop_reason();
@@ -80,19 +97,40 @@ pub fn handle_signal(control: &RunControl, event: SignalEvent) -> SupervisorActi
 /// A handle to the running signal supervisor task.
 pub struct SignalSupervisor {
     /// Background task that listens for Unix signals.
-    task: JoinHandle<()>,
+    ///
+    /// `None` on platforms where the supervisor is a no-op, so `mriya run`
+    /// still executes without signal supervision rather than refusing to
+    /// start.
+    task: Option<JoinHandle<()>>,
 }
 
 impl SignalSupervisor {
-    /// Stops the supervisor without forcing an exit.
+    /// Stops listening without forcing an exit.
     ///
-    /// Aborting the task releases the signal handlers when the last handle is
-    /// dropped. A run that completes normally calls this so a later signal
-    /// cannot force an exit after the process has decided its status.
-    pub fn stop(self) { self.task.abort(); }
+    /// Aborting the task stops the listener and releases its `Signal`
+    /// streams, so a later signal cannot force an exit after the process has
+    /// decided its status. Tokio keeps the process-wide `SIGINT` and `SIGTERM`
+    /// handlers installed after a `Signal` is dropped: a later signal is
+    /// captured with no listener and does not take its default action. The
+    /// only caller returns to `main`, which calls `std::process::exit` straight
+    /// after; a future caller keeping the process alive after `stop()` would
+    /// silently ignore `Ctrl+C` and `SIGTERM` until default dispositions are
+    /// restored by a separate design change.
+    pub fn stop(self) {
+        if let Some(task) = self.task {
+            task.abort();
+        }
+    }
 
     /// Waits for the supervisor task to finish.
-    pub async fn wait(self) { let _joined = self.task.await; }
+    ///
+    /// The supervisor loops until aborted or until the runtime shuts down, so
+    /// an ordinary wait runs until one of those happens.
+    pub async fn wait(self) {
+        if let Some(task) = self.task {
+            let _joined = task.await;
+        }
+    }
 }
 
 /// Registers `SIGINT` and `SIGTERM` and starts the supervisor task.
@@ -102,6 +140,16 @@ impl SignalSupervisor {
 /// the first signal on `control`, and on a second signal stops the active
 /// process group, writes `summary` to standard error, and exits with the
 /// first stop status.
+///
+/// # Parameters
+///
+/// - `control`: shared run control the supervisor records stops on.
+/// - `report`: callback receiving the forced-exit summary before exit.
+///
+/// # Returns
+///
+/// A handle to the running supervisor task. On non-Unix platforms this is a
+/// no-op handle because signal handling is Unix-specific.
 ///
 /// # Errors
 ///
@@ -120,10 +168,7 @@ where
     #[cfg(not(unix))]
     {
         let _ = (control, report);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "signal handling requires a Unix platform",
-        ))
+        Ok(SignalSupervisor { task: None })
     }
 }
 
@@ -133,8 +178,8 @@ fn spawn_unix_supervisor<R>(control: RunControl, mut report: R) -> std::io::Resu
 where
     R: FnMut(&str) + Send + 'static,
 {
-    let mut interrupt = tokio::signal::unix::signal(SignalKind::interrupt())?;
-    let mut terminate = tokio::signal::unix::signal(SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let task = tokio::spawn(async move {
         loop {
             let event = tokio::select! {
@@ -152,13 +197,22 @@ where
             }
         }
     });
-    Ok(SignalSupervisor { task })
+    Ok(SignalSupervisor { task: Some(task) })
 }
 
 /// Formats the forced-exit diagnostic without writing it.
 ///
 /// Kept public so tests and callers can assert the exact wording without
 /// capturing the process streams.
+///
+/// # Parameters
+///
+/// - `first`: first stop reason, which decides the status line.
+/// - `control`: run control supplying the diagnostic inventory.
+///
+/// # Returns
+///
+/// The complete forced-exit diagnostic text.
 #[must_use]
 pub fn format_forced_exit(first: StopReason, control: &RunControl) -> String {
     let mut summary = String::new();
@@ -172,6 +226,10 @@ pub fn format_forced_exit(first: StopReason, control: &RunControl) -> String {
 }
 
 /// Reports `summary` to standard error, ignoring a closed stream.
+///
+/// # Parameters
+///
+/// - `summary`: diagnostic text written to standard error.
 pub fn report_forced_exit(summary: &str) {
     let mut stderr = std::io::stderr().lock();
     let _written = stderr.write_all(summary.as_bytes());
@@ -248,5 +306,63 @@ mod tests {
         ] {
             assert_eq!(reason.exit_status(), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod supervisor_tests {
+    //! Tests for supervisor lifecycle, reporting, and registration.
+
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_no_op_handle_stops_and_waits_without_a_task() {
+        let supervisor = SignalSupervisor { task: None };
+        supervisor.stop();
+    }
+
+    #[tokio::test]
+    async fn a_no_op_handle_waits_and_returns() {
+        let supervisor = SignalSupervisor { task: None };
+        supervisor.wait().await;
+    }
+
+    #[tokio::test]
+    async fn stopping_a_running_supervisor_aborts_its_task() {
+        let supervisor = SignalSupervisor {
+            task: Some(tokio::spawn(std::future::pending::<()>())),
+        };
+        supervisor.stop();
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_running_supervisor_joins_its_task() {
+        let supervisor = SignalSupervisor {
+            task: Some(tokio::spawn(async {})),
+        };
+        supervisor.wait().await;
+    }
+
+    #[tokio::test]
+    async fn spawning_a_supervisor_registers_handlers_and_can_stop() {
+        let control = RunControl::new();
+        let reported = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&reported);
+        let supervisor = spawn_signal_supervisor(control, move |_summary| {
+            let _ = counter.fetch_add(1, Ordering::SeqCst);
+        })
+        .expect("signal handlers should register");
+        supervisor.stop();
+        assert_eq!(reported.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn reporting_a_forced_exit_summary_writes_without_panicking() {
+        report_forced_exit("mriya run: second signal received\n");
     }
 }

@@ -130,7 +130,13 @@ impl ScalewayBackend {
             boot_volume: None,
         };
         if self.stopped_before_boot(&handle) {
-            return Ok(handle);
+            let stopped = CreatedInstance {
+                request,
+                server: &server,
+                plan: &resolved.plan,
+                handle,
+            };
+            return self.finish_or_clean_created(stopped, ledger).await;
         }
 
         if let Some(user_data) = request.cloud_init_user_data.as_deref() {
@@ -138,7 +144,13 @@ impl ScalewayBackend {
                 .await?;
         }
         if self.stopped_before_boot(&handle) {
-            return Ok(handle);
+            let stopped = CreatedInstance {
+                request,
+                server: &server,
+                plan: &resolved.plan,
+                handle,
+            };
+            return self.finish_or_clean_created(stopped, ledger).await;
         }
 
         // The user-data step above is the only path that performs the full
@@ -156,23 +168,7 @@ impl ScalewayBackend {
             plan: &resolved.plan,
             handle,
         };
-        match self.finish_created_server(created, ledger).await {
-            Ok(finished) => Ok(finished),
-            Err(failure) => Err(self.handle_failed_create(failure).await),
-        }
-    }
-
-    /// Reports whether the run stopped before the server booted.
-    ///
-    /// A stop recorded before boot must not apply user-data or power on; the
-    /// caller still returns the server so teardown removes it, with its
-    /// identifier recorded for forced-exit diagnostics.
-    fn stopped_before_boot(&self, handle: &InstanceHandle) -> bool {
-        if self.work_stopped_reason().is_none() {
-            return false;
-        }
-        self.record_resource("instance", &handle.id);
-        true
+        self.finish_or_clean_created(created, ledger).await
     }
 
     /// Persists the created server and resolves and records its root volume.
@@ -199,7 +195,7 @@ impl ScalewayBackend {
                 ),
             });
         }
-        let root = created_root(self, &scope, server, self.run_identity.as_ref()).await;
+        let root = created_root(self, &scope, server).await;
         let root_identity = match &root {
             CreatedRoot::Resolved { volume_id, family } => Some((volume_id.clone(), *family)),
             _ => None,
@@ -211,7 +207,10 @@ impl ScalewayBackend {
     }
 
     /// Reports an uncertain allocation and cleans up after a failed create.
-    async fn handle_failed_create(&self, failure: Box<CreateFailure>) -> ScalewayBackendError {
+    pub(in crate::scaleway) async fn handle_failed_create(
+        &self,
+        failure: Box<CreateFailure>,
+    ) -> ScalewayBackendError {
         self.notify_lifecycle(
             &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
                 provider: String::from(PROVIDER_NAME),

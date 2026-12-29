@@ -75,7 +75,7 @@ fn an_in_memory_unknown_outcome_says_no_journal_exists() {
     let error: RunError<FakeError> = finish_failure(
         &ledger,
         RunFailureInputs {
-            primary: RunError::Provision(FakeError),
+            primary: RunError::provision(FakeError),
             warnings: Vec::new(),
         },
         &cancellation,
@@ -125,7 +125,7 @@ fn a_journal_backed_unknown_outcome_keeps_the_journal_and_says_where() {
     let error: RunError<FakeError> = finish_failure(
         &ledger,
         RunFailureInputs {
-            primary: RunError::Provision(FakeError),
+            primary: RunError::provision(FakeError),
             warnings: Vec::new(),
         },
         &cancellation,

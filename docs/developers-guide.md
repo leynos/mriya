@@ -937,9 +937,11 @@ distinct boundary, and each publishes only what its parent needs:
   `channel` allocates a process-unique operation scope and returns the handle
   with one read side, `cancellation` subscribes another, `cancel` publishes a
   `Signal`. Installing `SIGINT` and `SIGTERM` handlers belongs to the CLI
-  adapter: `src/signal_handlers.rs` owns `install_signal_handlers`, which wires
-  the listeners on Unix and returns `Unsupported` elsewhere, so the domain
-  `cancel` module carries no `tokio::signal` dependency.
+  adapter: `src/run_signal.rs` supervises `mriya run` with a shared
+  `RunControl` (first signal records a stop; a repeated signal forces exit), and
+  `src/signal_handlers.rs` owns `install_signal_handlers` for the remaining
+  commands, wiring the listeners on Unix and returning `Unsupported` elsewhere,
+  so the domain `cancel` module carries no `tokio::signal` dependency.
   `until_cancelled(future, cancellation)` races a future against the channel
   and drops it when cancellation wins, so a signal can interrupt an awaited
   provider call between request and response; it checks cancellation first, so

@@ -119,7 +119,6 @@ proptest! {
             project: String::new(),
             state: String::from("stopped"),
             allowed_actions: Vec::new(),
-            tags: Vec::new(),
             public_ip: None,
             public_ips: Vec::new(),
             volumes: Some(volumes),

@@ -17,7 +17,7 @@ mod create_public_ips;
 mod create_recovery;
 mod create_request;
 mod create_response;
-mod deadline;
+pub(in crate::scaleway) mod deadline;
 mod http;
 mod image;
 mod image_model;
@@ -46,6 +46,8 @@ pub(in crate::scaleway) use api::ListQuery;
 pub(super) use boot_capture::{CreateFailure, CreatedInstance, ResolvedBoot};
 pub(super) use create::CreatedServer;
 pub(super) use wait::ShutdownOutcome;
+#[cfg(test)]
+pub(super) use wait_controlled::timeout_or_stopped;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 

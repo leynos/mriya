@@ -206,6 +206,7 @@ pub(crate) fn backend_fixture() -> ScalewayBackend {
         ssh_port: DEFAULT_SSH_PORT,
         poll_interval: Duration::from_millis(1),
         wait_timeout: Duration::from_secs(5),
+        absolute_wait_deadline: None,
         http_client: super::super::default_http_client(),
         lifecycle_sink: None,
         run_identity: None,

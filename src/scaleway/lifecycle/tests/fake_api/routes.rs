@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
     FakeState,
+    RecordedRequest,
     Request,
     Response,
+    TagUpdate,
     catalogue,
     create::create_server,
     handlers::{delete_server, get_server, list_servers, patch_server, server_action},
@@ -30,6 +32,28 @@ use super::{
 pub(super) fn route(state: &Arc<Mutex<FakeState>>, request: &Request) -> Response {
     let mut locked = state.lock().unwrap_or_else(PoisonError::into_inner);
     locked.record(&request.method, &request.path);
+    locked.recorded_bodies.push(RecordedRequest {
+        method: request.method.clone(),
+        path: request.path.clone(),
+        body: request.body.clone(),
+    });
+    if request.method == "PATCH"
+        && let Some(tags) = request
+            .body
+            .get("tags")
+            .and_then(serde_json::Value::as_array)
+    {
+        let tags = tags
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        locked.tag_updates.push(TagUpdate {
+            method: request.method.clone(),
+            path: request.path.clone(),
+            tags,
+        });
+    }
     let segments = request
         .path
         .trim_start_matches('/')

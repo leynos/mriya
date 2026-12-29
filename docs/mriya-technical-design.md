@@ -569,14 +569,16 @@ by provider tags and an independent sweep.
   remaining budget, and reconciles a stopped create by exact run tag instead of
   retrying the create.
 - **Verified workload completion and transport classification.** Only the
-  workload runs inside a child shell that writes one per-invocation completion
-  record after exit. Mriya requires SSH success plus exactly one valid matching
-  record; SSH status 255, a missing or malformed record, or a truncated record
-  is a typed transport failure, never a verified workload status. A workload's
-  own exit 255 stays verified through the record. A local stop or timeout is
-  classified before SSH output is interpreted. The record is withheld from
-  displayed stderr while workload output is preserved. Raw SSH paths
-  (readiness, cache mount, hooks, cloud-init probes) do not use the protocol.
+  workload runs inside a POSIX `sh -c` child shell (`/bin/sh`) that writes one
+  per-invocation completion record after exit; Bash-only syntax is unsupported
+  unless the workload invokes Bash explicitly. Mriya requires SSH success plus
+  exactly one valid matching record; SSH status 255, a missing or malformed
+  record, or a truncated record is a typed transport failure, never a verified
+  workload status. A workload's own exit 255 stays verified through the record.
+  A local stop or timeout is classified before SSH output is interpreted. The
+  record is withheld from displayed stderr while workload output is preserved.
+  Raw SSH paths (readiness, cache mount, hooks, cloud-init probes) do not use
+  the protocol.
 - **SSH keepalive.** Direct SSH and rsync's `--rsh` share an option builder
   that adds `ConnectTimeout=10`, `ServerAliveInterval=15`, and
   `ServerAliveCountMax=3` while preserving argument encoding, identity,

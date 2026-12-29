@@ -59,6 +59,28 @@ pub(crate) struct Knobs {
     /// Answer the Block Storage volume GET with 404 while listings still
     /// include the stored volume.
     pub(crate) hide_block_get: bool,
+    /// Answer the Block Storage volume GET with 500 while listings still
+    /// include the stored volume.
+    pub(crate) fail_get_block_volume: bool,
+    /// Answer a Block Storage tag PATCH with 503.
+    pub(crate) fail_patch_block_volume: bool,
+    /// Answer the server GET with 404 while listings still include it.
+    pub(crate) hide_server_get: bool,
+    /// Answer the server GET with 500.
+    pub(crate) fail_get_server: bool,
+    /// Answer the Instances API volume GET with 404 while listings still
+    /// include it.
+    pub(crate) hide_get_instance_volume: bool,
+    /// Answer the Instances API volume GET with 500.
+    pub(crate) fail_get_instance_volume: bool,
+    /// Answer an Instances API volume tag PATCH with 503.
+    pub(crate) fail_patch_instance_volume: bool,
+    /// Answer the public IP GET with 404 while listings still include it.
+    pub(crate) hide_get_ip: bool,
+    /// Answer the public IP GET with 500.
+    pub(crate) fail_get_ip: bool,
+    /// Answer a public IP tag PATCH with 503.
+    pub(crate) fail_patch_ip: bool,
 }
 
 /// One server held by the fake.
@@ -125,6 +147,28 @@ pub(crate) struct FakeIp {
     pub(crate) zone: String,
 }
 
+/// One tag update PATCH observed by the fake.
+#[derive(Clone, Debug)]
+pub(crate) struct TagUpdate {
+    /// HTTP method of the update.
+    pub(crate) method: String,
+    /// Request path of the update.
+    pub(crate) path: String,
+    /// Replacement tags sent in the request body.
+    pub(crate) tags: Vec<String>,
+}
+
+/// One request body observed by the fake, with its method and path.
+#[derive(Clone, Debug)]
+pub(crate) struct RecordedRequest {
+    /// HTTP method.
+    pub(crate) method: String,
+    /// Request path.
+    pub(crate) path: String,
+    /// JSON request body, or null when absent.
+    pub(crate) body: serde_json::Value,
+}
+
 /// Entire fake provider state.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeState {
@@ -140,6 +184,10 @@ pub(crate) struct FakeState {
     pub(crate) pending_attachment: Option<PendingAttachment>,
     /// Request lines observed, as `METHOD /path`.
     pub(crate) requests: Vec<String>,
+    /// Tag replacement payloads observed in PATCH requests.
+    pub(crate) tag_updates: Vec<TagUpdate>,
+    /// Request bodies observed in call order.
+    pub(crate) recorded_bodies: Vec<RecordedRequest>,
     /// Identifier counter.
     pub(crate) next_id: u32,
     /// Scripted failures.

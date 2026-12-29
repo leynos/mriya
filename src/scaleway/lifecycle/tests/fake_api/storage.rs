@@ -79,17 +79,27 @@ pub(super) fn patch_instance_volume(
     id: &str,
     request: &Request,
 ) -> Response {
+    if state.knobs.fail_patch_instance_volume {
+        return Response::error(503, "volume tag rejected");
+    }
     let tags = request_tags(request);
     let Some(volume) = state.instance_volumes.get_mut(id) else {
         return Response::error(404, "no such volume");
     };
     volume.tags = tags;
     let render = volume_json(volume, is_attached(volume, &state.servers));
+    sync_server_volumes(state);
     Response::json(200, &json!({ "volume": render }))
 }
 
 /// Returns one Instances API volume.
 pub(super) fn get_instance_volume(state: &FakeState, id: &str) -> Response {
+    if state.knobs.hide_get_instance_volume {
+        return Response::error(404, "no such volume");
+    }
+    if state.knobs.fail_get_instance_volume {
+        return Response::error(500, "volume read failed");
+    }
     state.instance_volumes.get(id).map_or_else(
         || Response::error(404, "no such volume"),
         |volume| {
@@ -126,6 +136,12 @@ pub(super) fn list_ips(state: &FakeState, request: &Request) -> Response {
 
 /// Returns one IP.
 pub(super) fn get_ip(state: &FakeState, id: &str) -> Response {
+    if state.knobs.hide_get_ip {
+        return Response::error(404, "no such ip");
+    }
+    if state.knobs.fail_get_ip {
+        return Response::error(500, "ip read failed");
+    }
     state.ips.get(id).map_or_else(
         || Response::error(404, "no such ip"),
         |ip| Response::json(200, &json!({ "ip": ip_json(ip) })),
@@ -134,12 +150,17 @@ pub(super) fn get_ip(state: &FakeState, id: &str) -> Response {
 
 /// Replaces a public IP's tags.
 pub(super) fn patch_ip(state: &mut FakeState, id: &str, request: &Request) -> Response {
+    if state.knobs.fail_patch_ip {
+        return Response::error(503, "ip tag rejected");
+    }
     let tags = request_tags(request);
     let Some(ip) = state.ips.get_mut(id) else {
         return Response::error(404, "no such ip");
     };
     ip.tags = tags;
-    Response::json(200, &json!({ "ip": ip_json(ip) }))
+    let render = ip_json(ip);
+    sync_server_ips(state);
+    Response::json(200, &json!({ "ip": render }))
 }
 
 /// Deletes one IP.
@@ -162,12 +183,54 @@ pub(super) fn list_block_volumes(state: &FakeState, request: &Request) -> Respon
 
 /// Replaces a Block Storage volume's tags.
 pub(super) fn patch_block_volume(state: &mut FakeState, id: &str, request: &Request) -> Response {
+    if state.knobs.fail_patch_block_volume {
+        return Response::error(503, "block volume tag rejected");
+    }
     let tags = request_tags(request);
     let Some(volume) = state.block_volumes.get_mut(id) else {
         return Response::error(404, "no such block volume");
     };
     volume.tags = tags;
-    Response::json(200, &block_volume_json(volume))
+    let render = block_volume_json(volume);
+    sync_server_volumes(state);
+    Response::json(200, &render)
+}
+
+/// Mirrors standalone volume PATCH results into attached server snapshots.
+///
+/// The fake renders a server's attachments from its own snapshot map, so a
+/// volume tag PATCH must also update any server currently reporting that
+/// volume rather than leaving a stale tag set on the server read path.
+fn sync_server_volumes(state: &mut FakeState) {
+    let tags_by_id: BTreeMap<String, Vec<String>> = state
+        .instance_volumes
+        .iter()
+        .chain(state.block_volumes.iter())
+        .map(|(id, volume)| (id.clone(), volume.tags.clone()))
+        .collect();
+    for server in state.servers.values_mut() {
+        for attached in server.volumes.values_mut() {
+            if let Some(tags) = tags_by_id.get(&attached.id) {
+                attached.tags.clone_from(tags);
+            }
+        }
+    }
+}
+
+/// Mirrors standalone IP PATCH results into attached server snapshots.
+fn sync_server_ips(state: &mut FakeState) {
+    let tags_by_id: BTreeMap<String, Vec<String>> = state
+        .ips
+        .iter()
+        .map(|(id, ip)| (id.clone(), ip.tags.clone()))
+        .collect();
+    for server in state.servers.values_mut() {
+        for attached in &mut server.ips {
+            if let Some(tags) = tags_by_id.get(&attached.id) {
+                attached.tags.clone_from(tags);
+            }
+        }
+    }
 }
 
 /// Extracts the replacement tag list from a PATCH body.
@@ -200,6 +263,9 @@ fn block_volume_json(volume: &FakeVolume) -> Value {
 pub(super) fn get_block_volume(state: &FakeState, id: &str) -> Response {
     if state.knobs.hide_block_get {
         return Response::error(404, "no such block volume");
+    }
+    if state.knobs.fail_get_block_volume {
+        return Response::error(500, "block volume read failed");
     }
     state.block_volumes.get(id).map_or_else(
         || Response::error(404, "no such block volume"),

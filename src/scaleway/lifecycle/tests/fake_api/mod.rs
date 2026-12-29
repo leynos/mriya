@@ -35,7 +35,15 @@ mod storage;
 
 use handlers::commit_pending_attachment;
 use routes::route;
-pub(super) use state::{FakeIp, FakeServer, FakeState, FakeVolume, Knobs};
+pub(super) use state::{
+    FakeIp,
+    FakeServer,
+    FakeState,
+    FakeVolume,
+    Knobs,
+    RecordedRequest,
+    TagUpdate,
+};
 
 /// A running fake provider.
 pub(super) struct FakeApi {
