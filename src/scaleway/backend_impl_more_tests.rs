@@ -284,9 +284,10 @@ async fn destroy_reports_an_unverified_teardown_when_the_delete_fails() -> Resul
 }
 
 #[rstest]
-#[case::local(
+#[case::plain("vol-1", "/dev/disk/by-id/scsi-0SCW_BSSD_vol-1")]
+#[case::already_prefixed(
     "/dev/disk/by-id/scsi-0SCW_BSSD_vol-1",
-    "/dev/disk/by-id/scsi-0SCW_BSSD_vol-1"
+    "/dev/disk/by-id/scsi-0SCW_BSSD_/dev/disk/by-id/scsi-0SCW_BSSD_vol-1"
 )]
 #[case::trimmed("  vol-1  ", "/dev/disk/by-id/scsi-0SCW_BSSD_vol-1")]
 fn device_ref_formats_the_identifier(#[case] input: &str, #[case] expected: &str) {

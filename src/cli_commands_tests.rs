@@ -188,8 +188,12 @@ fn tilde_file_path_expands_through_the_injected_home() {
     let mut env = mockable::MockEnv::new();
     env.expect_string()
         .returning(move |key| (key == "HOME").then(|| home_value.clone()));
-    env.expect_raw()
-        .returning(|_| Err(std::env::VarError::NotPresent));
+    let raw_home = home.as_str().to_owned();
+    env.expect_raw().returning(move |key| {
+        (key == "HOME")
+            .then(|| raw_home.clone())
+            .ok_or(std::env::VarError::NotPresent)
+    });
     let args = command_with_flags(None, Some("~/user-data.txt"));
 
     let resolved = resolve_cloud_init_for_run_with(&args, &env)

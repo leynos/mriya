@@ -251,8 +251,10 @@ fn unrepresentable_timeout_and_deadline_are_rejected() -> Result<()> {
         RunTimeout::from_seconds(u64::MAX) == Err(RunTimeoutError::Unrepresentable),
         "a timeout beyond the representable instant must be rejected"
     );
+    // A duration of `Duration::MAX` is unrepresentable from any `Instant`, so
+    // the deadline check cannot depend on the host clock range.
     let huge = RunTimeout {
-        duration: Duration::from_secs(1_u64 << 62),
+        duration: Duration::MAX,
     };
     ensure!(
         huge.deadline_from(Instant::now()) == Err(RunTimeoutError::Unrepresentable),

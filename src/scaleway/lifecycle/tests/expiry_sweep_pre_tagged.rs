@@ -1,7 +1,7 @@
 //! Expiry sweep behaviour when an owned resource already carries the tags.
 //!
 //! A root or dynamic address tagged with the exact production pair needs no
-//! second PATCH: the sweep recognises the established ownership, skips the
+//! second PATCH: the sweep recognizes the established ownership, skips the
 //! redundant update, and proceeds directly to deletion.
 
 use anyhow::Result;
@@ -14,7 +14,7 @@ use crate::scaleway::sweep_expired_runs;
 /// exact production tag pair.
 ///
 /// Invariant: the sweep deletes the server and root without re-tagging either,
-/// proving it recognises ownership already established and does not send
+/// proving it recognizes ownership already established and does not send
 /// redundant PATCH requests.
 #[rstest]
 #[tokio::test]

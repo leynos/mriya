@@ -40,10 +40,14 @@ fn builders_install_identity_control_client_and_bases() {
     assert!(backend.run_control().is_some());
     assert_eq!(backend.instance_api_base, "http://127.0.0.1:1/instance");
     assert_eq!(backend.block_api_base, "http://127.0.0.1:1/block");
-    assert!(
+    // `RunControl` clones share one inner state, so a stop recorded on the
+    // caller's handle is visible through the installed one and vice versa.
+    let _recorded = control.request_stop(crate::run_control::StopReason::Interrupted);
+    assert_eq!(
         backend
             .run_control()
-            .is_some_and(|installed| std::ptr::eq(installed, &control))
+            .and_then(|installed| installed.stop_reason()),
+        Some(crate::run_control::StopReason::Interrupted)
     );
 }
 
