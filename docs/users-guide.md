@@ -241,8 +241,14 @@ destination, so `--collect results` writes `<DIR>/results/...`.
 ### Guest prerequisites
 
 Collection needs rsync 3.0.0 or later on the guest and GNU `sha256sum` with the
-`--zero` option. On a guest without them the digest step fails, verification is
-reported as `unavailable`, and the transfer still runs.
+`--zero` option. Collection commands and the reverse transfer's remote rsync
+open the workspace root through a guarded wrapper and reject a symlink or a
+root replaced after opening, then change directory through an open descriptor.
+The digest walks from that anchored root with GNU `find`, and the reverse
+transfer uses `.` with a temporary NUL-delimited `--files-from` list, so rsync
+never follows an intermediate symlink component. On a guest without the digest
+tools the digest step fails, verification is reported as `unavailable`, and the
+transfer still runs.
 
 ### Verification and retries
 
@@ -259,27 +265,31 @@ reported as one of:
 - `failed` — the transfer failed after every attempt.
 
 The digest step and the transfer are each retried up to three times with a two
-second delay. A failure for one path never stops the others. The guest digest
-directory is created exclusively under `/tmp` for the run and removed
-afterwards.
+second delay; a digest that reaches its timeout is not retried. A failure for
+one path never stops the others. The guest digest directory is created
+exclusively under `/tmp` for the run and removed afterwards.
 
 ### Timeout and connection drops
 
 Mriya passes SSH a private generated configuration file with `-F`. That file
-includes your `~/.ssh/config` and the system configuration first, then sets
-`ServerAliveInterval 15` and `ServerAliveCountMax 4` in a `Host *` fallback, so
-a dropped connection ends SSH and collection can start while any value you set
-for those options still takes precedence. The file is created with owner-only
-permissions and removed when the syncer is dropped. The guest digest command
-has no fixed total time limit, so hashing a large artefact can finish while a
-stalled connection is still ended by those keepalive settings; the guest
-directory setup, workspace boundary check and cleanup commands are bounded at
-60 seconds. With `--timeout`, a workload that exceeds the deadline exits 124
-from `timeout`, and one that ignores `SIGTERM` is killed after 30 seconds and
-exits 137. The manifest's `timed_out` hint is true when a timeout was set and
-the status is 124 or 137. Status 124 is the `timeout` utility's own signal of
-an expired deadline, but status 137 can also come from `SIGKILL` for another
-reason, so the hint is not proof either way.
+includes your account home's `.ssh/config` through `%d/.ssh/config` (the same
+account-home lookup OpenSSH uses, independent of `HOME`) and a privately copied
+system configuration whose includes are rewritten to keep their `/etc/ssh`
+base. It then sets `ServerAliveInterval 15` and `ServerAliveCountMax 4` in a
+`Host *` fallback, so a dropped connection ends SSH and collection can start
+while any value you set for those options still takes precedence. The private
+tree is created with owner-only permissions and removed when the syncer is
+dropped. The guest digest command is bounded at 30 minutes by default so a
+`sha256sum` blocked on a guest filesystem cannot hold teardown open while
+`sshd` still answers keepalives; a healthy hash of a large artefact fits that
+budget, and library callers can change `CollectionPolicy::digest_timeout`. The
+guest directory setup, workspace boundary check and cleanup commands are
+bounded at 60 seconds. With `--timeout`, a workload that exceeds the deadline
+exits 124 from `timeout`, and one that ignores `SIGTERM` is killed after 30
+seconds and exits 137. The manifest's `timed_out` hint is true when a timeout
+was set and the status is 124 or 137. Status 124 is the `timeout` utility's own
+signal of an expired deadline, but status 137 can also come from `SIGKILL` for
+another reason, so the hint is not proof either way.
 
 ### Exit-status policy
 
@@ -320,10 +330,14 @@ skips verification for every path but still transfers the files; a failure to
 prepare the destination prevents provisioning entirely. Before hashing or
 transferring a declared path, every cumulative component of that path is
 checked in the workspace: a path that traverses or ends in a symbolic link
-fails without transferring anything, so a symlink cannot escape the workspace
-boundary through an intermediate component. Symlinks inside a collected tree
-that point outside it are dropped by rsync's `--safe-links`, and symlinks are
-never followed or hashed locally.
+fails without transferring anything. Collection commands and the reverse
+transfer anchor at an opened workspace root, reject a symlink or replaced root,
+recheck every prefix for a symbolic link in the same digest command that
+hashes, and select the declared path through a `--files-from` list for rsync,
+so a component or workspace root replaced between validation and access cannot
+redirect hashing or copying outside the workspace. Symlinks inside a collected
+tree that point outside it are dropped by rsync's `--safe-links`, and symlinks
+are never followed or hashed locally.
 
 ## Boot volume
 

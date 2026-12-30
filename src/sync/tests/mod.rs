@@ -17,6 +17,8 @@ mod rsh;
 mod rsync;
 mod ssh;
 mod ssh_config;
+#[cfg(unix)]
+mod ssh_config_support;
 mod ssh_home;
 mod streaming;
 mod streaming_bounds;

@@ -322,8 +322,9 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<Vec<OsString>, SyncError> {
         // OpenSSH gives `-o` options precedence over configuration files, so
         // Mriya's keepalive defaults live in the generated config passed with
-        // `-F`; that file includes the user's configuration first, which lets
-        // user settings override the keepalive fallback.
+        // `-F`; that file includes the account user configuration and a
+        // rewritten system configuration first, which lets user settings
+        // override the keepalive fallback.
         let mut args = vec![
             OsString::from("-F"),
             OsString::from(self.ssh_config_path().as_str()),

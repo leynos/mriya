@@ -1,12 +1,15 @@
-//! Workspace boundary enforcement for declared collection paths.
+//! Early workspace-boundary validation for declared collection paths.
 //!
 //! Collection paths are validated lexically, but the guest filesystem can
-//! still resolve a component of the declared path to a symbolic link. Both
-//! the digest command and the reverse rsync transfer would then follow an
-//! intermediate symlink out of the workspace, and `--safe-links` does not
-//! discard such an implied path component. Before any digest or transfer runs,
-//! Mriya checks every cumulative component of the declared path in the
-//! workspace and rejects the path when any component is a symbolic link.
+//! still resolve a component to a symbolic link. This module performs an early
+//! check of every cumulative component with `[ -L ]`, so an already-present
+//! symlink rejects the path before hashing or transferring anything. The same
+//! boundary is enforced again at access time: workspace commands and the
+//! reverse transfer first open the workspace root and reject a symlink or a
+//! replaced root, the digest walk starts at that anchored root and rejects a
+//! symlink prefix in the same command that hashes, and the reverse transfer
+//! uses a root-anchored `--files-from` traversal that does not follow
+//! intermediate symlinks.
 
 use mockable::Env;
 use shell_escape::unix::escape;
@@ -96,7 +99,7 @@ fn boundary_check_command(path: &CollectPath) -> String {
 }
 
 /// Returns each cumulative prefix of `path` in declaration order.
-fn cumulative_prefixes(path: &CollectPath) -> Vec<String> {
+pub(super) fn cumulative_prefixes(path: &CollectPath) -> Vec<String> {
     let mut prefixes = Vec::new();
     let mut current = String::new();
     for component in path.as_str().split('/') {
@@ -119,6 +122,12 @@ fn classify(result: Result<RemoteCommandOutput, SyncError>, path: &CollectPath) 
         Ok(output) => BoundaryOutcome::Failed(failure_reason(path, &output)),
         Err(error) => BoundaryOutcome::Failed(check_error_reason(path, &error)),
     }
+}
+
+/// Formats the rejection reason for a path that resolves through a symbolic
+/// link.
+pub(super) fn rejection_reason(path: &CollectPath, detail: &str) -> String {
+    symlink_reason(path, detail)
 }
 
 /// Formats the rejection reason for a path that resolves through a symbolic

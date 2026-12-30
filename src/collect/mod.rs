@@ -11,6 +11,7 @@
 mod compare;
 mod destination;
 mod digest;
+mod digest_step;
 mod driver;
 mod guest;
 mod local;
@@ -44,6 +45,7 @@ pub use report::{
     CollectionPolicy,
     CollectionReport,
     DEFAULT_COLLECTION_ATTEMPTS,
+    DEFAULT_COLLECTION_DIGEST_TIMEOUT,
     DEFAULT_COLLECTION_RETRY_DELAY,
     PathReport,
     collected_file_count,

@@ -1,28 +1,27 @@
 //! Collection driver: run the digest step, transfer and verification per path.
 //!
-//! Each declared path is processed independently. Before the digest and
-//! transfer, a guest boundary check rejects any path whose cumulative
-//! components include a symbolic link, because `--safe-links` does not
-//! discard an intermediate symlinked component. The digest step runs before
-//! the transfer so a file that changes between the two produces a mismatch,
-//! not a false success. Digest and transfer are each retried up to a fixed
-//! number of attempts with a fixed delay; rsync only transfers missing or
-//! changed files on a retry. A failure for one path never stops the others and
-//! never returns an error that could end the run. The digest command runs
-//! without a fixed local deadline so a healthy hash of a large artefact can
-//! finish; a stalled connection ends SSH through the collection connection
-//! timeout and keepalive defaults. The per-run digest-directory setup, the
-//! workspace boundary check and the final cleanup remain bounded by an
-//! absolute deadline, so a stalled lifecycle command ends the attempt and the
-//! retry loop can advance.
+//! Each declared path is processed independently. The digest itself walks from
+//! the workspace root without following symlinks and rejects any declared path
+//! whose cumulative components include a symbolic link before hashing; the
+//! transfer uses a root-anchored rsync source with no-follow path components,
+//! so a component replaced between validation and access cannot cause a read
+//! outside the workspace. The digest step runs before the transfer so a file
+//! that changes between the two produces a mismatch, not a false success.
+//! Digest and transfer are each retried up to a fixed number of attempts with
+//! a fixed delay; rsync only transfers missing or changed files on a retry. A
+//! failure for one path never stops the others and never returns an error that
+//! could end the run. The digest command is bounded by
+//! [`CollectionPolicy::digest_timeout`], and the per-run digest-directory
+//! setup, workspace boundary check and final cleanup use the collection
+//! command deadline, so a stalled command cannot hold teardown open.
 
 use std::time::Instant;
 
-use cap_std::{ambient_authority, fs_utf8::Dir};
 use mockable::Env;
 
 use super::{
-    digest::{digest_command, digest_file_path, elapsed_nanos, remove_staging},
+    digest::elapsed_nanos,
+    digest_step::{DigestFetcher, DigestListing, DigestOutcome, DigestTarget, verify_path},
     guest::GuestDigest,
     precheck,
     report::{
@@ -30,24 +29,17 @@ use super::{
         CollectionPolicy,
         CollectionReport,
         DEFAULT_COLLECTION_ATTEMPTS,
+        DEFAULT_COLLECTION_DIGEST_TIMEOUT,
         DEFAULT_COLLECTION_RETRY_DELAY,
         PathReport,
     },
-    spec::{CollectPath, CollectionRequest, STAGING_DIRECTORY_NAME},
-    verify::{VerificationResult, VerificationStatus, list_local_files, verify_collected},
+    spec::{CollectPath, CollectionRequest},
+    verify::VerificationStatus,
 };
 use crate::{
     backend::InstanceNetworking,
     sync::{CommandRunner, FetchContext, Syncer},
 };
-
-/// What the guest digest step produced for one path.
-enum DigestListing {
-    /// The digest bytes fetched from the guest, before parsing.
-    Available(Vec<u8>),
-    /// Why no digest was available.
-    Unavailable(String),
-}
 
 /// One declared path and its position in declaration order.
 struct PathTarget<'a> {
@@ -55,6 +47,14 @@ struct PathTarget<'a> {
     index: usize,
     /// The declared path to collect.
     path: &'a CollectPath,
+}
+
+/// The current path and the instant its collection began.
+struct PathProgress<'a> {
+    /// The declared path and its position in the request.
+    target: &'a PathTarget<'a>,
+    /// When collection of this path started.
+    started: Instant,
 }
 
 /// The per-run state shared by every path's collection.
@@ -109,6 +109,7 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
             policy: CollectionPolicy {
                 max_attempts: DEFAULT_COLLECTION_ATTEMPTS,
                 retry_delay: DEFAULT_COLLECTION_RETRY_DELAY,
+                digest_timeout: DEFAULT_COLLECTION_DIGEST_TIMEOUT,
             },
             guest: GuestDigest::new(syncer, networking),
         }
@@ -184,48 +185,61 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         context: &CollectionContext<'_>,
         env: &(impl Env + ?Sized),
     ) -> PathReport {
-        let started = Instant::now();
+        let progress = PathProgress {
+            target,
+            started: Instant::now(),
+        };
         if let Err(reason) = precheck::check(&self.guest, target.path, self.policy, env) {
-            return PathReport {
-                path: target.path.as_str().to_owned(),
-                status: CollectStatus::Failed,
-                attempts: 0,
-                last_error: Some(reason),
-                verification: None,
-                duration_nanos: elapsed_nanos(started.elapsed()),
-            };
+            return failed_report(&progress, 0, reason);
         }
-        let digest = context.setup_error.map_or_else(
-            || self.fetch_digest(target, env),
-            |reason| DigestListing::Unavailable(format!("verification unavailable: {reason}")),
-        );
-        let (status, attempts, last_error, verification) =
-            match self.transfer_with_retries(target.path, env) {
-                Err(error) => (
-                    CollectStatus::Failed,
-                    self.policy.max_attempts.max(1),
-                    Some(error),
-                    None,
-                ),
-                Ok(attempts) => {
-                    let verification = self.verify(target.path, digest);
-                    let status = match verification.status {
-                        VerificationStatus::Verified => CollectStatus::Collected,
-                        VerificationStatus::Mismatch | VerificationStatus::Unavailable => {
-                            CollectStatus::Unverified
-                        }
-                    };
-                    let last_error = verification.reason.clone();
-                    (status, attempts, last_error, Some(verification))
-                }
+        let listing = if let Some(reason) = context.setup_error {
+            DigestListing::Unavailable(reason.to_owned())
+        } else {
+            let fetcher =
+                DigestFetcher::new(self.syncer, self.networking, self.request, self.policy);
+            let digest_target = DigestTarget {
+                path: target.path,
+                index: target.index,
             };
-        PathReport {
-            path: target.path.as_str().to_owned(),
-            status,
-            attempts,
-            last_error,
-            verification,
-            duration_nanos: elapsed_nanos(started.elapsed()),
+            match fetcher.fetch(&self.guest, digest_target, env) {
+                Ok(DigestOutcome::Available(bytes)) => DigestListing::Available(bytes),
+                Ok(DigestOutcome::Rejected(reason)) => {
+                    return failed_report(&progress, 0, reason);
+                }
+                Err(reason) => DigestListing::Unavailable(reason),
+            }
+        };
+        self.verify_after_transfer(&progress, env, listing)
+    }
+
+    /// Transfers the current path and verifies it against the digest listing.
+    fn verify_after_transfer(
+        &self,
+        progress: &PathProgress<'_>,
+        env: &(impl Env + ?Sized),
+        listing: DigestListing,
+    ) -> PathReport {
+        let target = progress.target;
+        match self.transfer_with_retries(target.path, env) {
+            Err(error) => failed_report(progress, self.policy.max_attempts.max(1), error),
+            Ok(attempts) => {
+                let verification = verify_path(self.request, target.path, listing);
+                let status = match verification.status {
+                    VerificationStatus::Verified => CollectStatus::Collected,
+                    VerificationStatus::Mismatch | VerificationStatus::Unavailable => {
+                        CollectStatus::Unverified
+                    }
+                };
+                let last_error = verification.reason.clone();
+                PathReport {
+                    path: target.path.as_str().to_owned(),
+                    status,
+                    attempts,
+                    last_error,
+                    verification: Some(verification),
+                    duration_nanos: elapsed_nanos(progress.started.elapsed()),
+                }
+            }
         }
     }
 
@@ -263,107 +277,16 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         }
         Err(last_error)
     }
+}
 
-    /// Fetches the guest digest listing for `path`, retrying up to the
-    /// policy's attempt count.
-    fn fetch_digest(&self, target: &PathTarget<'_>, env: &(impl Env + ?Sized)) -> DigestListing {
-        let max_attempts = self.policy.max_attempts.max(1);
-        let mut last_error = String::from("the digest step did not run");
-        for attempt in 1..=max_attempts {
-            match self.fetch_digest_once(target, env) {
-                Ok(bytes) => return DigestListing::Available(bytes),
-                Err(reason) => last_error = reason,
-            }
-            if attempt < max_attempts {
-                std::thread::sleep(self.policy.retry_delay);
-            }
-        }
-        DigestListing::Unavailable(last_error)
-    }
-
-    /// Runs the guest digest command and fetches its listing into staging.
-    fn fetch_digest_once(
-        &self,
-        target: &PathTarget<'_>,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<u8>, String> {
-        let remote_digest = digest_file_path(self.guest.directory(), target.index);
-        let command = digest_command(target.path, &remote_digest);
-        let output = self
-            .guest
-            .run_digest(&command, env)
-            .map_err(|error| format!("digest command failed: {error}"))?;
-        if output.exit_code != Some(0) {
-            let status = output
-                .exit_code
-                .map_or_else(|| String::from("no exit status"), |code| code.to_string());
-            return Err(format!(
-                "the guest digest command exited with status {status}: {}",
-                output.stderr.trim()
-            ));
-        }
-        self.fetch_digest_listing(&remote_digest, env)
-    }
-
-    /// Fetches the digest file into the staging directory and reads it back.
-    ///
-    /// The staging directory is removed before returning, whether the fetch
-    /// succeeded or failed.
-    fn fetch_digest_listing(
-        &self,
-        remote_digest: &str,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<u8>, String> {
-        let destination = self.request.destination();
-        let staging = self.request.staging_directory();
-        let prepared = Dir::create_ambient_dir_all(&staging, ambient_authority())
-            .map_err(|error| format!("cannot create the staging directory: {error}"));
-        let fetched = prepared.and_then(|()| {
-            let context = FetchContext {
-                networking: self.networking,
-                env,
-            };
-            self.syncer
-                .fetch_absolute_with_context(&context, remote_digest, &staging)
-                .map_err(|error| format!("cannot fetch the digest listing: {error}"))
-        });
-        let read = fetched.and_then(|()| {
-            let root = Dir::open_ambient_dir(destination, ambient_authority())
-                .map_err(|error| format!("cannot open the destination: {error}"))?;
-            let relative = format!(
-                "{STAGING_DIRECTORY_NAME}/{}",
-                remote_digest.trim_start_matches('/')
-            );
-            root.read(relative)
-                .map_err(|error| format!("cannot read the fetched digest listing: {error}"))
-        });
-        // The staging directory is disposable; a cleanup failure must not hide
-        // the digest result or the transfer that follows.
-        drop(remove_staging(destination));
-        read
-    }
-
-    /// Verifies `path` against the digest produced before the transfer.
-    fn verify(&self, path: &CollectPath, digest: DigestListing) -> VerificationResult {
-        let destination = self.request.destination();
-        match digest {
-            DigestListing::Available(bytes) => {
-                verify_collected(destination.as_std_path(), path.as_str(), &bytes).unwrap_or_else(
-                    |error| {
-                        let files = list_local_files(destination.as_std_path(), path.as_str())
-                            .unwrap_or_default();
-                        VerificationResult::unavailable(error.to_string(), files)
-                    },
-                )
-            }
-            DigestListing::Unavailable(reason) => {
-                let files =
-                    list_local_files(destination.as_std_path(), path.as_str()).unwrap_or_default();
-                VerificationResult::unavailable(
-                    format!("verification unavailable: {reason}"),
-                    files,
-                )
-            }
-        }
+/// Builds the failed report for a path rejected or failed before verification.
+fn failed_report(progress: &PathProgress<'_>, attempts: u32, reason: String) -> PathReport {
+    PathReport {
+        path: progress.target.path.as_str().to_owned(),
+        status: CollectStatus::Failed,
+        attempts,
+        last_error: Some(reason),
+        verification: None,
+        duration_nanos: elapsed_nanos(progress.started.elapsed()),
     }
 }

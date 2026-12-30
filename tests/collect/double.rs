@@ -5,21 +5,20 @@
 //!
 //! - the guest digest directory setup and cleanup (`mkdir --` and `rm -rf --` on the per-run path),
 //!   executed against the temporary guest tree;
-//! - the remote digest command (`find ./<path> ... sha256sum ... > <file>`), executed against the
-//!   temporary guest tree with real `find` and `sha256sum`; the redirect target and the per-run
-//!   directory are redirected into the guest tree, with the rewritten path shell-escaped, so
-//!   parallel tests never share a host `/tmp` file and a temporary path containing spaces works;
-//! - an rsync transfer whose source operand names the guest tree, copied byte for byte into the
-//!   local destination with an optional corruption hook;
+//! - the remote digest command (a workspace-root `find` that rejects symlink components and hashes
+//!   regular files with `sha256sum`), executed against the temporary guest tree with real `find`
+//!   and `sha256sum`; the listing path and per-run directory are redirected into the guest tree;
+//! - an rsync transfer whose source operand is the workspace root, copying the paths named by its
+//!   `--files-from` list byte for byte into the local destination with an optional corruption hook;
 //! - anything else (the SSH probe and remote commands) succeeds.
 //!
 //! The double rewrites the remote operand's `<remote_path>/./` prefix to the
 //! temporary guest root, so the production rsync arguments are unchanged and
-//! the double only redirects the transfer.
+//! the double only redirects the transfer. Race hooks can replace a guest
+//! directory with a symlink after the boundary check or digest succeeds.
 
 use std::{
     ffi::OsString,
-    process::Command,
     sync::{
         Arc,
         Mutex,
@@ -32,16 +31,17 @@ use camino::{Utf8Path, Utf8PathBuf};
 use mriya::sync::{CommandOutput, CommandRunner, SyncError};
 
 use super::{
+    guest_command::run_guest_command,
     guest_tree::{
         guest_error,
         is_boundary_check,
         is_digest_cleanup,
+        is_digest_command,
         is_digest_setup,
         open_guest,
-        rewrite_digest_paths,
-        shell_quote,
         success,
     },
+    race_hook::RaceHooks,
     rsync_ops::{RsyncContext, handle_rsync},
 };
 
@@ -52,6 +52,8 @@ pub struct FsRunner {
     remote_path: Arc<String>,
     /// Temporary directory standing in for the guest filesystem.
     guest_root: Utf8PathBuf,
+    /// Workspace directory inside the guest root.
+    workspace_root: Utf8PathBuf,
     /// Scripted failures: the number of rsync calls to fail before succeeding.
     fail_rsync_for: Arc<AtomicUsize>,
     /// Scripted failure: fail every digest command.
@@ -64,6 +66,8 @@ pub struct FsRunner {
     real_rsync: Arc<AtomicBool>,
     /// Number of rsync invocations recorded.
     rsync_calls: Arc<AtomicUsize>,
+    /// Scripted component replacements for boundary-race tests.
+    race: RaceHooks,
     /// Retained for the test's lifetime.
     _temp: Arc<tempfile::TempDir>,
 }
@@ -93,16 +97,23 @@ impl FsRunner {
                 message: format!("guest root is not UTF-8: {}", path.display()),
             }
         })?;
+        let workspace_root = guest_root.join("workspace");
+        let guest = open_guest(&guest_root)?;
+        guest
+            .create_dir_all("workspace")
+            .map_err(|error| guest_error(&error))?;
         Ok(Self {
             remote_path: Arc::new(remote_path.to_owned()),
+            workspace_root,
             guest_root,
+            _temp: Arc::new(temp),
             fail_rsync_for: Arc::new(AtomicUsize::new(0)),
             fail_digest: Arc::new(Mutex::new(false)),
             corrupt: Arc::new(Mutex::new(None)),
             digest_delay: Arc::new(Mutex::new(None)),
             real_rsync: Arc::new(AtomicBool::new(false)),
             rsync_calls: Arc::new(AtomicUsize::new(0)),
-            _temp: Arc::new(temp),
+            race: RaceHooks::default(),
         })
     }
 
@@ -119,7 +130,7 @@ impl FsRunner {
     ///
     /// Returns a spawn error if the file cannot be created.
     pub fn write_file(&self, relative: &str, content: &[u8]) -> Result<(), SyncError> {
-        let dir = open_guest(&self.guest_root)?;
+        let dir = open_guest(&self.workspace_root)?;
         if let Some(parent) = Utf8Path::new(relative).parent()
             && !parent.as_str().is_empty()
         {
@@ -175,7 +186,7 @@ impl FsRunner {
     /// created.
     #[cfg(not(windows))]
     pub fn symlink(&self, target: &str, relative: &str) -> Result<(), SyncError> {
-        let dir = open_guest(&self.guest_root)?;
+        let dir = open_guest(&self.workspace_root)?;
         if let Some(parent) = Utf8Path::new(relative).parent()
             && !parent.as_str().is_empty()
         {
@@ -184,6 +195,32 @@ impl FsRunner {
         }
         dir.symlink_contents(target, relative)
             .map_err(|error| guest_error(&error))
+    }
+
+    /// Replaces `relative` with a symlink after the early boundary check.
+    #[cfg(not(windows))]
+    pub fn replace_with_symlink_after_precheck(&self, relative: &str, target: &str) {
+        self.race.replace_after_precheck(relative, target);
+    }
+
+    /// Replaces `relative` with a symlink after the digest walk succeeds.
+    #[cfg(not(windows))]
+    pub fn replace_with_symlink_after_digest(&self, relative: &str, target: &str) {
+        self.race.replace_after_digest(relative, target);
+    }
+
+    /// Replaces the configured workspace root `relative` with a symlink to
+    /// `target` after the early boundary check succeeds.
+    #[cfg(not(windows))]
+    pub fn replace_workspace_root_after_precheck(&self, relative: &str, target: &str) {
+        self.race.replace_root_after_precheck(relative, target);
+    }
+
+    /// Replaces the configured workspace root `relative` with a symlink to
+    /// `target` after the digest walk succeeds.
+    #[cfg(not(windows))]
+    pub fn replace_workspace_root_after_digest(&self, relative: &str, target: &str) {
+        self.race.replace_root_after_digest(relative, target);
     }
 
     /// Flips one byte of `relative` when rsync copies it.
@@ -238,7 +275,7 @@ impl FsRunner {
         if program == "rsync" {
             let context = RsyncContext {
                 guest_root: &self.guest_root,
-                remote_path: self.remote_path.as_str(),
+                workspace_root: &self.workspace_root,
                 fail_rsync_for: &self.fail_rsync_for,
                 corrupt: &self.corrupt,
                 rsync_calls: &self.rsync_calls,
@@ -250,19 +287,53 @@ impl FsRunner {
             return Ok(success());
         }
         let command = args.last().and_then(|arg| arg.to_str()).unwrap_or_default();
-        if is_digest_setup(command) {
-            return Ok(self.handle_guest_command(command, false));
-        }
-        if is_digest_cleanup(command) {
-            return Ok(self.handle_guest_command(command, false));
+        self.dispatch_ssh(command)
+    }
+
+    /// Handles one guest SSH command and any configured race hook it triggers.
+    fn dispatch_ssh(&self, command: &str) -> Result<CommandOutput, SyncError> {
+        if is_digest_setup(command) || is_digest_cleanup(command) {
+            return Ok(self.handle_guest_command(command));
         }
         if is_boundary_check(command) {
-            return Ok(self.handle_guest_command(command, true));
+            return self.finish_boundary_check(command);
         }
-        if command.contains("find ") && command.contains("sha256sum") {
-            return Ok(self.handle_digest(command));
+        if is_digest_command(command) {
+            return self.finish_digest_command(command);
         }
         Ok(success())
+    }
+
+    /// Applies post-precheck race hooks when the boundary check succeeds.
+    fn finish_boundary_check(&self, command: &str) -> Result<CommandOutput, SyncError> {
+        let output = self.handle_guest_command(command);
+        if output.code == Some(0) {
+            let guest = open_guest(&self.workspace_root)?;
+            self.race
+                .apply_after_precheck(&guest)
+                .map_err(|error| guest_error(&error))?;
+            let guest_parent = open_guest(&self.guest_root)?;
+            self.race
+                .apply_root_after_precheck(&guest_parent)
+                .map_err(|error| guest_error(&error))?;
+        }
+        Ok(output)
+    }
+
+    /// Applies post-digest race hooks when the digest walk succeeds.
+    fn finish_digest_command(&self, command: &str) -> Result<CommandOutput, SyncError> {
+        let output = self.handle_digest(command);
+        if output.code == Some(0) {
+            let guest = open_guest(&self.workspace_root)?;
+            self.race
+                .apply_after_digest(&guest)
+                .map_err(|error| guest_error(&error))?;
+            let guest_parent = open_guest(&self.guest_root)?;
+            self.race
+                .apply_root_after_digest(&guest_parent)
+                .map_err(|error| guest_error(&error))?;
+        }
+        Ok(output)
     }
 
     /// Executes the digest command against the temporary guest tree.
@@ -285,55 +356,18 @@ impl FsRunner {
                 ..CommandOutput::default()
             };
         }
-        self.handle_guest_command(command, true)
+        self.handle_guest_command(command)
     }
 
-    /// Runs a guest command with its `/tmp/mriya-collect-` paths rewritten
-    /// into the temporary guest tree.
-    ///
-    /// When `enter_workspace` is set, the command runs from the guest root so
-    /// the relative `find ./<path>` target resolves inside the guest tree; the
-    /// ssh wrapper's `cd <remote_path> &&` prefix is stripped first. The
-    /// rewritten path prefix is single-quoted so a temporary root containing
-    /// spaces remains one shell operand.
-    fn handle_guest_command(&self, command: &str, enter_workspace: bool) -> CommandOutput {
-        if let Err(error) = self.ensure_guest_tmp() {
-            return CommandOutput {
-                code: Some(1),
-                stderr: error.to_string(),
-                ..CommandOutput::default()
-            };
-        }
-        let guest_tmp = format!("{}/tmp", self.guest_root.as_str());
-        let redirected = rewrite_digest_paths(command, &guest_tmp);
-        let script = if enter_workspace {
-            format!(
-                "cd {} && {redirected}",
-                shell_quote(self.guest_root.as_str())
-            )
-        } else {
-            redirected
-        };
-        match Command::new("sh").arg("-c").arg(script).output() {
-            Ok(result) => CommandOutput {
-                code: result.status.code(),
-                stdout: String::new(),
-                stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
-                ..CommandOutput::default()
-            },
-            Err(error) => CommandOutput {
-                code: Some(127),
-                stderr: error.to_string(),
-                ..CommandOutput::default()
-            },
-        }
-    }
-
-    /// Ensures the guest `tmp` directory exists for digest listings.
-    fn ensure_guest_tmp(&self) -> Result<(), SyncError> {
-        open_guest(&self.guest_root)?
-            .create_dir_all("tmp")
-            .map_err(|error| guest_error(&error))
+    /// Runs a guest command with its guarded workspace root and
+    /// `/tmp/mriya-collect-` paths rewritten into the temporary guest tree.
+    fn handle_guest_command(&self, command: &str) -> CommandOutput {
+        run_guest_command(
+            command,
+            &self.guest_root,
+            self.remote_path.as_str(),
+            &self.workspace_root,
+        )
     }
 }
 

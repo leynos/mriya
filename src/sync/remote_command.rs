@@ -2,8 +2,10 @@
 //!
 //! The sync module needs to run remote commands in a predictable working
 //! directory and, when a persistent cache volume is mounted, route build caches
-//! into that volume. This module centralizes the string-building logic so the
-//! top-level sync module remains focused on orchestration.
+//! into that volume. Collection also needs a workspace-root guard that rejects
+//! a replaced or symlinked workspace before commands and reverse transfers
+//! run. This module centralizes the string-building logic so the top-level sync
+//! module remains focused on orchestration.
 
 use shell_escape::unix::escape;
 use thiserror::Error;
@@ -72,6 +74,64 @@ pub(crate) fn remote_status_detail(output: &RemoteCommandOutput) -> String {
             format!("remote command terminated without an exit status: {stderr}")
         }
     }
+}
+
+/// Shell checks that reject a symlinked or replaced workspace root and anchor
+/// the shell to the opened directory through `/proc/self/fd/9`.
+///
+/// The initial `test -L` rejects an existing symlink root. The directory is
+/// then opened as descriptor 9, after which the path is checked again and
+/// compared with the descriptor with `test -ef`. That second check catches a
+/// replacement between the first test and the open, and `cd` through the
+/// descriptor keeps later commands on the opened inode if the path is replaced
+/// afterwards. Exit status 42 is the collection boundary sentinel; other
+/// failures return status 1 so callers treat them as transient command
+/// failures instead of a symbolic-link rejection.
+const WORKSPACE_ROOT_CHECKS: &str = concat!(
+    "if [ -L \"$root\" ]; then ",
+    "printf 'mriya: symbolic link component: %s\\n' \"$root\" >&2; exit 42; fi; ",
+    "if ! [ -d \"$root\" ]; then ",
+    "printf 'mriya: workspace root is not a directory: %s\\n' \"$root\" >&2; exit 1; fi; ",
+    "exec 9< \"$root\" || exit 1; ",
+    "if [ -L \"$root\" ] || ! [ \"$root\" -ef /proc/self/fd/9 ]; then ",
+    "printf 'mriya: symbolic link component: %s\\n' \"$root\" >&2; exit 42; fi; ",
+    "cd /proc/self/fd/9 || exit 1; "
+);
+
+/// Builds the shell prefix that anchors a collection command at `root`.
+pub(crate) fn workspace_root_guard(root: &str) -> String {
+    let escaped_root = escape(root.into());
+    format!("root={escaped_root}; {WORKSPACE_ROOT_CHECKS}")
+}
+
+/// Builds the `--rsync-path` wrapper that anchors the remote sender at `root`.
+///
+/// rsync appends its server arguments after the wrapper, so the wrapper reads
+/// the root from its first argument, applies the same descriptor-anchored
+/// guard as collection commands, and then executes the remote `rsync` with the
+/// remaining arguments. The wrapper is passed as one shell command string;
+/// both the script and root are shell-escaped, so a workspace path containing
+/// spaces or metacharacters is one literal operand.
+pub(crate) fn workspace_rsync_path(root: &str) -> String {
+    let script = format!("root=$1; shift; {WORKSPACE_ROOT_CHECKS} exec rsync \"$@\"");
+    let escaped_script = escape(script.into());
+    let escaped_root = escape(root.into());
+    format!("sh -c {escaped_script} mriya {escaped_root}")
+}
+
+/// Builds a collection workspace command that runs at a guarded workspace root.
+///
+/// The cache routing preamble is preserved for parity with ordinary remote
+/// commands, while the workspace directory change goes through the guarded
+/// open descriptor rather than the configured path.
+pub(crate) fn build_guarded_remote_command(
+    config: &SyncConfig,
+    root: &str,
+    remote_command: &str,
+) -> String {
+    let cache_preamble = cache_routing_preamble(config);
+    let guard = workspace_root_guard(root);
+    format!("{cache_preamble}{guard}cd . || exit 1; {remote_command}")
 }
 
 /// Builds a remote command string with an optional cache routing preamble.

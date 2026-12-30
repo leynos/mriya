@@ -253,7 +253,9 @@ fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
     for fragment in [
         ssh_config_option.as_str(),
         "ConnectTimeout=15",
-        "cd /remote/path && find ./results -type f",
+        "root=/remote/path;",
+        "[ -L \"$root\" ]",
+        "cd /proc/self/fd/9 || exit 1; cd . || exit 1; find ./results -type f",
     ] {
         assert!(
             command.contains(fragment),
@@ -262,29 +264,33 @@ fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
     }
 }
 
-/// Digest commands carry the collection connection timeout without a local
-/// deadline, so a stalled connection ends through SSH keepalives rather than a
-/// fixed command budget.
+/// Digest commands carry the collection connection timeout and an explicit
+/// deadline, so a guest hash blocked on a filesystem is bounded locally.
 #[rstest]
-fn collection_digest_commands_are_unbounded_but_carry_the_connect_timeout(
+fn collection_digest_commands_are_bounded_and_carry_the_connect_timeout(
     base_config: SyncConfig,
     networking: InstanceNetworking,
 ) {
     let runner = ScriptedRunner::new();
     runner.push_success();
     let syncer = Syncer::new(base_config, runner.clone()).expect("config should validate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 
     syncer
-        .run_collection_command_with_env(
+        .run_collection_command_until_with_env(
             &networking,
-            "find ./results -type f",
+            &super::super::BoundedRemoteCommand {
+                command: "find . -type f",
+                deadline,
+            },
             &mockable::DefaultEnv,
         )
         .expect("the scripted call succeeds");
 
-    assert!(
-        runner.deadlines().is_empty(),
-        "the digest must not carry a local deadline"
+    assert_eq!(
+        runner.deadlines(),
+        vec![deadline],
+        "the digest deadline must reach the bounded runner"
     );
     let invocation = runner
         .invocations()
@@ -296,7 +302,9 @@ fn collection_digest_commands_are_unbounded_but_carry_the_connect_timeout(
     for fragment in [
         ssh_config_option.as_str(),
         "ConnectTimeout=15",
-        "cd /remote/path && find ./results -type f",
+        "root=/remote/path;",
+        "[ -L \"$root\" ]",
+        "cd /proc/self/fd/9 || exit 1; cd . || exit 1; find . -type f",
     ] {
         assert!(
             command.contains(fragment),

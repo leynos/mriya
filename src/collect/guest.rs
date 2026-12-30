@@ -6,11 +6,16 @@
 //! cannot resolve to a listing file, and the exclusive `mkdir` prevents a
 //! collision from silently reusing another run's directory. Short lifecycle
 //! and boundary commands run under the collection command deadline and carry
-//! the collection SSH connection timeout. The digest command runs without a
-//! local deadline so an active hash of a large artefact can finish; SSH's
-//! `ConnectTimeout` and keepalive defaults end a stalled connection.
+//! the collection SSH connection timeout. The digest command runs under the
+//! policy's configurable digest deadline, which bounds a `sha256sum` blocked
+//! on a guest filesystem even while `sshd` keeps answering keepalives; SSH's
+//! `ConnectTimeout` and keepalive defaults still end a stalled connection.
 
 use std::time::{Duration, Instant};
+
+/// Fallback offset used when a configured digest timeout cannot be added to
+/// `Instant` without overflowing.
+const MAX_DIGEST_OFFSET: Duration = Duration::from_hours(1);
 
 use mockable::Env;
 
@@ -75,23 +80,37 @@ impl<'a, R: CommandRunner> GuestDigest<'a, R> {
         drop(self.run_bounded(&command, false, env));
     }
 
-    /// Runs the guest digest command in the remote workspace without a local
-    /// deadline.
+    /// Runs the guest digest command in the remote workspace under the
+    /// configured digest deadline.
     ///
-    /// A healthy digest of a large artefact is allowed to run for as long as
-    /// it needs. A stalled connection is still detected by the SSH client's
-    /// `ConnectTimeout` and keepalive defaults.
+    /// The deadline bounds the local SSH process so a `sha256sum` blocked on a
+    /// guest filesystem cannot hold teardown open while `sshd` still answers
+    /// keepalives. A healthy digest of a large artefact fits the default
+    /// thirty-minute budget, and callers can raise it through
+    /// [`CollectionPolicy`](super::CollectionPolicy). A deadline expiry is
+    /// reported as [`SyncError::DeadlineExceeded`] and is not retried by the
+    /// collector, so a hung digest consumes at most one configured budget.
     ///
     /// # Errors
     ///
-    /// Propagates any failure to spawn or execute the SSH command.
+    /// Propagates any failure to spawn or execute the SSH command, including
+    /// [`SyncError::DeadlineExceeded`] when the child is stopped at the
+    /// deadline.
     pub(super) fn run_digest(
         &self,
         command: &str,
+        timeout: Duration,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
+        // `Instant` addition panics when the offset overflows the platform
+        // clock. The digest timeout is a user configuration, so saturate the
+        // local deadline instead of trusting it to fit.
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .unwrap_or_else(|| Instant::now() + MAX_DIGEST_OFFSET);
+        let call = BoundedRemoteCommand { command, deadline };
         self.syncer
-            .run_collection_command_with_env(self.networking, command, env)
+            .run_collection_command_until_with_env(self.networking, &call, env)
     }
 
     /// Runs a short workspace command under the collection command deadline.

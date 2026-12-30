@@ -1,13 +1,22 @@
 //! Guest digest command construction and staging cleanup.
 //!
 //! The guest produces one NUL-delimited SHA-256 listing per declared path via
-//! GNU `sha256sum --zero`. Every collection run owns a unique guest directory
-//! under `/tmp`, created exclusively before any listing is written and removed
-//! after the run. A listing therefore cannot collide with a declared path,
-//! even when the remote workspace is `/tmp` itself. The listing is fetched
-//! into a hidden staging directory below the collection destination, read back
-//! and parsed, and the staging directory is removed before the declared-path
-//! transfer starts.
+//! GNU `sha256sum --zero`. The workspace wrapper anchors the shell to the
+//! opened workspace root and rejects a symlink or replaced root before this
+//! command runs. The walk starts at that root and never follows symlinks: an
+//! uncleared component is detected as a symlink before any file beneath it is
+//! hashed, and the command exits with
+//! [`SYMLINK_COMPONENT_STATUS`](super::precheck::SYMLINK_COMPONENT_STATUS). The
+//! walk is pruned to the declared path's subtree, so unrelated workspace
+//! directories are not traversed and the boundary decision is part of the same
+//! command that hashes the files.
+//!
+//! Every collection run owns a unique guest directory under `/tmp`, created
+//! exclusively before any listing is written and removed after the run. A
+//! listing therefore cannot collide with a declared path, even when the remote
+//! workspace is `/tmp` itself. The listing is fetched into a hidden staging
+//! directory below the collection destination, read back and parsed, and the
+//! staging directory is removed before the declared-path transfer starts.
 
 use std::time::Duration;
 
@@ -16,7 +25,7 @@ use cap_std::{ambient_authority, fs_utf8::Dir};
 use shell_escape::unix::escape;
 use uuid::Uuid;
 
-use super::{CollectPath, spec::STAGING_DIRECTORY_NAME};
+use super::{CollectPath, precheck, spec::STAGING_DIRECTORY_NAME};
 
 /// Returns a fresh guest directory path for one collection run.
 ///
@@ -49,13 +58,90 @@ pub(super) fn digest_file_path(directory: &str, index: usize) -> String {
 
 /// Builds the guest command that writes the SHA-256 listing to `remote_digest`.
 ///
-/// Both the target path and the redirect target are shell-escaped with
-/// `shell_escape`, so a name containing spaces or quotes reaches `find` as one
-/// literal operand and the redirect writes to one literal path.
+/// The command walks from the workspace root without following symlinks,
+/// pruning everything outside the declared path. Every cumulative prefix of
+/// the path is checked with `-type l` during that walk, and the first symlink
+/// writes its path to a marker file and stops with
+/// [`SYMLINK_COMPONENT_STATUS`](super::precheck::SYMLINK_COMPONENT_STATUS). A
+/// cleared path's regular files are hashed with `sha256sum --zero`; the
+/// `find` expression prints the escaped path patterns so names with spaces,
+/// quotes, wildcard characters and leading dashes stay literal. Because the
+/// walk never follows symlinks, replacing a checked directory with a symlink
+/// before or during hashing cannot read outside the workspace.
 pub(super) fn digest_command(path: &CollectPath, remote_digest: &str) -> String {
-    let target = escape(format!("./{}", path.as_str()).into());
     let digest = escape(remote_digest.into());
-    format!("find {target} -type f -exec sha256sum --zero -- {{}} + > {digest}")
+    let marker = escape(format!("{remote_digest}.symlink").into());
+    let expression = find_expression(path);
+    format!(
+        concat!(
+            "marker={marker}; rm -f -- \"$marker\"; ",
+            "{expression} > {digest}; ",
+            "status=$?; ",
+            "if [ -s \"$marker\" ]; then ",
+            "printf 'mriya: symbolic link component: ' >&2; ",
+            "cat -- \"$marker\" >&2; ",
+            "exit {status}; ",
+            "fi; ",
+            "exit \"$status\""
+        ),
+        marker = marker,
+        expression = expression,
+        digest = digest,
+        status = precheck::SYMLINK_COMPONENT_STATUS,
+    )
+}
+
+/// Builds the `find` expression that hashes `path` or records a symlink.
+///
+/// The expression prunes every entry outside the declared subtree, checks
+/// every cumulative prefix for a symbolic link before hashing anything below
+/// it, and hashes only regular files inside the subtree.
+fn find_expression(path: &CollectPath) -> String {
+    let path_pattern = find_path_escape(path.as_str());
+    let subtree = escape(format!("./{path_pattern}").into());
+    let subtree_children = escape(format!("./{path_pattern}/*").into());
+    let prefixes: Vec<String> = precheck::cumulative_prefixes(path)
+        .into_iter()
+        .map(|prefix| {
+            format!(
+                "-path {}",
+                escape(format!("./{}", find_path_escape(&prefix)).into())
+            )
+        })
+        .collect();
+    let prefix_branches = prefixes.join(" -o ");
+    let mut traverse = prefixes.clone();
+    traverse.push(format!("-path {subtree_children}"));
+    let traverse_branches = traverse.join(" -o ");
+    format!(
+        concat!(
+            "find . -mindepth 1 ",
+            "\\( \\( {prefix_branches} \\) -type l -fprint \"$marker\" -quit \\) -o ",
+            "\\( ! \\( {traverse_branches} \\) -prune \\) -o ",
+            "\\( \\( -path {subtree} -o -path {subtree_children} \\) -type f ",
+            "-exec sha256sum --zero -- {{}} + \\)"
+        ),
+        prefix_branches = prefix_branches,
+        traverse_branches = traverse_branches,
+        subtree = subtree,
+        subtree_children = subtree_children,
+    )
+}
+
+/// Escapes a relative path for GNU `find`'s `-path` pattern.
+///
+/// `find` treats `*`, `?` and `[` as pattern metacharacters and a backslash as
+/// the escape. [`CollectPath`] rejects backslashes, so escaping the
+/// metacharacters yields one literal path pattern.
+fn find_path_escape(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len());
+    for character in path.chars() {
+        if matches!(character, '*' | '?' | '[' | ']') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// Removes the staging directory, tolerating its absence.
@@ -88,9 +174,23 @@ mod tests {
         let command = digest_command(&path, "/tmp/collect dir/0.sha256");
 
         assert!(
-            command.ends_with("> '/tmp/collect dir/0.sha256'"),
+            command.contains("> '/tmp/collect dir/0.sha256'"),
             "the redirect target must be one quoted operand: {command}"
         );
+    }
+
+    /// The digest walks from the workspace root and rejects symlink components.
+    #[test]
+    fn digest_command_walks_from_the_root_and_checks_every_prefix() {
+        let path = CollectPath::parse("results/link/file.txt").expect("valid path");
+
+        let command = digest_command(&path, "/tmp/collect/0.sha256");
+
+        assert!(command.contains("find . -mindepth 1"), "{command}");
+        assert!(command.contains("-path ./results -o"), "{command}");
+        assert!(command.contains("-path ./results/link -o"), "{command}");
+        assert!(command.contains("-type l -fprint"), "{command}");
+        assert!(command.contains("exit 42"), "{command}");
     }
 
     /// A per-index path keeps the digest listings under the run directory.

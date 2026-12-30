@@ -11,9 +11,18 @@ mod collect {
     pub mod boundary;
     pub mod double;
     pub mod fetch_args;
+    mod fetch_lists;
+    mod fetch_support;
     pub mod fixture;
+    mod guard_transport;
+    mod guest_command;
     mod guest_tree;
+    mod live_digest;
+    mod live_digest_support;
+    mod race;
+    mod race_hook;
     pub mod rsh_tokens;
+    mod rsync_copy;
     mod rsync_ops;
     pub mod transfer;
 }

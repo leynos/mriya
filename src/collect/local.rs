@@ -46,30 +46,74 @@ fn collect_prefix(
     prefix: &[u8],
     out: &mut BTreeMap<Vec<u8>, LocalFile>,
 ) -> Result<(), VerifyError> {
-    let metadata = match root.symlink_metadata(bytes_to_os_str(prefix)) {
+    let mut current = root.try_clone().map_err(|error| {
+        io_error(format!(
+            "cannot prepare the collected path `{}`: {error}",
+            String::from_utf8_lossy(prefix)
+        ))
+    })?;
+    let mut components = prefix.split(|byte| *byte == b'/').peekable();
+    while let Some(component) = components.next() {
+        let name = bytes_to_os_str(component);
+        let is_last = components.peek().is_none();
+        if !component_exists(&current, name)? {
+            return Ok(());
+        }
+        if is_last {
+            record_leaf(&current, name, prefix, out)?;
+            return Ok(());
+        }
+        current = open_subdir(&current, name, prefix)?;
+    }
+    Ok(())
+}
+
+/// Checks one component without crossing symlinks.
+///
+/// Returns `false` when the component is absent or a symbolic link, so the
+/// walk stops without hashing anything; `true` for a regular file or
+/// directory.
+fn component_exists(parent: &Dir, name: &OsStr) -> Result<bool, VerifyError> {
+    let metadata = match parent.symlink_metadata(name) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
             return Err(io_error(format!("cannot stat the collected path: {error}")));
         }
     };
     if metadata.is_symlink() {
-        return Ok(());
+        return Ok(false);
     }
+    Ok(metadata.is_file() || metadata.is_dir())
+}
+
+/// Records the final component: hashes a file, or walks a directory.
+fn record_leaf(
+    parent: &Dir,
+    name: &OsStr,
+    prefix: &[u8],
+    out: &mut BTreeMap<Vec<u8>, LocalFile>,
+) -> Result<(), VerifyError> {
+    let metadata = parent
+        .symlink_metadata(name)
+        .map_err(|error| io_error(format!("cannot stat the collected path: {error}")))?;
     if metadata.is_file() {
-        out.insert(prefix.to_vec(), hash_entry(root, bytes_to_os_str(prefix))?);
-        return Ok(());
-    }
-    if metadata.is_dir() {
-        let dir = root.open_dir(bytes_to_os_str(prefix)).map_err(|error| {
-            io_error(format!(
-                "cannot open `{}`: {error}",
-                String::from_utf8_lossy(prefix)
-            ))
-        })?;
-        return walk(&dir, prefix, out);
+        out.insert(prefix.to_vec(), hash_entry(parent, name)?);
+    } else if metadata.is_dir() {
+        let dir = open_subdir(parent, name, prefix)?;
+        walk(&dir, prefix, out)?;
     }
     Ok(())
+}
+
+/// Opens a subdirectory of `parent`, naming `prefix` in any error.
+fn open_subdir(parent: &Dir, name: &OsStr, prefix: &[u8]) -> Result<Dir, VerifyError> {
+    parent.open_dir(name).map_err(|error| {
+        io_error(format!(
+            "cannot open `{}`: {error}",
+            String::from_utf8_lossy(prefix)
+        ))
+    })
 }
 
 /// Walks `dir` recursively, hashing regular files and skipping symlinks.

@@ -1,16 +1,15 @@
 //! Argument-shape tests for the reverse rsync transfer.
 //!
 //! These tests pin the exact rsync flags collection relies on: secluded
-//! arguments, relative paths with a `/./` anchor, safe links, an I/O timeout,
-//! a collection-only SSH `ConnectTimeout`, and no `--delete` or `.gitignore`
-//! filter. They also prove a relative local destination is refused before any
-//! command runs.
+//! arguments, a guarded source at `.`, a NUL-delimited `--files-from` list,
+//! recursive directory copy, safe links, an I/O timeout, a guarded
+//! `--rsync-path` wrapper, a collection-only SSH `ConnectTimeout`, and no
+//! `--delete` or `.gitignore` filter. They also prove a relative local
+//! destination is refused before any command runs and the temporary list is
+//! cleaned up.
 
-use std::net::{IpAddr, Ipv4Addr};
-
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use mriya::{
-    InstanceNetworking,
     sync::{
         COLLECTION_CONNECT_TIMEOUT_SECONDS,
         COLLECTION_IO_TIMEOUT_SECONDS,
@@ -22,57 +21,67 @@ use mriya::{
 };
 use rstest::rstest;
 
-use super::{double::FsRunner, rsh_tokens::rsh_tokens};
-
-/// A base configuration with no identity file, keeping the remote shell
-/// independent of the caller's `HOME`.
-fn config() -> SyncConfig {
-    SyncConfig {
-        rsync_bin: String::from("rsync"),
-        ssh_bin: String::from("ssh"),
-        ssh_user: String::from("ubuntu"),
-        remote_path: String::from("/remote"),
-        ssh_batch_mode: true,
-        ssh_strict_host_key_checking: false,
-        ssh_known_hosts_file: String::from("/dev/null"),
-        ssh_identity_file: None,
-        volume_mount_path: String::from("/mriya"),
-        route_build_caches: false,
-        create_cache_directories: false,
-    }
-}
-
-/// Loopback networking for the transfer.
-fn networking() -> InstanceNetworking {
-    InstanceNetworking {
-        public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        ssh_port: 2222,
-    }
-}
+use super::{
+    fetch_support::{config, destination_entries, networking, string_args, temp_destination},
+    rsh_tokens::rsh_tokens,
+};
 
 #[test]
 fn fetch_uses_the_reverse_transfer_flags_and_remote_anchor() {
     let runner = ScriptedRunner::new();
     runner.push_success();
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
+    let (_temp, destination) = temp_destination();
 
     syncer
-        .fetch(&networking(), "results", Utf8Path::new("/tmp/abs-dest"))
+        .fetch(&networking(), "results", &destination)
         .expect("the scripted fetch succeeds");
 
     let invocations = runner.invocations();
     let invocation = invocations.first().expect("one rsync call");
     assert_eq!(invocation.program, "rsync");
-    let args: Vec<String> = invocation
-        .args
+    let args = string_args(&invocation.args);
+    assert_reverse_flags(&args, &destination);
+    let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
+    assert_eq!(
+        args.get(terminator + 1).map(String::as_str),
+        Some("ubuntu@127.0.0.1:."),
+        "the remote operand must be a guarded workspace dot"
+    );
+    let rsync_path = args
         .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+        .position(|arg| arg == "--rsync-path")
+        .and_then(|index| args.get(index + 1))
+        .expect("--rsync-path guard is passed");
+    assert!(
+        rsync_path.contains("root=$1; shift;")
+            && rsync_path.contains("[ -L \"$root\" ]")
+            && rsync_path.ends_with(" mriya /remote")
+            && rsync_path.contains("/proc/self/fd/9"),
+        "the rsync remote wrapper must anchor the workspace root: {rsync_path}"
+    );
+    assert_eq!(
+        args.get(terminator + 2).map(String::as_str),
+        Some(destination.as_str()),
+        "the local destination must be absolute"
+    );
+    assert_eq!(
+        destination_entries(&destination),
+        Vec::<String>::new(),
+        "the temporary files-from list must be removed after the transfer"
+    );
+}
+
+/// Asserts the transfer carries the reverse-rsync flags and cleans up its
+/// temporary list.
+fn assert_reverse_flags(args: &[String], destination: &Utf8PathBuf) {
     for flag in [
         "-a",
+        "-r",
         "-s",
         "--relative",
         "--safe-links",
+        "--from0",
         &format!("--timeout={COLLECTION_IO_TIMEOUT_SECONDS}"),
         "--rsh",
         "--",
@@ -82,6 +91,21 @@ fn fetch_uses_the_reverse_transfer_flags_and_remote_anchor() {
             "expected `{flag}` in {args:?}"
         );
     }
+    let list_path = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--files-from="))
+        .expect("a --files-from list is passed");
+    assert_eq!(
+        Utf8Path::new(list_path).parent(),
+        Some(destination.as_path()),
+        "the temporary list must live in the destination: {list_path}"
+    );
+    assert!(
+        Utf8Path::new(list_path)
+            .file_name()
+            .is_some_and(|name| name.starts_with(".mriya-files-from-")),
+        "the list must use the temporary hidden name: {list_path}"
+    );
     assert!(
         !args.iter().any(|arg| arg == "--delete"),
         "collection must not delete: {args:?}"
@@ -90,29 +114,18 @@ fn fetch_uses_the_reverse_transfer_flags_and_remote_anchor() {
         !args.iter().any(|arg| arg.contains(".gitignore")),
         "collection must not apply the workspace filter: {args:?}"
     );
-    let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
-    assert_eq!(
-        args.get(terminator + 1).map(String::as_str),
-        Some("ubuntu@127.0.0.1:/remote/./results"),
-        "the remote operand must carry the /./ anchor without a doubled slash"
-    );
-    assert_eq!(
-        args.get(terminator + 2).map(String::as_str),
-        Some("/tmp/abs-dest"),
-        "the local destination must be absolute"
-    );
 }
 
 #[rstest]
-#[case::dot_inside("/tmp/./workspace", "ubuntu@127.0.0.1:/tmp/workspace/./results")]
-#[case::trailing_dot("/tmp/workspace/.", "ubuntu@127.0.0.1:/tmp/workspace/./results")]
-#[case::leading_dot("/./workspace", "ubuntu@127.0.0.1:/workspace/./results")]
-#[case::only_dot(".", "ubuntu@127.0.0.1:././results")]
-#[case::root("/", "ubuntu@127.0.0.1:/./results")]
-#[case::double_slash("/tmp//workspace/", "ubuntu@127.0.0.1:/tmp/workspace/./results")]
+#[case::dot_inside("/tmp/./workspace", "/tmp/workspace")]
+#[case::trailing_dot("/tmp/workspace/.", "/tmp/workspace")]
+#[case::leading_dot("/./workspace", "/workspace")]
+#[case::only_dot(".", ".")]
+#[case::root("/", "/")]
+#[case::double_slash("/tmp//workspace/", "/tmp/workspace")]
 fn fetch_normalizes_dot_components_in_the_workspace_operand(
     #[case] remote_path: &str,
-    #[case] expected_operand: &str,
+    #[case] expected_root: &str,
 ) {
     let runner = ScriptedRunner::new();
     runner.push_success();
@@ -124,9 +137,10 @@ fn fetch_normalizes_dot_components_in_the_workspace_operand(
         runner.clone(),
     )
     .expect("configuration with a dot component must validate");
+    let (_temp, destination) = temp_destination();
 
     syncer
-        .fetch(&networking(), "results", Utf8Path::new("/tmp/abs-dest"))
+        .fetch(&networking(), "results", &destination)
         .expect("the scripted fetch succeeds");
 
     let invocation = runner
@@ -134,16 +148,22 @@ fn fetch_normalizes_dot_components_in_the_workspace_operand(
         .into_iter()
         .next()
         .expect("rsync called");
-    let args: Vec<String> = invocation
-        .args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let args = string_args(&invocation.args);
     let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
     assert_eq!(
         args.get(terminator + 1).map(String::as_str),
-        Some(expected_operand),
-        "the collection anchor must follow the normalized workspace path"
+        Some("ubuntu@127.0.0.1:."),
+        "the guarded rsync source is a workspace dot"
+    );
+    let rsync_path = args
+        .iter()
+        .position(|arg| arg == "--rsync-path")
+        .and_then(|index| args.get(index + 1))
+        .expect("--rsync-path guard is present");
+    let normalized_suffix = format!(" mriya {expected_root}");
+    assert!(
+        rsync_path.ends_with(&normalized_suffix) && rsync_path.contains("root=$1; shift;"),
+        "the guard must use the normalized root `{normalized_suffix}`: {rsync_path}"
     );
 }
 
@@ -152,9 +172,10 @@ fn fetch_adds_a_collection_only_connect_timeout_after_the_shared_options() {
     let runner = ScriptedRunner::new();
     runner.push_success();
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
+    let (_temp, destination) = temp_destination();
 
     syncer
-        .fetch(&networking(), "results", Utf8Path::new("/tmp/abs-dest"))
+        .fetch(&networking(), "results", &destination)
         .expect("the scripted fetch succeeds");
 
     let invocation = runner
@@ -189,9 +210,10 @@ fn fetch_brackets_an_ipv6_host_in_the_remote_operand() {
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
     let mut v6 = networking();
     v6.public_ip = "2001:db8::1".parse().expect("IPv6 address");
+    let (_temp, destination) = temp_destination();
 
     syncer
-        .fetch(&v6, "results", Utf8Path::new("/tmp/abs-dest"))
+        .fetch(&v6, "results", &destination)
         .expect("the scripted fetch succeeds");
 
     let invocation = runner
@@ -199,15 +221,11 @@ fn fetch_brackets_an_ipv6_host_in_the_remote_operand() {
         .into_iter()
         .next()
         .expect("rsync called");
-    let args: Vec<String> = invocation
-        .args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let args = string_args(&invocation.args);
     let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
     assert_eq!(
         args.get(terminator + 1).map(String::as_str),
-        Some("ubuntu@[2001:db8::1]:/remote/./results"),
+        Some("ubuntu@[2001:db8::1]:."),
         "an IPv6 host must be bracketed before the rsync path separator"
     );
 }
@@ -217,13 +235,10 @@ fn fetch_absolute_anchors_the_guest_path_below_the_destination() {
     let runner = ScriptedRunner::new();
     runner.push_success();
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
+    let (_temp, destination) = temp_destination();
 
     syncer
-        .fetch_absolute(
-            &networking(),
-            "/tmp/mriya-collect-0.sha256",
-            Utf8Path::new("/tmp/dest"),
-        )
+        .fetch_absolute(&networking(), "/tmp/mriya-collect-0.sha256", &destination)
         .expect("the scripted fetch succeeds");
 
     let invocation = runner
@@ -231,11 +246,15 @@ fn fetch_absolute_anchors_the_guest_path_below_the_destination() {
         .into_iter()
         .next()
         .expect("rsync called");
-    let args: Vec<String> = invocation
-        .args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
+    let args = string_args(&invocation.args);
+    assert!(
+        !args.iter().any(|arg| arg.starts_with("--files-from=")),
+        "an absolute digest fetch must not use a files-from list: {args:?}"
+    );
+    assert!(
+        !args.iter().any(|arg| arg == "--rsync-path"),
+        "an absolute digest fetch needs no workspace guard: {args:?}"
+    );
     let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
     assert_eq!(
         args.get(terminator + 1).map(String::as_str),
@@ -260,91 +279,5 @@ fn fetch_rejects_a_relative_local_destination_before_running_anything() {
     assert!(
         runner.invocations().is_empty(),
         "no rsync call may run for a relative destination"
-    );
-}
-
-#[rstest]
-#[case::non_zero_status(Some(23), "", "rsync: connection reset by peer\n", "23")]
-#[case::missing_status(None, "", "killed by signal", "unknown")]
-fn a_failed_transfer_status_is_a_command_failure(
-    #[case] code: Option<i32>,
-    #[case] stdout: &str,
-    #[case] stderr: &str,
-    #[case] expected_text: &str,
-) {
-    let runner = ScriptedRunner::new();
-    runner.push_output(code, stdout, stderr);
-    let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
-
-    let error = syncer
-        .fetch(&networking(), "results", Utf8Path::new("/tmp/abs-dest"))
-        .expect_err("a non-zero rsync must fail");
-
-    match error {
-        SyncError::CommandFailure {
-            program,
-            status,
-            status_text,
-            stderr: actual_stderr,
-        } => {
-            assert_eq!(program, "rsync");
-            assert_eq!(status, code);
-            assert_eq!(status_text, expected_text);
-            assert_eq!(actual_stderr, stderr);
-        }
-        other => panic!("expected CommandFailure, got {other:?}"),
-    }
-}
-
-#[test]
-fn fetch_escapes_remote_wildcard_metacharacters() {
-    let runner = ScriptedRunner::new();
-    runner.push_success();
-    let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
-
-    syncer
-        .fetch(&networking(), "results[1]", Utf8Path::new("/tmp/abs-dest"))
-        .expect("the scripted fetch succeeds");
-
-    let invocation = runner
-        .invocations()
-        .into_iter()
-        .next()
-        .expect("rsync called");
-    let args: Vec<String> = invocation
-        .args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
-    assert_eq!(
-        args.get(terminator + 1).map(String::as_str),
-        Some("ubuntu@127.0.0.1:/remote/./results\\[1]"),
-        "metacharacters must be escaped so the remote rsync takes the literal path"
-    );
-}
-
-#[test]
-fn the_filesystem_double_receives_the_real_arguments() {
-    let runner = FsRunner::new("/remote").expect("double creates");
-    runner
-        .write_file("results/a.txt", b"hello")
-        .expect("file writes");
-    let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
-    let destination_temp = tempfile::TempDir::new().expect("temp dir");
-    let destination = camino::Utf8PathBuf::from_path_buf(destination_temp.path().to_path_buf())
-        .expect("UTF-8 path");
-
-    syncer
-        .fetch(&networking(), "results", &destination)
-        .expect("the double copy succeeds");
-
-    assert_eq!(runner.rsync_calls(), 1);
-    let dest_dir =
-        cap_std::fs_utf8::Dir::open_ambient_dir(&destination, cap_std::ambient_authority())
-            .expect("destination opens");
-    assert_eq!(
-        dest_dir.read("results/a.txt").expect("copied file reads"),
-        b"hello"
     );
 }

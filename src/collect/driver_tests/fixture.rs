@@ -65,5 +65,6 @@ pub(super) fn fast_policy(attempts: u32) -> CollectionPolicy {
     CollectionPolicy {
         max_attempts: attempts,
         retry_delay: Duration::ZERO,
+        digest_timeout: super::super::DEFAULT_COLLECTION_DIGEST_TIMEOUT,
     }
 }

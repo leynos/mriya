@@ -1,13 +1,18 @@
 //! Reverse rsync transfers that copy guest paths into a local directory.
 //!
 //! Collection uses a separate rsync shape from the forward workspace sync:
-//! `-a -s --relative --safe-links --timeout=<seconds>` with no `--delete` and
-//! no `.gitignore` filter. `-s` (`--secluded-args`) sends paths through the
-//! rsync protocol rather than the remote shell; `--relative` with a `/./`
-//! anchor mirrors the declared path below the destination; `--safe-links`
-//! drops absolute and escaping symlinks. Collection connections carry their
-//! own `ConnectTimeout` option, added only to this remote shell so a dropped
-//! link fails promptly instead of hanging.
+//! `-a -r -s --relative --safe-links --from0 --files-from=<list>
+//! --timeout=<seconds>` with no `--delete` and no `.gitignore` filter. `-s`
+//! (`--secluded-args`) sends paths through the rsync protocol rather than the
+//! remote shell; the source is `.` from a guarded workspace directory and the
+//! declared path is selected by a local NUL-delimited list, so rsync never
+//! traverses an intermediate symlink component. The remote `--rsync-path`
+//! guard rejects a symlinked or concurrently replaced workspace root and changes
+//! directory through an open descriptor, so a replaced root cannot redirect the
+//! sender either. `--relative` mirrors the declared path below the
+//! destination; `--safe-links` drops absolute and escaping symlinks.
+//! Collection connections carry their own `ConnectTimeout` option, added only
+//! to this remote shell so a dropped link fails promptly instead of hanging.
 
 use std::ffi::OsString;
 
@@ -20,7 +25,7 @@ use super::{
     RemoteCommandOutput,
     SyncError,
     Syncer,
-    collect_operand::{build_collection_operand, escape_remote_glob, remote_host},
+    collect_operand::{FilesFromList, collection_workspace_root, escape_remote_glob, remote_host},
     ssh::SshCall,
 };
 use crate::backend::InstanceNetworking;
@@ -31,12 +36,13 @@ pub const COLLECTION_IO_TIMEOUT_SECONDS: u32 = 60;
 /// Seconds SSH waits for a collection connection to establish.
 pub const COLLECTION_CONNECT_TIMEOUT_SECONDS: u32 = 15;
 
-/// Seconds a bounded collection SSH command may run before it is stopped.
+/// Seconds a short collection SSH command may run before it is stopped.
 ///
 /// The guest digest directory setup, the workspace boundary check and cleanup
-/// use this absolute deadline. The digest command does not: an active hash of
-/// a large artefact may legitimately take longer than any short budget, so SSH
-/// keepalives and `ConnectTimeout` bound that connection instead.
+/// use this absolute deadline. The digest command has its own configurable
+/// [`CollectionPolicy::digest_timeout`](crate::collect::CollectionPolicy)
+/// because a healthy hash of a large artefact may legitimately take longer
+/// than this budget.
 pub const COLLECTION_COMMAND_TIMEOUT_SECONDS: u32 = 60;
 
 /// Builds the SSH options used by every collection connection.
@@ -48,6 +54,21 @@ fn collection_ssh_options() -> [String; 2] {
         String::from("-o"),
         format!("ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}"),
     ]
+}
+
+/// The operands and optional guards of one reverse rsync transfer.
+struct TransferSpec<'a> {
+    /// Remote path handed to rsync, escaped for `-s` before it reaches the
+    /// remote shell.
+    remote_operand: &'a str,
+    /// Existing absolute local directory that receives the copied files.
+    local_destination: &'a Utf8Path,
+    /// NUL-delimited list selecting a declared path below the workspace
+    /// root, when the transfer is a declared-path fetch.
+    files_from: Option<&'a Utf8Path>,
+    /// Guarded `--rsync-path` wrapper that anchors the remote sender at the
+    /// workspace root, when the source is `.`.
+    remote_rsync_path: Option<&'a str>,
 }
 
 /// The connection and environment one collection fetch uses.
@@ -76,12 +97,15 @@ impl<R: CommandRunner> Syncer<R> {
     /// Copies one declared path below the remote workspace into a local
     /// directory.
     ///
-    /// The remote operand is anchored as `<normalized_remote_path>/./<relative_path>`
-    /// so `--relative` recreates the declared path below `local_destination`.
-    /// Lexical `.` components in `remote_path` are removed first, so a
-    /// configured `/tmp/./workspace` still mirrors `results` at
-    /// `<local_destination>/results` rather than under a spurious
-    /// `workspace` directory.
+    /// The remote sender starts at `.` after its `--rsync-path` wrapper has
+    /// opened the normalized workspace root and checked it is still the same
+    /// non-symlink directory. A temporary NUL-delimited `--files-from` list
+    /// selects `relative_path`, so a configured `/tmp/./workspace` still mirrors
+    /// `results` at `<local_destination>/results` rather than under a spurious
+    /// `workspace` directory. Because rsync walks from the workspace root
+    /// instead of resolving the declared path directly, an intermediate symlink
+    /// component cannot be followed outside the workspace, and a replaced root
+    /// is rejected before transfer.
     /// `local_destination` must already exist and be absolute; a local operand
     /// containing `:` would otherwise be read as a remote operand by rsync.
     ///
@@ -123,15 +147,30 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// # Errors
     ///
-    /// Returns the same failures as [`Syncer::fetch`].
+    /// Returns the same failures as [`Syncer::fetch`], plus
+    /// [`SyncError::FilesFromUnavailable`] when the temporary list cannot be
+    /// created in `local_destination`.
     pub(crate) fn fetch_with_context<E: Env + ?Sized>(
         &self,
         context: &FetchContext<'_, E>,
         relative_path: &str,
         local_destination: &Utf8Path,
     ) -> Result<(), SyncError> {
-        let remote_operand = build_collection_operand(&self.config().remote_path, relative_path);
-        self.run_fetch(context, &remote_operand, local_destination)
+        if !local_destination.is_absolute() {
+            return Err(SyncError::NonAbsoluteDestination {
+                path: local_destination.to_path_buf(),
+            });
+        }
+        let workspace_root = collection_workspace_root(&self.config().remote_path);
+        let remote_rsync_path = super::remote_command::workspace_rsync_path(&workspace_root);
+        let list = FilesFromList::create(local_destination, relative_path)?;
+        let spec = TransferSpec {
+            remote_operand: ".",
+            local_destination,
+            files_from: Some(list.path()),
+            remote_rsync_path: Some(&remote_rsync_path),
+        };
+        self.run_fetch(context, &spec)
     }
 
     /// Copies an absolute guest file into a local directory, preserving its
@@ -177,17 +216,24 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<(), SyncError> {
         let stripped = remote_absolute.trim_start_matches('/');
         let remote_operand = format!("/./{stripped}");
-        self.run_fetch(context, &remote_operand, local_destination)
+        let spec = TransferSpec {
+            remote_operand: &remote_operand,
+            local_destination,
+            files_from: None,
+            remote_rsync_path: None,
+        };
+        self.run_fetch(context, &spec)
     }
 
     /// Runs one collection command in the configured remote workspace inside
     /// an absolute deadline.
     ///
-    /// The command is wrapped with the same working-directory prefix and
+    /// The command is anchored at the guarded workspace root with the same
     /// cache-routing preamble as [`Syncer::run_remote`], and the SSH call
-    /// carries the collection `ConnectTimeout`. The deadline bounds the local
-    /// SSH process, so a stalled connection ends the attempt and lets the
-    /// collector retry.
+    /// carries the collection `ConnectTimeout`. The guard opens the root and
+    /// rejects a symlinked or replaced root before running the command. The
+    /// deadline bounds the local SSH process, so a stalled connection ends the
+    /// attempt and lets the collector retry.
     ///
     /// # Parameters
     /// - `networking`: how to reach the live instance.
@@ -208,7 +254,12 @@ impl<R: CommandRunner> Syncer<R> {
         call: &BoundedRemoteCommand<'_>,
         env: &E,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let wrapped = self.build_remote_command(call.command);
+        let workspace_root = collection_workspace_root(&self.config().remote_path);
+        let wrapped = super::remote_command::build_guarded_remote_command(
+            self.config(),
+            &workspace_root,
+            call.command,
+        );
         self.run_collection_raw_until_with_env(
             networking,
             &BoundedRemoteCommand {
@@ -251,40 +302,6 @@ impl<R: CommandRunner> Syncer<R> {
         )
     }
 
-    /// Runs one collection command in the configured remote workspace without
-    /// a local deadline.
-    ///
-    /// Used for the guest digest step, where a healthy hash of a large
-    /// artefact may take longer than any fixed command budget. Stalled
-    /// connections are detected by SSH itself: the collection `ConnectTimeout`
-    /// bounds connection establishment and the generated configuration's
-    /// keepalive defaults end a connection that stops answering its probes.
-    ///
-    /// # Parameters
-    /// - `networking`: how to reach the live instance.
-    /// - `command`: the workspace command to run.
-    /// - `env`: environment supplying `HOME` for a `~/` SSH identity.
-    ///
-    /// # Returns
-    /// The captured remote command output.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any failure to spawn or execute the SSH command.
-    pub(crate) fn run_collection_command_with_env<E: Env + ?Sized>(
-        &self,
-        networking: &InstanceNetworking,
-        command: &str,
-        env: &E,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        let wrapped = self.build_remote_command(command);
-        let extra = collection_ssh_options();
-        self.run_ssh(
-            &SshCall::with_extra_options(networking, &wrapped, None, &extra),
-            env,
-        )
-    }
-
     /// Builds and runs one reverse rsync transfer.
     ///
     /// `remote_operand` is a path the guest rsync accepts, carrying a `/./`
@@ -294,11 +311,10 @@ impl<R: CommandRunner> Syncer<R> {
     fn run_fetch<E: Env + ?Sized>(
         &self,
         context: &FetchContext<'_, E>,
-        remote_operand: &str,
-        local_destination: &Utf8Path,
+        spec: &TransferSpec<'_>,
     ) -> Result<(), SyncError> {
-        let escaped = escape_remote_glob(remote_operand);
-        let args = self.build_fetch_args(context, &escaped, local_destination)?;
+        let escaped = escape_remote_glob(spec.remote_operand);
+        let args = self.build_fetch_args(context, &escaped, spec)?;
         let output = self.runner.run(&self.config().rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
@@ -318,29 +334,39 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         context: &FetchContext<'_, E>,
         remote_operand: &str,
-        local_destination: &Utf8Path,
+        spec: &TransferSpec<'_>,
     ) -> Result<Vec<OsString>, SyncError> {
-        if !local_destination.is_absolute() {
-            return Err(SyncError::NonAbsoluteDestination {
-                path: local_destination.to_path_buf(),
-            });
-        }
+        let local_destination = spec.local_destination;
         let extra = collection_ssh_options();
         let remote_shell =
             self.build_remote_shell_with_extra(context.networking.ssh_port, &extra, context.env)?;
         let host = remote_host(context.networking.public_ip);
         let user = &self.config().ssh_user;
-        Ok(vec![
+        let mut args = vec![
             OsString::from("-a"),
             OsString::from("-s"),
             OsString::from("--relative"),
             OsString::from("--safe-links"),
-            OsString::from(format!("--timeout={COLLECTION_IO_TIMEOUT_SECONDS}")),
+        ];
+        if let Some(path) = spec.files_from {
+            args.push(OsString::from("-r"));
+            args.push(OsString::from("--from0"));
+            args.push(OsString::from(format!("--files-from={}", path.as_str())));
+        }
+        args.push(OsString::from(format!(
+            "--timeout={COLLECTION_IO_TIMEOUT_SECONDS}"
+        )));
+        if let Some(rsync_path) = spec.remote_rsync_path {
+            args.push(OsString::from("--rsync-path"));
+            args.push(OsString::from(rsync_path));
+        }
+        args.extend([
             OsString::from("--rsh"),
             OsString::from(remote_shell),
             OsString::from("--"),
             OsString::from(format!("{user}@{host}:{remote_operand}")),
             OsString::from(local_destination.as_str()),
-        ])
+        ]);
+        Ok(args)
     }
 }

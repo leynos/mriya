@@ -123,7 +123,7 @@ fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
                 .args
                 .last()
                 .and_then(|arg| arg.to_str())
-                .is_some_and(|last| last.contains("find './results dir'"))
+                .is_some_and(|last| last.contains("-path './results dir'"))
         })
         .expect("first digest command");
     assert_eq!(first_ssh.program, "ssh");
@@ -134,8 +134,10 @@ fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
         .expect("the remote command is the last argument");
     let expected_redirect = format!("> {guest_directory}/0.sha256");
     assert!(
-        command.contains("find './results dir' -type f -exec sha256sum --zero -- {} +"),
-        "the digest command must quote the path: {command}"
+        command.contains("find . -mindepth 1")
+            && command.contains("-path './results dir'")
+            && command.contains("-type f -exec sha256sum --zero -- {} +"),
+        "the digest command must walk from the root and quote the path: {command}"
     );
     assert!(
         command.contains(&expected_redirect),
@@ -211,6 +213,7 @@ fn a_transfer_retry_recovers_after_a_non_zero_status() {
         .with_policy(CollectionPolicy {
             max_attempts: 2,
             retry_delay: Duration::ZERO,
+            digest_timeout: super::DEFAULT_COLLECTION_DIGEST_TIMEOUT,
         })
         .run(&mockable::DefaultEnv);
 

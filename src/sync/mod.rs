@@ -93,9 +93,10 @@ impl Syncer<ProcessCommandRunner> {
 impl<R: CommandRunner> Syncer<R> {
     /// Creates a new syncer using the provided runner and configuration.
     ///
-    /// A private OpenSSH configuration file is generated for the syncer so
-    /// keepalive defaults can yield to the user's `~/.ssh/config`; it is
-    /// removed when the last clone of the syncer drops.
+    /// A private OpenSSH configuration tree is generated for the syncer so
+    /// keepalive defaults yield to the user's account configuration; it
+    /// includes `%d/.ssh/config` and a rewritten system copy, and is removed
+    /// when the last clone drops.
     ///
     /// # Errors
     ///
@@ -122,10 +123,9 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Returns the generated OpenSSH configuration file passed with `-F`.
     ///
-    /// The file includes `~/.ssh/config` and the system configuration before a
-    /// `Host *` fallback carrying Mriya's keepalive defaults, so a user
-    /// setting still takes precedence. It is removed when this syncer and
-    /// every clone are dropped.
+    /// The tree includes `%d/.ssh/config` and a rewritten system copy before
+    /// a `Host *` fallback carrying keepalive defaults, so user settings win
+    /// and relative system includes keep their base; it is removed on drop.
     #[must_use]
     pub fn ssh_config_path(&self) -> &Utf8Path { self.ssh_config.path() }
 

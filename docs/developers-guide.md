@@ -580,33 +580,47 @@ distinct boundary, and each publishes only what its parent needs:
   verification status, the file count and the last error, then the total
   collection time; an empty report renders nothing.
 
-- `src/collect/precheck.rs` enforces the workspace boundary for declared
-  paths. Lexical validation cannot see a guest symlink component, and
-  `--safe-links` does not discard an intermediate symlinked component of a
-  source path. The bounded guest command checks every cumulative component with
-  `test -L` and exits with the sentinel status 42 when one is a symlink; the
-  driver then reports the path as failed with zero attempts and runs neither
-  the digest nor the transfer. Transient check failures are retried within the
-  policy budget. The guest digest command itself carries no local deadline so a
-  large artefact can hash to completion; SSH's `ConnectTimeout` and keepalive
-  defaults detect a stalled connection, while setup, the boundary check and
-  cleanup remain bounded at 60 seconds.
+- `src/collect/precheck.rs` performs the early workspace-boundary check for
+  declared paths. Lexical validation cannot see a guest symlink component, so
+  the bounded guest command checks every cumulative component with `[ -L ]` and
+  exits with the sentinel status 42 when one is a symlink; the driver then
+  reports the path as failed with zero attempts and runs neither the digest nor
+  the transfer. Transient check failures are retried within the policy budget.
+  The boundary is enforced again at access time: collection SSH commands and
+  the reverse transfer's `--rsync-path` wrapper open the workspace root, reject
+  a symlink or a root replaced after opening, and change directory through
+  `/proc/self/fd/9`; `src/collect/digest.rs` walks from that anchored root and
+  rejects a symlink prefix in the same command that hashes; and the reverse
+  transfer in `src/sync/collect.rs` uses `.` with a NUL-delimited
+  `--files-from` list, which rsync resolves without following intermediate
+  symlinks. `src/collect/digest_step.rs` owns digest fetching, retries and
+  verification. The digest command runs under
+  `CollectionPolicy::digest_timeout` (default 30 minutes) and a deadline expiry
+  is terminal for the path, while setup, the early boundary check and cleanup
+  remain bounded at 60 seconds.
 
 - `tests/collect/double.rs` holds `FsRunner`, the filesystem double that maps
   the guest workspace to a temporary directory and answers boundary checks,
-  digest commands and rsync with real file operations, so the collection suite
+  digest walks and rsync with real file operations, so the collection suite
   exercises the driver, command construction, digest fetch, verification and
-  retry policy against real bytes without a paid VM. It records leaves behind
-  after collection and offers corruption, failed-digest, failed-rsync and
-  digest-delay hooks; `use_real_rsync` switches transfers to the installed
-  `rsync` binary while rewriting the source operand into the temporary guest
-  root. `tests/collect/fixture.rs` builds the shared `Scenario` around that
-  double: a collection request over a fresh destination, a scripted syncer and
-  helpers to collect, read received bytes and hash them.
-  `tests/collect/fetch_args.rs` pins the rsync argument shape,
-  `tests/collect/transfer.rs` covers the end-to-end outcomes and
-  `tests/collect/boundary.rs` covers symlink-component rejection and real-rsync
-  transfers.
+  retry policy against real bytes without a paid VM.
+  `tests/collect/rsync_ops.rs` and `tests/collect/rsync_copy.rs` read the
+  temporary `--files-from` list and copy without following intermediate
+  symlinks; `tests/collect/race_hook.rs` provides replacement hooks for
+  boundary-race tests. The double records leftover digest directories and
+  offers corruption, failed-digest, failed-rsync and digest-delay hooks;
+  `use_real_rsync` switches transfers to the installed `rsync` binary while
+  rewriting the source operand into the temporary guest root.
+  `tests/collect/fixture.rs` builds the shared `Scenario` around that double: a
+  collection request over a fresh destination, a scripted syncer and helpers to
+  collect, read received bytes and hash them. `tests/collect/fetch_args.rs` and
+  `tests/collect/fetch_lists.rs` pin the rsync argument shape, guarded
+  `--rsync-path` wrapper and files-from handling, `tests/collect/transfer.rs`
+  covers the end-to-end outcomes, `tests/collect/boundary.rs` covers
+  symlink-component rejection and real-rsync transfers, `tests/collect/race.rs`
+  replaces components and the workspace root after the precheck and digest, and
+  `tests/collect/live_digest.rs` runs an unresponsive digest over a live
+  loopback SSH server.
 
 - `src/config_diagnostics.rs` renders configuration load errors for the
   binary-facing loaders. `render_without_cli_routes` rebuilds a
@@ -902,15 +916,22 @@ distinct boundary, and each publishes only what its parent needs:
   cache-mount payload, its execution and its typed classification stay in the
   adapter.
 
-- `src/sync/ssh_config.rs` owns the per-`Syncer` OpenSSH configuration file
-  that carries Mriya's keepalive defaults. OpenSSH applies the first value it
-  sees, so keepalive settings passed as `-o` options would override the user's
-  `~/.ssh/config`; instead the generated file is passed with `-F`, includes
-  `~/.ssh/config` and `/etc/ssh/ssh_config` first, and sets
-  `ServerAliveInterval` and `ServerAliveCountMax` in a `Host *` fallback. The
-  file is created with owner-only permissions and removed when the syncer drops.
-  `src/sync/tests/ssh_config.rs` proves the precedence through the real
-  `ssh -G` renderer.
+- `src/sync/ssh_config.rs` owns the per-`Syncer` private OpenSSH configuration
+  tree that carries Mriya's keepalive defaults. OpenSSH applies the first value
+  it sees, so keepalive settings passed as `-o` options would override the
+  user's configuration; instead the generated file is passed with `-F`,
+  includes the account user configuration through `%d/.ssh/config` (preserving
+  OpenSSH's account-home lookup rather than `HOME`-dependent tilde expansion),
+  includes a privately copied system configuration whose relative includes are
+  rewritten to absolute private paths, and sets `ServerAliveInterval` and
+  `ServerAliveCountMax` in a `Host *` fallback.
+  `src/sync/ssh_config/directive.rs` parses and renders `Include` lines,
+  `glob.rs` expands system include patterns, and `system.rs` copies and
+  rewrites the system tree. The tree is created with owner-only permissions and
+  removed when the syncer drops. `src/sync/tests/ssh_config.rs` proves
+  precedence, account-home isolation, relative system include handling, privacy
+  and removal through the real `ssh -G` renderer; path fixtures live in
+  `src/sync/tests/ssh_config_support.rs`.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
   the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout

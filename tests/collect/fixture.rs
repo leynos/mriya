@@ -163,6 +163,7 @@ impl Scenario {
             .with_policy(CollectionPolicy {
                 max_attempts: attempts,
                 retry_delay: Duration::ZERO,
+                digest_timeout: mriya::collect::DEFAULT_COLLECTION_DIGEST_TIMEOUT,
             })
             .run(&mockable::DefaultEnv)
     }

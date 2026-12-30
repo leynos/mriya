@@ -17,6 +17,14 @@ pub const DEFAULT_COLLECTION_ATTEMPTS: u32 = 3;
 /// Default delay between collection attempts.
 pub const DEFAULT_COLLECTION_RETRY_DELAY: Duration = Duration::from_secs(2);
 
+/// Default maximum time one guest digest command may run.
+///
+/// The digest is bounded locally so a `sha256sum` blocked on a guest
+/// filesystem cannot hold teardown open while `sshd` still responds to
+/// keepalives. Thirty minutes leaves room for healthy hashes of large
+/// artefacts; a caller with different needs can override the policy.
+pub const DEFAULT_COLLECTION_DIGEST_TIMEOUT: Duration = Duration::from_mins(30);
+
 /// Tuning for the collection driver.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CollectionPolicy {
@@ -24,6 +32,8 @@ pub struct CollectionPolicy {
     pub max_attempts: u32,
     /// Delay between failed attempts.
     pub retry_delay: Duration,
+    /// Maximum time one guest digest command may run before it is stopped.
+    pub digest_timeout: Duration,
 }
 
 impl Default for CollectionPolicy {
@@ -31,6 +41,7 @@ impl Default for CollectionPolicy {
         Self {
             max_attempts: DEFAULT_COLLECTION_ATTEMPTS,
             retry_delay: DEFAULT_COLLECTION_RETRY_DELAY,
+            digest_timeout: DEFAULT_COLLECTION_DIGEST_TIMEOUT,
         }
     }
 }

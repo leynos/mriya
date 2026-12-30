@@ -141,7 +141,7 @@ fn a_dropped_digest_connection_is_retried_and_reported() {
 }
 
 #[test]
-fn the_digest_command_is_not_bounded_by_a_local_deadline() {
+fn the_digest_command_and_short_commands_have_independent_deadlines() {
     let fx = fixture(&["results"]);
     fx.runner.push_success();
     fx.runner.push_success();
@@ -160,20 +160,125 @@ fn the_digest_command_is_not_bounded_by_a_local_deadline() {
     let deadlines = fx.runner.deadlines();
     assert_eq!(
         deadlines.len(),
-        3,
-        "only setup, boundary check and cleanup must be bounded; the digest is unlimited"
+        4,
+        "setup, boundary check, digest and cleanup must all be bounded"
     );
-    let limit = before
+    let short_limit = before
         + std::time::Duration::from_secs(u64::from(
             crate::sync::COLLECTION_COMMAND_TIMEOUT_SECONDS,
         ))
         + std::time::Duration::from_secs(1);
-    for deadline in deadlines {
+    let digest_limit = before
+        + crate::collect::DEFAULT_COLLECTION_DIGEST_TIMEOUT
+        + std::time::Duration::from_secs(1);
+    for deadline in deadlines.iter().take(2).chain(deadlines.iter().skip(3)) {
         assert!(
-            deadline >= before && deadline <= limit,
-            "each deadline must be in the near future: {deadline:?}"
+            *deadline >= before && *deadline <= short_limit,
+            "short command deadline must be near the command budget: {deadline:?}"
         );
     }
+    let digest = deadlines.get(2).expect("digest deadline");
+    assert!(
+        *digest >= before && *digest <= digest_limit,
+        "digest deadline must use the default digest timeout: {digest:?}"
+    );
+}
+
+#[test]
+fn a_custom_digest_timeout_sets_the_digest_deadline() {
+    let fx = fixture(&["results"]);
+    for _ in 0..6 {
+        fx.runner.push_success();
+    }
+    let custom = std::time::Duration::from_secs(123);
+    let before = std::time::Instant::now();
+
+    drop(
+        Collector::new(&fx.syncer, &fx.networking, &fx.request)
+            .with_policy(super::super::CollectionPolicy {
+                max_attempts: 1,
+                retry_delay: std::time::Duration::ZERO,
+                digest_timeout: custom,
+            })
+            .run(&mockable::DefaultEnv),
+    );
+
+    let deadlines = fx.runner.deadlines();
+    let digest = deadlines.get(2).expect("digest deadline");
+    assert!(
+        *digest >= before + custom
+            && *digest <= before + custom + std::time::Duration::from_secs(1),
+        "the configured digest timeout must bound the digest command: {digest:?}"
+    );
+}
+
+#[test]
+fn a_digest_deadline_expiry_is_not_retried() {
+    let fx = fixture(&["results"]);
+    fx.runner.push_success();
+    fx.runner.push_success();
+    fx.runner
+        .push_error(crate::sync::SyncError::DeadlineExceeded {
+            program: String::from("ssh"),
+            stop_note: String::new(),
+        });
+    fx.runner.push_success();
+    fx.runner.push_success();
+
+    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
+        .with_policy(fast_policy(3))
+        .run(&mockable::DefaultEnv);
+
+    let path = report.paths.first().expect("one path report");
+    assert_eq!(path.status, CollectStatus::Unverified, "{path:?}");
+    assert!(
+        path.last_error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("timed out")),
+        "deadline expiry must be reported as a digest timeout: {:?}",
+        path.last_error
+    );
+    assert_eq!(
+        fx.runner.invocations().len(),
+        5,
+        "setup, boundary check, one timed-out digest, transfer and cleanup: {:?}",
+        fx.runner.invocations()
+    );
+}
+
+#[test]
+fn a_digest_boundary_rejection_fails_the_path_without_transfer() {
+    let fx = fixture(&["results/link/file.txt"]);
+    fx.runner.push_success();
+    fx.runner.push_success();
+    fx.runner.push_output(
+        Some(42),
+        "",
+        "mriya: symbolic link component: ./results/link\n",
+    );
+    fx.runner.push_success();
+
+    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
+        .with_policy(fast_policy(1))
+        .run(&mockable::DefaultEnv);
+
+    let path = report.paths.first().expect("one path report");
+    assert_eq!(path.status, CollectStatus::Failed);
+    assert_eq!(path.attempts, 0);
+    assert!(path.verification.is_none());
+    assert!(
+        path.last_error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("symbolic link component")),
+        "the digest rejection must be reported: {:?}",
+        path.last_error
+    );
+    assert_eq!(
+        fx.runner.invocations().len(),
+        4,
+        "setup, boundary check, rejected digest and cleanup only: {:?}",
+        fx.runner.invocations()
+    );
 }
 
 #[test]
