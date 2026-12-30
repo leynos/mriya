@@ -4,7 +4,7 @@ use tokio::time::sleep;
 
 use super::{
     api::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
-    deadline::pause_until_after,
+    deadline::{has_passed, pause_until_after},
     instances::ExpectedScope,
     models::{BlockVolumeList, BlockVolumeModel, Presence},
 };
@@ -223,6 +223,7 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         let deadline = self.wait_deadline();
         loop {
+            ensure_volume_window(deadline, resource)?;
             match self.get_block_volume(resource).await {
                 Ok(volume) if !volume.is_in_use() => return Ok(()),
                 Ok(_) => {}
@@ -233,15 +234,32 @@ impl ScalewayBackend {
             // The check precedes the sleep and the loop re-checks it before the
             // next GET: a request must not start after the polling window.
             let Some(delay) = pause_until_after(deadline, self.poll_interval) else {
-                return Err(ScalewayBackendError::VolumeTimeout {
-                    action: String::from("wait for the volume to leave in_use"),
-                    volume_id: resource.id().to_owned(),
-                });
+                return Err(volume_timeout(resource));
             };
             // Never sleep past the deadline: the loop then re-checks it before
             // issuing another GET, so no probe starts outside the window.
             sleep(delay).await;
         }
+    }
+}
+
+/// Fails with [`ScalewayBackendError::VolumeTimeout`] once the idle-polling
+/// window has closed.
+fn ensure_volume_window(
+    deadline: tokio::time::Instant,
+    resource: &ResourceRef,
+) -> Result<(), ScalewayBackendError> {
+    if has_passed(deadline) {
+        return Err(volume_timeout(resource));
+    }
+    Ok(())
+}
+
+/// Builds the timeout error for a volume that stayed `in_use`.
+fn volume_timeout(resource: &ResourceRef) -> ScalewayBackendError {
+    ScalewayBackendError::VolumeTimeout {
+        action: String::from("wait for the volume to leave in_use"),
+        volume_id: resource.id().to_owned(),
     }
 }
 

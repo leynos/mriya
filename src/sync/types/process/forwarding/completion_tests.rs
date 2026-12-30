@@ -1,15 +1,15 @@
 //! Tests for withholding only the exact completion record from stderr display.
 
-use super::CompletionFilter;
+use super::{CompletionFilter, StreamBytes, StreamEnd};
 
 /// Consumes `chunks` in order and returns everything the filter would display.
 fn displayed(nonce: &str, chunks: &[&[u8]]) -> Vec<u8> {
     let mut filter = CompletionFilter::new(nonce);
     let mut visible = Vec::new();
     for chunk in chunks {
-        visible.extend(filter.consume(chunk, false));
+        visible.extend(filter.consume(StreamBytes::new(chunk), StreamEnd::Open));
     }
-    visible.extend(filter.consume(&[], true));
+    visible.extend(filter.consume(StreamBytes::new(&[]), StreamEnd::Eof));
     visible
 }
 

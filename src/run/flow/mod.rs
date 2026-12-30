@@ -11,6 +11,7 @@ use std::{
 };
 
 mod controlled;
+mod controlled_allocation;
 mod outcome;
 mod scratch;
 mod steps;

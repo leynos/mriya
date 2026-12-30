@@ -9,12 +9,10 @@
 use std::{fmt::Display, sync::Mutex, time::Instant};
 
 use super::{
-    RunScopeState,
     RunTeardownError,
-    TeardownHandle,
     WorkFailure,
     compose_work_failure,
-    lock_state,
+    controlled_allocation::{AllocationFailure, ControlledScopeInputs},
     outcome::{
         ControlledSuccess,
         ControlledTeardownFailure,
@@ -23,16 +21,14 @@ use super::{
         stop_error,
         stop_primary,
     },
-    steps::RunPhase,
-    take_report,
 };
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceRequest},
+    backend::Backend,
     bench::{observe::Observation, record::PhaseKind},
     cancel::Cancellation,
     cleanup::CleanupReport,
     ownership::ResourceLedger,
-    provisioned::{self, ProvisionedFailure, TeardownCause},
+    provisioned::ProvisionedFailure,
     run::{
         CleanupOutcome,
         ObservedRun,
@@ -44,38 +40,9 @@ use crate::{
         finish::{RunFailureInputs, finish_failure},
     },
     run_control::{RunControl, StopReason},
-    sync::{CommandRunner, WorkspaceSource},
+    sync::CommandRunner,
     volume::VolumeBackend,
 };
-
-/// Inputs for running the controlled provisioned scope.
-struct ControlledScopeInputs<'a> {
-    /// The allocated instance handle.
-    handle: InstanceHandle,
-    /// The request that created it.
-    request: &'a InstanceRequest,
-    /// The run's ownership ledger.
-    ledger: &'a ResourceLedger,
-    /// The workspace to synchronize.
-    source: WorkspaceSource<'a>,
-    /// The command to execute on the host.
-    remote_command: &'a str,
-    /// The legacy cancellation view, which is never cancelled.
-    cancellation: &'a Cancellation,
-}
-
-/// What the provisioned scope produced before outcome composition.
-struct ControlledScopeResult<E>
-where
-    E: std::error::Error + 'static,
-{
-    /// The scope result.
-    scope: Result<ObservedRun, ProvisionedFailure<ObservedRun, StepFailure<E>, RunTeardownError>>,
-    /// Notes gathered before teardown.
-    warnings: Vec<RunWarning>,
-    /// The verified cleanup report, when cleanup completed.
-    report: Option<CleanupReport>,
-}
 
 /// Everything needed to resolve a controlled scope into a run outcome.
 struct ControlledResolution<'a, E>
@@ -127,36 +94,14 @@ where
         let handle = match self.allocate_controlled(request, ledger, control).await {
             Ok(handle) => handle,
             Err(primary) => {
-                let deadline = self.teardown_budget.map(|budget| Instant::now() + budget);
-                let outcome = self.cleanup_controlled(ledger, deadline).await;
-                // A stop recorded before or during teardown decides the exit
-                // status while the failure stays visible as a warning.
-                let (failure, warnings) = match control.poll_stop() {
-                    Some(reason) => {
-                        let message = primary.to_string();
-                        (
-                            stop_error(
-                                reason,
-                                format!("run was {} during teardown", reason.description()),
-                            ),
-                            vec![RunWarning::StepFailedDuringSignal {
-                                message: format!(
-                                    "the run failed before teardown decided the outcome: {message}"
-                                ),
-                            }],
-                        )
-                    }
-                    None => (primary, Vec::new()),
-                };
-                return Err(finish_failure(
-                    ledger,
-                    RunFailureInputs {
-                        primary: failure,
-                        warnings,
-                    },
-                    &legacy_cancellation,
-                    outcome,
-                ));
+                return self
+                    .finish_allocation_failure(AllocationFailure {
+                        ledger,
+                        primary,
+                        control,
+                        cancellation: &legacy_cancellation,
+                    })
+                    .await;
             }
         };
 
@@ -180,84 +125,48 @@ where
         })
     }
 
-    /// Allocates the instance under the shared control, recording it on success.
-    async fn allocate_controlled(
+    /// Runs teardown after an allocation failure and settles the outcome.
+    ///
+    /// A stop recorded before or during teardown decides the exit status while
+    /// the primary failure stays visible as a warning.
+    async fn finish_allocation_failure(
         &self,
-        request: &InstanceRequest,
-        ledger: &ResourceLedger,
-        control: &RunControl,
-    ) -> Result<InstanceHandle, RunError<B::Error>> {
-        match self
-            .observe_async(PhaseKind::Allocate, self.backend.create(request, ledger))
-            .await
-        {
-            Ok(handle) => {
-                self.report_created(&handle, request);
-                Ok(handle)
-            }
-            Err(error) => Err(control.poll_stop().map_or_else(
-                || RunError::provision(error),
-                |reason| {
+        failure: AllocationFailure<'_, B::Error>,
+    ) -> Result<(ObservedRun, Vec<RunWarning>), RunError<B::Error>> {
+        let AllocationFailure {
+            ledger,
+            primary,
+            control,
+            cancellation,
+        } = failure;
+        let deadline = self.teardown_budget.map(|budget| Instant::now() + budget);
+        let outcome = self.cleanup_controlled(ledger, deadline).await;
+        let (reported, warnings) = match control.poll_stop() {
+            Some(reason) => {
+                let message = primary.to_string();
+                (
                     stop_error(
                         reason,
-                        format!("run stopped during allocation because the run was {reason}"),
-                    )
-                },
-            )),
-        }
-    }
-
-    /// Runs the provisioned scope for a controlled run.
-    async fn run_controlled_scope(
-        &self,
-        inputs: ControlledScopeInputs<'_>,
-    ) -> ControlledScopeResult<B::Error> {
-        let ControlledScopeInputs {
-            handle,
-            request,
+                        format!("run was {} during teardown", reason.description()),
+                    ),
+                    vec![RunWarning::StepFailedDuringSignal {
+                        message: format!(
+                            "the run failed before teardown decided the outcome: {message}"
+                        ),
+                    }],
+                )
+            }
+            None => (primary, Vec::new()),
+        };
+        Err(finish_failure(
             ledger,
-            source,
-            remote_command,
+            RunFailureInputs {
+                primary: reported,
+                warnings,
+            },
             cancellation,
-        } = inputs;
-        let state = Mutex::new(RunScopeState::default());
-        let report = Mutex::new(None);
-        let work = async |instance: &InstanceHandle| -> Result<ObservedRun, StepFailure<B::Error>> {
-            self.check_control()?;
-            let networking = self
-                .wait_for_ready(instance)
-                .await
-                .map_err(StepFailure::Error)?;
-            self.check_control()?;
-            lock_state(&state).networking = Some(networking.clone());
-            let phase = RunPhase {
-                networking: &networking,
-                request,
-                source,
-                remote_command,
-            };
-            self.prepare_and_run(&phase, cancellation).await
-        };
-        let teardown = async |_instance: TeardownHandle,
-                              _cause: TeardownCause|
-               -> Result<(), RunTeardownError> {
-            let deadline = self.teardown_budget.map(|budget| Instant::now() + budget);
-            let networking = lock_state(&state).networking.clone();
-            let mut warnings = self.release_cache_until(request, networking.as_ref(), deadline);
-            let result = self
-                .teardown_step_controlled(ledger, &report, deadline)
-                .await;
-            lock_state(&state).warnings.append(&mut warnings);
-            result
-        };
-        let scope = provisioned::with_provisioned(handle, work, teardown).await;
-        let warnings = std::mem::take(&mut lock_state(&state).warnings);
-        let verified_report = take_report(&report);
-        ControlledScopeResult {
-            scope,
-            warnings,
-            report: verified_report,
-        }
+            outcome,
+        ))
     }
 
     /// Runs ownership-aware cleanup with the separate teardown budget.
@@ -282,7 +191,7 @@ where
     }
 
     /// Runs cleanup as one controlled provisioned teardown step.
-    async fn teardown_step_controlled(
+    pub(super) async fn teardown_step_controlled(
         &self,
         ledger: &ResourceLedger,
         report: &Mutex<Option<CleanupReport>>,

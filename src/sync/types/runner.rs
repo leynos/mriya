@@ -62,16 +62,29 @@ impl CommandRunner for StreamingCommandRunner {
         call: &super::TrackedCommand<'_>,
         control: &crate::run_control::RunControl,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming_tracked(
-            StreamingRequest {
-                program: call.program,
-                args: call.args,
-                deadline: Some(call.deadline),
-                scope: self.scope,
-            },
-            Some(control),
-        )
+        run_tracked(call, call.deadline, self.scope, control)
     }
+}
+
+/// Runs one tracked command with the caller's deadline and scope.
+///
+/// Both runners share this entry so the tracked request shape cannot drift
+/// between them.
+fn run_tracked(
+    call: &super::TrackedCommand<'_>,
+    bound: Instant,
+    scope: Option<u64>,
+    control: &crate::run_control::RunControl,
+) -> Result<CommandOutput, SyncError> {
+    run_streaming_tracked(
+        StreamingRequest {
+            program: call.program,
+            args: call.args,
+            deadline: Some(bound),
+            scope,
+        },
+        Some(control),
+    )
 }
 
 /// Command runner that kills any child which outlives an absolute deadline.
@@ -132,14 +145,6 @@ impl CommandRunner for DeadlineCommandRunner {
         call: &super::TrackedCommand<'_>,
         control: &crate::run_control::RunControl,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming_tracked(
-            StreamingRequest {
-                program: call.program,
-                args: call.args,
-                deadline: Some(self.deadline.min(call.deadline)),
-                scope: None,
-            },
-            Some(control),
-        )
+        run_tracked(call, self.deadline.min(call.deadline), None, control)
     }
 }

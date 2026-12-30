@@ -14,7 +14,7 @@ use super::{DEADLINE_POLL_INTERVAL, completed_in_time};
 use crate::sync::{SyncError, registry::scope_cancelled};
 
 mod completion;
-use completion::CompletionFilter;
+use completion::{CompletionFilter, StreamBytes, StreamEnd};
 
 /// Spawns a thread that copies `reader` to this process's stderr (or stdout)
 /// as it arrives while also capturing it.
@@ -109,7 +109,7 @@ impl ForwardState {
     fn forward_chunk(&mut self, chunk: &[u8]) -> Result<(), SyncError> {
         match self.filter.as_mut() {
             Some(active) => {
-                let visible = active.consume(chunk, false);
+                let visible = active.consume(StreamBytes::new(chunk), StreamEnd::Open);
                 write_if_visible(&visible, self.is_stderr, &self.program)
             }
             None => write_chunk(chunk, self.is_stderr, &self.program),
@@ -121,7 +121,7 @@ impl ForwardState {
         let Some(active) = self.filter.as_mut() else {
             return Ok(());
         };
-        let visible = active.consume(&[], true);
+        let visible = active.consume(StreamBytes::new(&[]), StreamEnd::Eof);
         write_if_visible(&visible, self.is_stderr, &self.program)
     }
 }

@@ -241,6 +241,8 @@ mod volume_timeout;
 
 mod volume_edges;
 
+mod volume_edges_block_storage;
+
 mod volume_sbs;
 
 mod volumes;

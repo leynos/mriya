@@ -167,6 +167,7 @@ fn an_already_recorded_stop_spawns_no_child() {
 }
 
 /// An expired per-call deadline before spawn returns without starting a child.
+#[cfg(unix)]
 #[rstest]
 fn a_deadline_before_spawn_starts_no_child(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
@@ -195,6 +196,7 @@ fn a_deadline_before_spawn_starts_no_child(
 }
 
 /// An expired run deadline before spawn reports the recorded timeout without a child.
+#[cfg(unix)]
 #[rstest]
 fn a_control_timeout_before_spawn_starts_no_child(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,

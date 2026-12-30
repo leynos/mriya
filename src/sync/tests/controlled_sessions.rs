@@ -17,10 +17,12 @@ use rstest::rstest;
 
 #[cfg(target_os = "linux")]
 use super::controlled_helpers::{path_is_file, read_pid, wait_for_pid_gone};
+#[cfg(unix)]
+use super::controlled_support::local_workload_syncer;
 #[cfg(target_os = "linux")]
 use super::controlled_support::{holding_script, stop_when_ready};
 use super::{
-    controlled_support::{Sandbox, local_workload_syncer, sandbox, sync_config},
+    controlled_support::{Sandbox, sandbox, sync_config},
     fixtures::networking,
 };
 #[cfg(target_os = "linux")]

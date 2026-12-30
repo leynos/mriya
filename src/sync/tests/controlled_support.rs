@@ -20,7 +20,9 @@ use tempfile::TempDir;
 use super::controlled_helpers::wait_for_file;
 #[cfg(target_os = "linux")]
 use crate::run_control::{RunControl, StopReason};
-use crate::sync::{ProcessCommandRunner, SyncConfig, Syncer};
+use crate::sync::SyncConfig;
+#[cfg(unix)]
+use crate::sync::{ProcessCommandRunner, Syncer};
 
 /// A temporary sandbox tree and the capability handle rooted at it.
 pub(super) struct Sandbox {
@@ -190,6 +192,7 @@ pub(super) fn stop_when_ready(
 ///
 /// Returns a message when a fixture script cannot be written or the sync
 /// configuration fails validation.
+#[cfg(unix)]
 pub(super) fn local_workload_syncer(
     sandbox: &Sandbox,
 ) -> Result<Syncer<ProcessCommandRunner>, String> {

@@ -1,17 +1,98 @@
-//! Environment injection and error classification at the cache-mount boundary.
+//! Environment injection, error classification and cache-release tracking at
+//! the SSH boundary.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use rstest::rstest;
 
 use super::{CacheMountOutcome, Syncer};
 use crate::{
     backend::InstanceNetworking,
+    run_control::RunControl,
     sync::{
+        CacheReleaseCall,
+        CommandOutput,
+        CommandRunner,
         SyncConfig,
+        SyncError,
+        TrackedCommand,
         tests::fixtures::{base_config, networking},
     },
     test_helpers::mock_env,
     test_support::ScriptedRunner,
 };
+
+/// Runner that records how many calls arrived through the tracked path.
+#[derive(Clone, Debug)]
+struct TrackingRunner {
+    /// Inner runner supplying scripted outcomes.
+    inner: ScriptedRunner,
+    /// Count of calls routed through `run_until_tracked`.
+    tracked_calls: Arc<AtomicUsize>,
+}
+
+impl CommandRunner for TrackingRunner {
+    fn run(&self, program: &str, args: &[std::ffi::OsString]) -> Result<CommandOutput, SyncError> {
+        self.inner.run(program, args)
+    }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+        deadline: std::time::Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.inner.run_until(program, args, deadline)
+    }
+
+    fn run_until_tracked(
+        &self,
+        call: &TrackedCommand<'_>,
+        control: &RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        let _counted = self.tracked_calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.run_until_tracked(call, control)
+    }
+}
+
+/// The cache release publishes its child through the tracked runner path so a
+/// second signal can terminate the stalled SSH process group.
+#[rstest]
+fn release_cache_publishes_its_child_when_a_control_is_supplied(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let inner = ScriptedRunner::new();
+    inner.push_success();
+    let tracked_calls = Arc::new(AtomicUsize::new(0));
+    let runner = TrackingRunner {
+        inner,
+        tracked_calls: Arc::clone(&tracked_calls),
+    };
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let control = RunControl::new();
+    let env = mock_env(&[("HOME", "/home/tester")]);
+
+    syncer
+        .release_cache_until(
+            &CacheReleaseCall {
+                networking: &networking,
+                teardown_deadline: None,
+                control: Some(&control),
+            },
+            &env,
+        )
+        .expect("the scripted release succeeds");
+
+    assert_eq!(
+        tracked_calls.load(Ordering::SeqCst),
+        1,
+        "the release must route through the tracked runner"
+    );
+}
 
 /// A wait failure that could not stop its group preserves that warning
 /// when a stop recorded locally reclassifies the error as cancelled.

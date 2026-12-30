@@ -262,11 +262,8 @@ mod tests {
         }
     }
 
-    /// A backend budget timeout after the run deadline must report the
-    /// recorded run timeout rather than the generic shared-budget failure.
-    #[tokio::test]
-    async fn a_timed_out_wait_after_the_run_deadline_reports_the_run_timeout() {
-        let control = RunControl::with_deadline(std::time::Instant::now());
+    /// Runs the timed-out backend wait under `control` and returns the error.
+    async fn timed_out_wait_error(control: &RunControl) -> BootstrapStop<FakeBackendError> {
         let handle = InstanceHandle {
             id: String::from("srv"),
             zone: String::from("zone"),
@@ -276,7 +273,7 @@ mod tests {
         let result = wait_for_backend_ready(
             &TimedOutBackend,
             &handle,
-            Some(&control),
+            Some(control),
             Duration::from_secs(5),
         )
         .await;
@@ -284,6 +281,17 @@ mod tests {
         let Err(error) = result else {
             panic!("the timed-out wait must fail");
         };
+        error
+    }
+
+    /// A backend budget timeout after the run deadline must report the
+    /// recorded run timeout rather than the generic shared-budget failure.
+    #[tokio::test]
+    async fn a_timed_out_wait_after_the_run_deadline_reports_the_run_timeout() {
+        let control = RunControl::with_deadline(std::time::Instant::now());
+
+        let error = timed_out_wait_error(&control).await;
+
         assert!(
             matches!(
                 error.failure,
@@ -301,23 +309,9 @@ mod tests {
     #[tokio::test]
     async fn a_timed_out_wait_without_a_run_deadline_reports_the_budget() {
         let control = RunControl::new();
-        let handle = InstanceHandle {
-            id: String::from("srv"),
-            zone: String::from("zone"),
-            boot_volume: None,
-        };
 
-        let result = wait_for_backend_ready(
-            &TimedOutBackend,
-            &handle,
-            Some(&control),
-            Duration::from_secs(5),
-        )
-        .await;
+        let error = timed_out_wait_error(&control).await;
 
-        let Err(error) = result else {
-            panic!("the timed-out wait must fail");
-        };
         assert!(
             matches!(error.failure, BootstrapFailure::BackendTimeout),
             "{}",
