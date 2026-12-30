@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     cleanup::{CleanupFailure, CleanupReport},
     ownership::{AllocationScope, ResourceLedger, ResourceRef},
-    run::{RunError, RunWarning},
+    run::{RunCleanupFailure, RunError, RunWarning},
     run_control::StopReason,
     sync::RemoteCommandOutput,
 };
@@ -249,4 +249,80 @@ fn an_interrupted_teardown_keeps_the_first_stop_reason() {
             ..
         })
     ));
+}
+
+/// A stop recorded during teardown after a work failure replaces the primary
+/// status but keeps the earlier failure as a visible warning.
+#[test]
+fn a_late_stop_after_a_work_failure_keeps_the_stop_status_and_warning() {
+    let primary = RunError::<FakeError>::CacheMount {
+        message: String::from("step failed before signal"),
+    };
+
+    let error = stop_primary(primary, Some(StopReason::Terminated));
+
+    let RunError::Cleanup { failure } = error else {
+        panic!("expected a cleanup wrapper, got {error:?}");
+    };
+    assert_eq!(
+        failure.primary.as_deref().and_then(RunError::stop_reason),
+        Some(StopReason::Terminated)
+    );
+    assert!(
+        failure
+            .warnings
+            .iter()
+            .any(|warning| warning.to_string().contains("step failed before signal")),
+        "{:?}",
+        failure.warnings
+    );
+}
+
+/// A late SIGINT after a verified cleanup wrapper preserves the wrapper's
+/// verified flag and replaces the primary with the stop.
+#[test]
+fn a_late_sigint_preserves_the_cleanup_wrapper_and_stop_status() {
+    let primary = RunError::<FakeError>::Cleanup {
+        failure: Box::new(RunCleanupFailure {
+            primary: Some(Box::new(RunError::CacheMount {
+                message: String::from("cleanup detail"),
+            })),
+            output: None,
+            cleanup: None,
+            cleanup_verified: true,
+            recovery: None,
+            interrupted: false,
+            signal: None,
+            warnings: Vec::new(),
+        }),
+    };
+
+    let error = stop_primary(primary, Some(StopReason::Interrupted));
+
+    let RunError::Cleanup { failure } = error else {
+        panic!("expected a cleanup wrapper, got {error:?}");
+    };
+    assert!(failure.cleanup_verified, "{failure:?}");
+    assert_eq!(
+        failure.primary.as_deref().and_then(RunError::stop_reason),
+        Some(StopReason::Interrupted)
+    );
+    assert!(!failure.warnings.is_empty(), "{:?}", failure.warnings);
+}
+
+/// An existing stop reason is never overwritten by a later one.
+#[test]
+fn an_existing_stop_is_not_overwritten_by_a_late_stop() {
+    let primary = RunError::<FakeError>::Stopped {
+        reason: StopReason::TimedOut,
+        message: String::from("run timed out"),
+    };
+
+    let error = stop_primary(primary, Some(StopReason::Terminated));
+
+    assert_eq!(
+        error.stop_reason(),
+        Some(StopReason::TimedOut),
+        "the first stop reason must win"
+    );
 }

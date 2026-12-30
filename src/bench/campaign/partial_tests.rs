@@ -1,43 +1,18 @@
 //! Tests for partial-failure construction and post-workload tree verification.
 
-use camino::{Utf8Path, Utf8PathBuf};
-use cap_std::{ambient_authority, fs_utf8::Dir};
+use anyhow::{Result, ensure};
+use camino::Utf8PathBuf;
+use rstest::rstest;
 
 use super::{PartialInputs, measured_failure, verify_tree};
 use crate::bench::{
-    campaign::{PlannedAttempt, tree_pin::tree_pin},
+    campaign::{
+        PlannedAttempt,
+        test_repository::{TestRepository, repository},
+        tree_pin::tree_pin,
+    },
     record::{RunOutcome, TreePin},
 };
-
-/// Runs git in `directory`, failing when it exits non-zero.
-fn git(directory: &Utf8Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(directory)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", directory.as_str())
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?} failed");
-}
-
-/// Builds a temporary Git repository and returns its path and capability handle.
-fn repository() -> Result<(tempfile::TempDir, Utf8PathBuf, Dir), String> {
-    let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let directory = Utf8PathBuf::from_path_buf(temporary.path().to_path_buf())
-        .map_err(|path| path.display().to_string())?;
-    let handle = Dir::open_ambient_dir(&directory, ambient_authority())
-        .map_err(|error| error.to_string())?;
-    handle
-        .write("README.md", "hello")
-        .map_err(|error| error.to_string())?;
-    git(&directory, &["init", "-q"]);
-    git(&directory, &["add", "."]);
-    git(&directory, &["commit", "-q", "-m", "initial"]);
-    Ok((temporary, directory, handle))
-}
 
 /// The planned attempt shared by the partial tests.
 fn attempt() -> PlannedAttempt {
@@ -100,10 +75,13 @@ fn measured_failure_carries_the_partial_record_and_resources() {
     assert!(!partial.cleanup_verified);
 }
 
-#[test]
-fn verify_tree_accepts_an_unchanged_workspace() -> Result<(), String> {
-    let (_temporary, directory, _handle) = repository()?;
-    let tree = tree_pin(&directory, "rsync")?;
+#[rstest]
+fn verify_tree_accepts_an_unchanged_workspace(
+    #[from(repository)] repository_result: std::result::Result<TestRepository, String>,
+) -> Result<()> {
+    let repository = repository_result.map_err(anyhow::Error::msg)?;
+    let directory = repository.path();
+    let tree = tree_pin(directory, "rsync").map_err(anyhow::Error::msg)?;
     let attempt = attempt();
 
     verify_tree(
@@ -119,23 +97,28 @@ fn verify_tree_accepts_an_unchanged_workspace() -> Result<(), String> {
             },
             observations: &[],
             reason: String::from("tree changed"),
-            source: &directory,
+            source: directory,
             rsync_bin: "rsync",
             tree: &tree,
         },
         vec![String::from("srv-1")],
         false,
     )
-    .map_err(|failure| failure.reason)
+    .map_err(|failure| anyhow::Error::msg(failure.reason))?;
+    Ok(())
 }
 
-#[test]
-fn verify_tree_reports_a_changed_workspace() {
-    let (_temporary, directory, handle) = repository().expect("the temporary repository builds");
-    let tree = tree_pin(&directory, "rsync").expect("the initial tree pins");
-    handle
+#[rstest]
+fn verify_tree_reports_a_changed_workspace(
+    #[from(repository)] repository_result: std::result::Result<TestRepository, String>,
+) -> Result<()> {
+    let repository = repository_result.map_err(anyhow::Error::msg)?;
+    let directory = repository.path();
+    let tree = tree_pin(directory, "rsync").map_err(anyhow::Error::msg)?;
+    repository
+        .dir()
         .write("README.md", "changed")
-        .expect("the changed README writes");
+        .map_err(|error| anyhow::Error::msg(error.to_string()))?;
     let attempt = attempt();
 
     let failure = verify_tree(
@@ -151,7 +134,7 @@ fn verify_tree_reports_a_changed_workspace() {
             },
             observations: &[],
             reason: String::from("the working tree changed"),
-            source: &directory,
+            source: directory,
             rsync_bin: "rsync",
             tree: &tree,
         },
@@ -160,17 +143,21 @@ fn verify_tree_reports_a_changed_workspace() {
     )
     .expect_err("a changed tree must fail verification");
 
-    assert_eq!(failure.reason, "the working tree changed");
-    assert_eq!(failure.resource_ids, vec![String::from("srv-1")]);
-    assert!(!failure.allocation_uncertain);
+    ensure!(failure.reason == "the working tree changed", "{failure:?}");
+    ensure!(failure.resource_ids == vec![String::from("srv-1")]);
+    ensure!(!failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
-    assert_eq!(partial.reason, "the working tree changed");
+    ensure!(partial.reason == "the working tree changed");
+    Ok(())
 }
 
-#[test]
-fn verify_tree_reports_an_unreadable_workspace_as_uncertain() {
-    let (_temporary, directory, _handle) = repository().expect("the temporary repository builds");
-    let tree = tree_pin(&directory, "rsync").expect("the initial tree pins");
+#[rstest]
+fn verify_tree_reports_an_unreadable_workspace_as_uncertain(
+    #[from(repository)] repository_result: std::result::Result<TestRepository, String>,
+) -> Result<()> {
+    let repository = repository_result.map_err(anyhow::Error::msg)?;
+    let directory = repository.path();
+    let tree = tree_pin(directory, "rsync").map_err(anyhow::Error::msg)?;
     let attempt = attempt();
 
     let failure = verify_tree(
@@ -186,7 +173,7 @@ fn verify_tree_reports_an_unreadable_workspace_as_uncertain() {
             },
             observations: &[],
             reason: String::from("unused"),
-            source: &directory,
+            source: directory,
             rsync_bin: "/nonexistent/mriya-rsync-binary",
             tree: &tree,
         },
@@ -195,14 +182,15 @@ fn verify_tree_reports_an_unreadable_workspace_as_uncertain() {
     )
     .expect_err("an unreadable tree must fail verification");
 
-    assert!(
+    ensure!(
         failure
             .reason
             .contains("could not be re-pinned after the workload"),
         "{}",
         failure.reason
     );
-    assert!(failure.allocation_uncertain);
+    ensure!(failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
-    assert_eq!(partial.reason, failure.reason);
+    ensure!(partial.reason == failure.reason);
+    Ok(())
 }

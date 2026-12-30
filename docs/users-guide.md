@@ -782,6 +782,12 @@ the 30-second request timeout; the SSH phase is bounded by its 2-second
 connection timeout plus the interval. A successful attempt returns before
 sleeping, so the extra interval applies only to failed waits.
 
+The controlled readiness path used by `mriya run` also bounds each provider
+read and each paginated listing by the remaining readiness or run budget,
+rather than by the per-request timeout alone. When that budget or a local stop
+ends the wait, the partial listing stops at the boundary and the run still
+reaches ownership-aware teardown.
+
 The authentication gate computes one absolute deadline when it starts, gives
 each probe the remaining budget as its own deadline, and never starts a probe
 once that budget is spent. It sleeps for the smaller of the five-second
@@ -1386,6 +1392,12 @@ cache volumes are detached and verified absent from attachment before a server
 is deleted, owned root and dynamic-address resources are deleted and verified
 absent, and an already-absent resource counts as success. Repeated sweeps are
 idempotent, and one failed run does not stop the sweep of the remaining runs.
+
+Before it deletes a server, ownership-aware cleanup stamps the installed
+production identity onto the owned root volume. If that tag write fails or the
+teardown budget expires first, cleanup reports the root and the server as
+residual and leaves both in place, so the volume remains discoverable by a
+later sweep and the server is not deleted while its root is untagged.
 
 The sweep never changes the cloud-init payload and never gives Scaleway
 credentials to the guest. A retained cache volume is preserved, not deleted.

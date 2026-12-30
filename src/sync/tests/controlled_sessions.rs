@@ -40,8 +40,8 @@ fn a_signal_during_sync_stops_the_rsync_group_and_returns_cancelled(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
     #[case] reason: StopReason,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let pid_file = sandbox.path("rsync-child.pid");
     let ready = sandbox.path("rsync-ready");
     let rsync = sandbox
@@ -65,19 +65,20 @@ fn a_signal_during_sync_stops_the_rsync_group_and_returns_cancelled(
 
     let elapsed = started.elapsed();
     let ready_seen = stopper.join().expect("the stopper thread should finish");
-    assert!(ready_seen, "the rsync fixture must become ready");
-    assert!(
+    anyhow::ensure!(ready_seen, "the rsync fixture must become ready");
+    anyhow::ensure!(
         elapsed < Duration::from_secs(5),
         "sync stop took {elapsed:?}"
     );
     match result {
         Err(SyncError::Cancelled { reason: actual, .. }) => {
-            assert_eq!(actual, reason);
+            anyhow::ensure!(actual == reason);
         }
-        other => panic!("expected SyncError::Cancelled, got {other:?}"),
+        other => anyhow::bail!("expected SyncError::Cancelled, got {other:?}"),
     }
     let descendant = read_pid(&pid_file).expect("the fixture should record the descendant PID");
-    wait_for_pid_gone(descendant).expect("the descendant must be gone after the stop");
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
 }
 
 /// A signal during the workload phase stops the SSH group and its descendant.
@@ -89,8 +90,8 @@ fn a_signal_during_the_workload_stops_the_ssh_group_and_returns_cancelled(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
     #[case] reason: StopReason,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let pid_file = sandbox.path("ssh-child.pid");
     let ready = sandbox.path("ssh-ready");
     let rsync = sandbox
@@ -112,19 +113,20 @@ fn a_signal_during_the_workload_stops_the_ssh_group_and_returns_cancelled(
 
     let elapsed = started.elapsed();
     let ready_seen = stopper.join().expect("the stopper thread should finish");
-    assert!(ready_seen, "the ssh fixture must become ready");
-    assert!(
+    anyhow::ensure!(ready_seen, "the ssh fixture must become ready");
+    anyhow::ensure!(
         elapsed < Duration::from_secs(5),
         "workload stop took {elapsed:?}"
     );
     match result {
         Err(SyncError::Cancelled { reason: actual, .. }) => {
-            assert_eq!(actual, reason);
+            anyhow::ensure!(actual == reason);
         }
-        other => panic!("expected SyncError::Cancelled, got {other:?}"),
+        other => anyhow::bail!("expected SyncError::Cancelled, got {other:?}"),
     }
     let descendant = read_pid(&pid_file).expect("the fixture should record the descendant PID");
-    wait_for_pid_gone(descendant).expect("the descendant must be gone after the stop");
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
 }
 
 /// A run deadline during a phase stops its process group and descendant.
@@ -136,8 +138,8 @@ fn a_run_deadline_during_a_phase_stops_the_group(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
     #[case] during_sync: bool,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let pid_file = sandbox.path("child.pid");
     let ready = sandbox.path("ready");
     let holding = holding_script(&pid_file, &ready);
@@ -178,28 +180,30 @@ fn a_run_deadline_during_a_phase_stops_the_group(
     };
 
     let elapsed = started.elapsed();
-    assert!(path_is_file(&ready), "the fixture phase must have started");
-    assert!(
+    anyhow::ensure!(path_is_file(&ready), "the fixture phase must have started");
+    anyhow::ensure!(
         elapsed < Duration::from_secs(5),
         "the deadline phase took {elapsed:?}"
     );
     match result {
         Err(SyncError::Cancelled { reason, .. }) => {
-            assert_eq!(reason, StopReason::TimedOut);
+            anyhow::ensure!(reason == StopReason::TimedOut);
         }
-        other => panic!("expected a timeout cancellation, got {other:?}"),
+        other => anyhow::bail!("expected a timeout cancellation, got {other:?}"),
     }
     let descendant = read_pid(&pid_file).expect("the fixture should record the descendant PID");
-    wait_for_pid_gone(descendant).expect("the descendant must be gone after the stop");
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
 }
 
 /// A real workload exit status, including 255, is verified through the record.
+#[cfg(unix)]
 #[rstest]
 fn real_workload_exit_statuses_are_verified_from_the_completion_record(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let syncer = local_workload_syncer(&sandbox).expect("the local workload syncer builds");
     let control = RunControl::new();
 
@@ -211,17 +215,23 @@ fn real_workload_exit_statuses_are_verified_from_the_completion_record(
                 &ControlledCall::new(&control, &mockable::DefaultEnv),
             )
             .expect("the workload record must verify");
-        assert_eq!(output.exit_code, Some(status), "status {status}");
+        anyhow::ensure!(
+            output.exit_code == Some(status),
+            "status {status}: got {:?}",
+            output.exit_code
+        );
     }
+    Ok(())
 }
 
 /// Real workload output streams are captured while the record is withheld.
+#[cfg(unix)]
 #[rstest]
 fn real_workload_output_is_preserved_around_the_completion_record(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let syncer = local_workload_syncer(&sandbox).expect("the local workload syncer builds");
     let control = RunControl::new();
 
@@ -233,18 +243,20 @@ fn real_workload_output_is_preserved_around_the_completion_record(
         )
         .expect("the workload record must verify");
 
-    assert_eq!(output.exit_code, Some(9));
-    assert_eq!(output.stdout, "out");
-    assert_eq!(output.stderr, "err");
+    anyhow::ensure!(output.exit_code == Some(9), "{:?}", output.exit_code);
+    anyhow::ensure!(output.stdout == "out", "{:?}", output.stdout);
+    anyhow::ensure!(output.stderr == "err", "{:?}", output.stderr);
+    Ok(())
 }
 
 /// An SSH transport status of 255 without a record is typed transport failure.
+#[cfg(unix)]
 #[rstest]
 fn a_transport_255_without_a_record_is_not_a_workload_status(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let rsync = sandbox
         .write_script("rsync-fixture", "#!/bin/sh\nexit 0\n")
         .expect("the rsync fixture script should be written");
@@ -262,19 +274,21 @@ fn a_transport_255_without_a_record_is_not_a_workload_status(
         )
         .expect_err("status 255 must be a transport failure");
 
-    assert!(
+    anyhow::ensure!(
         matches!(error, SyncError::Transport { .. }),
         "expected transport failure, got {error:?}"
     );
+    Ok(())
 }
 
 /// A wrapper that exits zero without producing a record is transport failure.
+#[cfg(unix)]
 #[rstest]
 fn a_missing_record_is_reported_as_transport_failure(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let rsync = sandbox
         .write_script("rsync-fixture", "#!/bin/sh\nexit 0\n")
         .expect("the rsync fixture script should be written");
@@ -292,19 +306,21 @@ fn a_missing_record_is_reported_as_transport_failure(
         )
         .expect_err("a missing record must not verify");
 
-    assert!(
+    anyhow::ensure!(
         matches!(error, SyncError::Transport { .. }),
         "expected transport failure, got {error:?}"
     );
+    Ok(())
 }
 
 /// The shared SSH options reach both the direct SSH argv and the rsync `--rsh`.
+#[cfg(unix)]
 #[rstest]
 fn keepalive_options_are_shared_by_ssh_and_rsync(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
     networking: InstanceNetworking,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
     let rsync = sandbox
         .write_script("rsync-fixture", "#!/bin/sh\nexit 0\n")
         .expect("the rsync fixture script should be written");
@@ -332,13 +348,14 @@ fn keepalive_options_are_shared_by_ssh_and_rsync(
         "ServerAliveInterval=15",
         "ServerAliveCountMax=3",
     ] {
-        assert!(
+        anyhow::ensure!(
             ssh_text.iter().any(|arg| arg == expected),
             "direct SSH is missing {expected}: {ssh_text:?}"
         );
-        assert!(
+        anyhow::ensure!(
             remote_shell.iter().any(|arg| arg == expected),
             "rsync --rsh is missing {expected}: {remote_shell:?}"
         );
     }
+    Ok(())
 }

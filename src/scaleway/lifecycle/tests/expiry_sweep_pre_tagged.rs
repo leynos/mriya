@@ -20,7 +20,7 @@ use crate::scaleway::sweep_expired_runs;
 #[tokio::test]
 async fn an_expired_run_with_already_tagged_root_and_address_is_not_retagged() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = identity_at(31, 100);
+    let identity = identity_at(31, 100)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -62,6 +62,13 @@ async fn an_expired_run_with_already_tagged_root_and_address_is_not_retagged() -
         harness.api.ip_ids().is_empty(),
         "the dynamic address must be released"
     );
+    let state = harness.api.lock();
+    assert!(
+        !state.instance_volumes.contains_key("srv-tagged-root"),
+        "the pre-tagged root volume must be deleted: {:?}",
+        state.instance_volumes.keys().collect::<Vec<_>>()
+    );
+    drop(state);
     let updates = harness.api.lock().tag_updates.clone();
     assert!(
         updates.is_empty(),

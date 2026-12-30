@@ -553,11 +553,12 @@ by provider tags and an independent sweep.
   admission to new work, and lets the run reach teardown; cleanup is not
   enforced by dropping an enclosing lifecycle future or abandoning a blocking
   worker. Cooperative phases check the control at boundaries and bound
-  in-flight provider requests by the remaining work budget. Cleanup uses a
-  clone whose requests are not cut by the exhausted work budget. A second
-  signal makes one bounded attempt to stop the active process group, prints the
-  first stop status, run tag, project, zone, and known residual resource
-  identifiers, and exits with the first stop status. A first signal during
+  in-flight provider requests by the remaining work budget, including each
+  readiness listing and page read. Cleanup uses a clone whose requests are not
+  cut by the exhausted work budget. A second signal makes one bounded attempt
+  to stop the active process group, prints the first stop status, run tag,
+  project, zone, and known residual resource identifiers through a bounded
+  diagnostic write, and exits with the first stop status. A first signal during
   teardown leaves cleanup running and keeps the status; a second during
   teardown may force exit.
 - **Cancellation-aware execution.** Controlled sync, readiness, mount,
@@ -601,8 +602,12 @@ by provider tags and an independent sweep.
   the server, delete and verify absence of the server and independently
   billable owned resources, and treat already-absent resources as success. A
   failed detach leaves the server stopped, retains the cache, and reports
-  residual identifiers. Cleanup diagnostics stay beside the primary interrupt,
-  timeout, or transport outcome.
+  residual identifiers. Before server deletion, owned roots are tagged with the
+  installed production identity; a failed or expired tag write reports the root
+  residual and blocks server deletion so the volume stays recoverable. A failed
+  cleanup carries its partial report with the verified removals and warnings.
+  Cleanup diagnostics stay beside the primary interrupt, timeout, or transport
+  outcome.
 - **Independent production sweep.** `mriya-janitor --production` uses the
   shared HTTP API cleanup routine, not `scw`, and lists only explicitly
   configured projects and zones. It requires the exact production tag pair and

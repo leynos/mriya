@@ -75,6 +75,9 @@ async fn record_cleanup(
             report.warnings.extend(cleanup.warnings);
         }
         Err(failure) => {
+            report.removed.extend(failure.report.removed);
+            report.preserved.extend(failure.report.preserved);
+            report.warnings.extend(failure.report.warnings);
             report.failures.extend(failure.residual);
             report.causes.extend(failure.causes);
         }

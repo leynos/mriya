@@ -66,7 +66,7 @@ fn undecodable_home_environment() -> mockable::MockEnv {
 fn temp_file(content: &str) -> (tempfile::TempDir, String) {
     let tmp = tempfile::TempDir::new().expect("a temporary directory should be created");
     let root = Utf8Path::from_path(tmp.path()).expect("the temporary path should be UTF-8");
-    let dir = Dir::open_ambient_dir(root, ambient_authority())
+    let dir = Dir::open_ambient_dir(root.to_path_buf(), ambient_authority())
         .expect("the temporary directory should open");
     dir.write("user-data.txt", content)
         .expect("the fixture file should be written");

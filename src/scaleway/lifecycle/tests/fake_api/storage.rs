@@ -82,6 +82,9 @@ pub(super) fn patch_instance_volume(
     if state.knobs.fail_patch_instance_volume {
         return Response::error(503, "volume tag rejected");
     }
+    if state.knobs.fail_root_tag && id.starts_with("vol-") {
+        return Response::error(503, "root tag rejected");
+    }
     let tags = request_tags(request);
     let Some(volume) = state.instance_volumes.get_mut(id) else {
         return Response::error(404, "no such volume");
@@ -113,6 +116,9 @@ pub(super) fn get_instance_volume(state: &FakeState, id: &str) -> Response {
 
 /// Deletes one Instances API volume.
 pub(super) fn delete_instance_volume(state: &mut FakeState, id: &str) -> Response {
+    if state.knobs.deny_instance_volume_delete {
+        return Response::error(403, "denied");
+    }
     match state.instance_volumes.remove(id) {
         Some(_) => Response::empty(204),
         None => Response::error(404, "no such volume"),
@@ -165,6 +171,9 @@ pub(super) fn patch_ip(state: &mut FakeState, id: &str, request: &Request) -> Re
 
 /// Deletes one IP.
 pub(super) fn delete_ip(state: &mut FakeState, id: &str) -> Response {
+    if state.knobs.deny_ip_delete {
+        return Response::error(403, "denied");
+    }
     match state.ips.remove(id) {
         Some(_) => Response::empty(204),
         None => Response::error(404, "no such ip"),
@@ -185,6 +194,9 @@ pub(super) fn list_block_volumes(state: &FakeState, request: &Request) -> Respon
 pub(super) fn patch_block_volume(state: &mut FakeState, id: &str, request: &Request) -> Response {
     if state.knobs.fail_patch_block_volume {
         return Response::error(503, "block volume tag rejected");
+    }
+    if state.knobs.fail_root_tag && id.starts_with("vol-") {
+        return Response::error(503, "root tag rejected");
     }
     let tags = request_tags(request);
     let Some(volume) = state.block_volumes.get_mut(id) else {
@@ -275,6 +287,9 @@ pub(super) fn get_block_volume(state: &FakeState, id: &str) -> Response {
 
 /// Deletes one Block Storage volume.
 pub(super) fn delete_block_volume(state: &mut FakeState, id: &str) -> Response {
+    if state.knobs.deny_block_volume_delete {
+        return Response::error(403, "denied");
+    }
     match state.block_volumes.remove(id) {
         Some(_) => Response::empty(204),
         None => Response::error(404, "no such block volume"),

@@ -2,7 +2,11 @@
 
 use std::{
     future::Future as _,
-    task::{Context, Poll, Waker},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -67,12 +71,30 @@ async fn stopped_waits_for_a_requested_stop() {
     );
 }
 
+/// Waker that counts how many times it has been woken.
+struct CountingWaker {
+    /// Number of wake calls observed.
+    wakes: Arc<AtomicUsize>,
+}
+
+impl Wake for CountingWaker {
+    fn wake(self: Arc<Self>) { self.wake_by_ref(); }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let _previous = self.wakes.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+}
+
 /// A stop requested after the waiter has been polled pending wakes it.
 #[test]
 fn stopped_after_pending_wakes_the_waiter() {
     let control = RunControl::new();
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let waker = Waker::from(Arc::new(CountingWaker {
+        wakes: Arc::clone(&wake_count),
+    }));
     let mut waiter = std::pin::pin!(control.stopped());
-    let mut context = Context::from_waker(Waker::noop());
+    let mut context = Context::from_waker(&waker);
 
     assert!(
         matches!(waiter.as_mut().poll(&mut context), Poll::Pending),
@@ -80,6 +102,10 @@ fn stopped_after_pending_wakes_the_waiter() {
     );
     let _recorded = control.request_stop(StopReason::Terminated);
 
+    assert!(
+        wake_count.load(AtomicOrdering::SeqCst) > 0,
+        "request_stop must wake a pending waiter before it is polled again"
+    );
     assert_eq!(
         waiter.as_mut().poll(&mut context),
         Poll::Ready(StopReason::Terminated),
@@ -214,16 +240,16 @@ fn remaining_reports_none_without_a_deadline_and_saturates_at_zero() {
 }
 
 #[test]
-fn clearing_the_active_group_only_matches_the_registered_group() {
+fn clearing_the_active_group_only_matches_the_registered_registration() {
     let control = RunControl::new();
-    // Only non-signallable sentinels are registered so a regression in the
-    // guard cannot signal an unrelated real process group.
-    control.register_active_group(u32::MAX);
+    // Unregistered sentinel ids exercise the guard without reaching a real
+    // child process.
+    control.register_active_group(u64::MAX);
     control.clear_active_group(999);
-    assert_eq!(control.inner.active_group.load(Ordering::Acquire), u32::MAX);
+    assert_eq!(control.inner.active_child.load(Ordering::Acquire), u64::MAX);
     assert!(!control.stop_active_group());
-    control.clear_active_group(u32::MAX);
-    assert_eq!(control.inner.active_group.load(Ordering::Acquire), 0);
+    control.clear_active_group(u64::MAX);
+    assert_eq!(control.inner.active_child.load(Ordering::Acquire), 0);
     assert!(!control.stop_active_group());
 }
 

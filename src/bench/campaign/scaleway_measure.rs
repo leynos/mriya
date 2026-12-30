@@ -28,6 +28,7 @@ use crate::{
 };
 
 /// Everything one attempt measured, before it is turned into a record.
+#[derive(Debug)]
 pub(super) struct Measurement {
     /// The tree pin taken before the workload ran.
     pub(super) tree: TreePin,
@@ -140,6 +141,7 @@ fn annotate_failure(
 }
 
 /// The local facts and runtime an attempt needs before it allocates.
+#[derive(Debug)]
 pub(super) struct PreparedAttempt {
     /// The workspace to synchronize.
     pub(super) source: Utf8PathBuf,

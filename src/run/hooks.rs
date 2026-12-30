@@ -64,10 +64,14 @@ where
         };
 
         let mount_path = &self.syncer.config().volume_mount_path;
-        match self
-            .syncer
-            .release_cache_until(ready, self.env.as_ref(), teardown_deadline)
-        {
+        match self.syncer.release_cache_until(
+            &crate::sync::CacheReleaseCall {
+                networking: ready,
+                teardown_deadline,
+                control: self.control.as_ref(),
+            },
+            self.env.as_ref(),
+        ) {
             Ok(()) => Vec::new(),
             Err(error) => vec![RunWarning::CacheRelease {
                 mount_path: mount_path.clone(),

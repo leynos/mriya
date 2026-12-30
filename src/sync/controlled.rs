@@ -261,11 +261,16 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<CacheMountOutcome, SyncError> {
         stop_error_if_stopped(control, &self.config.ssh_bin)?;
         let command = mount_cache_command(&self.config);
+        // A completed transport failure is classified rather than masked by a
+        // stop recorded while the mount was in flight; the run layer then
+        // reports the stop status with this diagnostic. A stop before the call
+        // still returns early above.
         let output = self.run_ssh_controlled(
             &SshCall {
                 networking,
                 command: &command,
                 deadline: None,
+                track: None,
             },
             env,
             Some(control),
@@ -312,9 +317,6 @@ impl<R: CommandRunner> Syncer<R> {
                 |deadline| self.runner.run_until(&self.config.ssh_bin, &args, deadline),
             )?,
         };
-        if let Some(active) = control {
-            stop_error_if_stopped(active, &self.config.ssh_bin)?;
-        }
         Ok(RemoteCommandOutput::from(output))
     }
 
@@ -336,6 +338,7 @@ impl<R: CommandRunner> Syncer<R> {
                 networking,
                 command: &with_record,
                 deadline: None,
+                track: None,
             },
             call.env,
             call.control,

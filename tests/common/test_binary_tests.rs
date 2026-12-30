@@ -1,6 +1,6 @@
 //! Verifies Cargo output handling and the selected test binary.
 
-use std::{ffi::OsStr, path::Path, process::Command, sync::mpsc, thread, time::Duration};
+use std::{ffi::OsStr, process::Command, sync::mpsc, thread, time::Duration};
 
 use super::{
     BuildError,
@@ -40,7 +40,7 @@ fn nested_build_removes_the_calling_build_variables_and_runs_offline() {
 
     assert_eq!(
         command.get_current_dir(),
-        Some(Path::new(env!("CARGO_MANIFEST_DIR")))
+        Some(camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR")).as_std_path())
     );
     let expected_args: Vec<&OsStr> = [
         "build",

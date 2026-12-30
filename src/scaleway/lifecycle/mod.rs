@@ -19,6 +19,7 @@ mod create_request;
 mod create_response;
 pub(in crate::scaleway) mod deadline;
 mod http;
+mod http_bounded;
 mod image;
 mod image_model;
 mod image_source;

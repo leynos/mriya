@@ -40,12 +40,18 @@ impl Harness {
 }
 
 /// Builds an identity that expires at `expires_at` seconds.
-pub(super) fn identity_at(seed: u128, expires_at: u64) -> RunIdentity {
+///
+/// # Errors
+///
+/// Returns the identity error when the test expiry cannot be represented.
+pub(super) fn identity_at(
+    seed: u128,
+    expires_at: u64,
+) -> std::result::Result<RunIdentity, crate::scaleway::RunIdentityError> {
     RunIdentity::with_run_id(
         Uuid::from_u128(seed),
         UNIX_EPOCH + Duration::from_secs(expires_at),
     )
-    .expect("the test expiry is representable")
 }
 
 /// Scope covering the fake's project and zone.

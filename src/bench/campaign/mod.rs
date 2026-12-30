@@ -76,3 +76,5 @@ pub(crate) use scaleway_facts::{
 pub(crate) use scaleway_measure::{SharedObserver, attempt_deadline, current_directory};
 #[cfg(test)]
 pub(crate) use tree_pin::tree_pin;
+#[cfg(test)]
+pub(crate) mod test_repository;

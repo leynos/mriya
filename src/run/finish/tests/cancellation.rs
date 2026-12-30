@@ -4,8 +4,8 @@
 //! first stop status is preserved, a racing step failure stays visible, and a
 //! verified cleanup never hides an interruption.
 
-use super::{super::*, FakeError, cleanup_failure, ledger, observed};
-use crate::{cancel::CancelHandle, cleanup::CleanupReport};
+use super::{FakeError, cleanup_failure, ledger, observed};
+use crate::{cancel::CancelHandle, cleanup::CleanupReport, run::finish::*};
 
 #[test]
 fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {

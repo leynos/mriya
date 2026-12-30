@@ -96,6 +96,7 @@ mod cleanup_root_evidence;
 mod cleanup_root_flow;
 mod cleanup_root_presence;
 mod cleanup_root_resolution;
+mod cleanup_root_tag;
 
 mod reconcile_stopped;
 
@@ -149,6 +150,7 @@ mod create_root_cancel;
 mod create_stop_boot;
 
 mod production_tagging;
+mod production_tagging_edges;
 
 mod create_unproven;
 

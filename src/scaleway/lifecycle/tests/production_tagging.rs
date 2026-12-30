@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// Builds a fixed production identity for the tagging tests.
-fn identity() -> Result<RunIdentity> {
+pub(super) fn identity() -> Result<RunIdentity> {
     RunIdentity::with_run_id(
         Uuid::from_u128(0x181),
         UNIX_EPOCH + Duration::from_hours(500_000),
@@ -36,7 +36,7 @@ fn identity() -> Result<RunIdentity> {
 }
 
 /// Builds a backend pointed at `api` with the production identity installed.
-fn production_backend(api: &FakeApi, identity: &RunIdentity) -> ScalewayBackend {
+pub(super) fn production_backend(api: &FakeApi, identity: &RunIdentity) -> ScalewayBackend {
     let mut backend = backend_fixture();
     backend.instance_api_base = String::from(api.instance_base());
     backend.block_api_base = String::from(api.block_base());
@@ -44,7 +44,7 @@ fn production_backend(api: &FakeApi, identity: &RunIdentity) -> ScalewayBackend 
 }
 
 /// Seeds one detached Block Storage cache volume.
-fn seed_cache(api: &FakeApi, id: &str, tags: Vec<String>) {
+pub(super) fn seed_cache(api: &FakeApi, id: &str, tags: Vec<String>) {
     api.lock().block_volumes.insert(
         id.to_owned(),
         FakeVolume {
@@ -60,7 +60,7 @@ fn seed_cache(api: &FakeApi, id: &str, tags: Vec<String>) {
 }
 
 /// Builds a created server reporting two typed public addresses.
-fn server_with_addresses(addresses: Vec<CreatedPublicIp>) -> CreatedServer {
+pub(super) fn server_with_addresses(addresses: Vec<CreatedPublicIp>) -> CreatedServer {
     CreatedServer {
         id: String::from("srv-1"),
         zone: String::from(REQUEST_ZONE),
@@ -76,7 +76,7 @@ fn server_with_addresses(addresses: Vec<CreatedPublicIp>) -> CreatedServer {
 }
 
 /// Builds one public address report.
-fn reported_ip(id: &str, dynamic: Option<bool>) -> CreatedPublicIp {
+pub(super) fn reported_ip(id: &str, dynamic: Option<bool>) -> CreatedPublicIp {
     CreatedPublicIp {
         id: Some(id.to_owned()),
         address: Some(String::from("192.0.2.10")),
@@ -309,73 +309,5 @@ async fn a_stopped_run_skips_tagging_but_records_known_resources() -> Result<()>
             .any(|resource| resource.kind == "public ip" && resource.id == "ip-dyn"),
         "the dynamic address must be recorded for diagnostics: {known:?}"
     );
-    Ok(())
-}
-/// Scenario: an imperfect create response reports a dynamic address with no
-/// proven identifier.
-///
-/// Invariant: only addresses with a usable identifier and `dynamic = true`
-/// are tagged, and none is recorded as known when it cannot be addressed.
-#[rstest]
-#[tokio::test]
-async fn malformed_or_unproven_addresses_are_not_tagged() -> Result<()> {
-    let api = FakeApi::start().await?;
-    let identity = identity()?;
-    let backend = production_backend(&api, &identity);
-    let server = server_with_addresses(vec![
-        CreatedPublicIp {
-            id: None,
-            address: Some(String::from("192.0.2.12")),
-            dynamic: Some(true),
-        },
-        reported_ip("ip-unproven", None),
-    ]);
-
-    backend.tag_owned_public_ips(REQUEST_ZONE, &server).await?;
-
-    assert!(
-        api.lock().tag_updates.is_empty(),
-        "no PATCH may target unproven addresses"
-    );
-    Ok(())
-}
-
-/// Scenario: a production create's root and dynamic address are tagged while
-/// the server is still stopped.
-///
-/// Invariant: both `tag_created_resources` calls run and the cache volume
-/// remains untouched after a repeated tagging pass.
-#[rstest]
-#[tokio::test]
-async fn repeated_tagging_does_not_touch_the_cache() -> Result<()> {
-    let api = FakeApi::start().await?;
-    let identity = identity()?;
-    seed_cache(&api, "vol-cache", vec![String::from("shared-cache")]);
-    let backend = production_backend(&api, &identity);
-    let ledger = request_ledger();
-    let mut request = request();
-    request.volume_id = Some(String::from("vol-cache"));
-
-    let handle = backend.create(&request, &ledger).await?;
-    backend
-        .tag_created_resources(REQUEST_ZONE, &server_with_addresses(vec![]), None)
-        .await?;
-
-    let state = api.lock();
-    let cache = state
-        .block_volumes
-        .get("vol-cache")
-        .context("the shared cache must remain")?;
-    assert_eq!(cache.tags, vec![String::from("shared-cache")]);
-    assert!(
-        state
-            .tag_updates
-            .iter()
-            .all(|update| !update.path.ends_with("/volumes/vol-cache")),
-        "the cache must never receive a production PATCH: {:?}",
-        state.tag_updates
-    );
-    drop(state);
-    let _ = handle;
     Ok(())
 }

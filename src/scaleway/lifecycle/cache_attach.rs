@@ -96,6 +96,12 @@ impl ScalewayBackend {
         .map_err(fail)?;
         super::cache_family::ensure_family_matches(cache_volume_id, required_family, proven_family)
             .map_err(fail)?;
+        // A signal or deadline recorded during the family read must not start
+        // a new attachment mutation. The caller checks the stop again after
+        // this returns and tears down the server.
+        if self.work_stopped_reason().is_some() {
+            return Ok(());
+        }
         let recorded_family = super::records::record_configured_cache(
             cache_volume_id,
             &request.zone,

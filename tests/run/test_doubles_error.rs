@@ -12,6 +12,9 @@ pub enum ScriptedBackendError {
     /// Raised when the scripted backend is instructed to fail readiness.
     #[error("wait failure")]
     Wait,
+    /// Raised when the scripted backend is instructed to fail creation.
+    #[error("create failure")]
+    Create,
     /// Raised if a run test ever asks the backend to create a volume.
     #[error("scripted backend does not create volumes")]
     VolumeUnsupported,

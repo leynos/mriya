@@ -5,7 +5,7 @@ use std::{ffi::OsString, time::Instant};
 use super::{
     command::CommandRunner,
     destination::CommandOutput,
-    process::{run_streaming, run_streaming_controlled},
+    process::{StreamingRequest, run_streaming, run_streaming_controlled, run_streaming_tracked},
 };
 use crate::sync::SyncError;
 
@@ -55,6 +55,22 @@ impl CommandRunner for StreamingCommandRunner {
         control: &crate::run_control::RunControl,
     ) -> Result<CommandOutput, SyncError> {
         run_streaming_controlled(command, self.scope, control)
+    }
+
+    fn run_until_tracked(
+        &self,
+        call: &super::TrackedCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_tracked(
+            StreamingRequest {
+                program: call.program,
+                args: call.args,
+                deadline: Some(call.deadline),
+                scope: self.scope,
+            },
+            Some(control),
+        )
     }
 }
 
@@ -109,5 +125,21 @@ impl CommandRunner for DeadlineCommandRunner {
             deadline: Some(bound),
         };
         run_streaming_controlled(&bounded, None, control)
+    }
+
+    fn run_until_tracked(
+        &self,
+        call: &super::TrackedCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_tracked(
+            StreamingRequest {
+                program: call.program,
+                args: call.args,
+                deadline: Some(self.deadline.min(call.deadline)),
+                scope: None,
+            },
+            Some(control),
+        )
     }
 }

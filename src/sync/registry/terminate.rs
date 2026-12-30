@@ -18,7 +18,9 @@ use super::{
     super::types::{StopOutcome, process_kill_tree},
     LeaderRelease,
     RegisteredChild,
-    mark_identity_lost,
+    lock_registry,
+    prune_retained_children,
+    reap::mark_identity_lost,
 };
 
 /// Stops `entry`'s child, and its whole process group when it leads one.
@@ -107,4 +109,62 @@ fn apply_stop(
         entry.stop_note = Some(outcome.note);
     }
     entry.stop_note.clone().unwrap_or_default()
+}
+
+/// Terminates the registered child `id`, if it is still registered.
+///
+/// Returns the cleanup note for any earlier termination of the same child, or
+/// an empty string when the registration is gone or was never terminated. The
+/// caller uses this to compose the result after cancellation swept the child:
+/// the note belongs to the run even when a signal path produced it.
+pub(in crate::sync) fn terminate_registered_child(id: u64) -> String {
+    let mut registry = lock_registry();
+    let note = registry
+        .children
+        .iter_mut()
+        .find(|entry| entry.id == id)
+        .map_or_else(String::new, terminate);
+    prune_retained_children(&mut registry);
+    note
+}
+
+/// Terminates the pinned registered child `id` for a repeated signal.
+///
+/// Returns `false` when no registration with `id` is present or the entry
+/// carries no spawn-time pin, so an unpinned child is refused rather than
+/// signalled by its numeric process-group ID.
+pub(crate) fn terminate_pinned_child(id: u64) -> bool {
+    let mut registry = lock_registry();
+    let Some(entry) = registry.children.iter_mut().find(|entry| entry.id == id) else {
+        return false;
+    };
+    if entry.pin.is_none() {
+        return false;
+    }
+    drop(terminate(entry));
+    prune_retained_children(&mut registry);
+    true
+}
+
+/// Reports whether cancellation was requested for `scope`.
+///
+/// Streaming runners consult this while draining a child's inherited output
+/// pipes: once the scope is cancelled, a descendant that still holds a pipe
+/// must not keep the caller inside the drain forever.
+pub(in crate::sync) fn scope_cancelled(scope: Option<u64>) -> bool {
+    lock_registry().cancelled_scopes.contains(&scope)
+}
+
+/// Reports whether `scope` has a registered child whose leader exit has been
+/// observed.
+///
+/// Tests use this to synchronize cancellation with the exited-leader branch:
+/// the marker a descendant writes proves it started, while this query proves
+/// the registry has observed the leader exit.
+#[cfg(test)]
+pub(in crate::sync) fn scope_has_exited_child(scope: Option<u64>) -> bool {
+    lock_registry()
+        .children
+        .iter()
+        .any(|entry| entry.scope == scope && entry.exited)
 }

@@ -37,6 +37,21 @@ impl ScalewayBackend {
         Ok(instance.map(|server| server.snapshot_ref()))
     }
 
+    /// Fetches one provider snapshot within `deadline`.
+    ///
+    /// Readiness passes supply their own cutoff so a provider read or
+    /// pagination cannot outlast the readiness budget. Returns `None` when the
+    /// deadline closed before a complete listing was observed.
+    pub(in crate::scaleway) async fn fetch_instance_before(
+        &self,
+        handle: &InstanceHandle,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<InstanceSnapshot>, ScalewayBackendError> {
+        let instance = self.list_instance_before(handle, deadline).await?;
+
+        Ok(instance.map(|server| server.snapshot_ref()))
+    }
+
     /// Polls the provider until the instance is running with a public IP.
     ///
     /// For example, a running snapshot with an invalid or missing address

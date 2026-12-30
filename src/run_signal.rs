@@ -8,7 +8,14 @@
 //! cancelled by the first signal; a second signal during teardown may force
 //! the process to exit.
 
-use std::{fmt::Write as _, io::Write as _};
+use std::{fmt::Write as _, io::Write as _, sync::mpsc, thread, time::Duration};
+
+/// Fixed limit for the best-effort forced-exit diagnostic write.
+///
+/// The supervisor must exit with the first stop status even when another
+/// thread holds the stderr lock on a full pipe, so the diagnostic is written
+/// on a helper thread and never waited on past this limit.
+const FORCED_EXIT_REPORT_LIMIT: Duration = Duration::from_millis(250);
 
 use tokio::task::JoinHandle;
 
@@ -225,144 +232,35 @@ pub fn format_forced_exit(first: StopReason, control: &RunControl) -> String {
     summary
 }
 
-/// Reports `summary` to standard error, ignoring a closed stream.
+/// Reports `summary` to standard error with a fixed time limit.
+///
+/// The write runs on a helper thread so a forwarding thread holding the stderr
+/// lock on a stalled pipe cannot stop the supervisor from exiting. The call
+/// returns once the write finishes or the fixed limit passes, whichever comes
+/// first; the supervisor then exits with the first stop status regardless of
+/// whether the diagnostic was written.
 ///
 /// # Parameters
 ///
 /// - `summary`: diagnostic text written to standard error.
 pub fn report_forced_exit(summary: &str) {
-    let mut stderr = std::io::stderr().lock();
-    let _written = stderr.write_all(summary.as_bytes());
-    let _flushed = stderr.flush();
+    let message = summary.to_owned();
+    let (sender, receiver) = mpsc::channel();
+    let _spawned = thread::Builder::new()
+        .name(String::from("mriya-forced-exit"))
+        .spawn(move || {
+            let mut stderr = std::io::stderr().lock();
+            let _written = stderr.write_all(message.as_bytes());
+            let _flushed = stderr.flush();
+            let _sent = sender.send(());
+        });
+    let _waited = receiver.recv_timeout(FORCED_EXIT_REPORT_LIMIT);
 }
 
 #[cfg(test)]
-mod tests {
-    //! Unit tests for the supervisor's first-signal and forced-exit rules.
-
-    use super::*;
-
-    /// A first signal records the stop reason without forcing an exit.
-    #[test]
-    fn first_signal_records_and_continues() {
-        let control = RunControl::new();
-
-        let action = handle_signal(&control, SignalEvent::Interrupt);
-
-        assert_eq!(
-            action,
-            SupervisorAction::Record(StopReason::Interrupted),
-            "the first signal must only record the reason"
-        );
-        assert_eq!(control.stop_reason(), Some(StopReason::Interrupted));
-    }
-
-    /// A second signal forces exit with the first stop reason's status.
-    #[test]
-    fn second_signal_forces_exit_with_the_first_status() {
-        let control = RunControl::new();
-        let _first = handle_signal(&control, SignalEvent::Terminate);
-
-        let action = handle_signal(&control, SignalEvent::Interrupt);
-
-        match action {
-            SupervisorAction::ForceExit {
-                reason,
-                summary,
-                status,
-            } => {
-                assert_eq!(reason, StopReason::Terminated);
-                assert_eq!(status, 143);
-                assert!(summary.contains("terminated by SIGTERM"), "{summary}");
-            }
-            other @ SupervisorAction::Record(_) => {
-                panic!("expected a forced exit, got {other:?}")
-            }
-        }
-    }
-
-    /// The forced-exit summary names the first reason and inventory.
-    #[test]
-    fn forced_exit_summary_reports_the_first_reason_and_inventory() {
-        let control = RunControl::new();
-        control.set_run_context("mriya-run-1", "project", "zone");
-        control.record_resource("instance", "srv-1");
-        let _recorded = control.request_stop(StopReason::Terminated);
-
-        let summary = format_forced_exit(StopReason::Terminated, &control);
-
-        assert!(summary.contains("terminated by SIGTERM"), "{summary}");
-        assert!(summary.contains("mriya-run-1"), "{summary}");
-        assert!(summary.contains("instance srv-1"), "{summary}");
-    }
-
-    /// The forced-exit status is the first stop reason's status.
-    #[test]
-    fn forced_exit_uses_the_first_stop_status() {
-        for (reason, expected) in [
-            (StopReason::Interrupted, 130),
-            (StopReason::Terminated, 143),
-            (StopReason::TimedOut, 124),
-        ] {
-            assert_eq!(reason.exit_status(), expected);
-        }
-    }
-}
+#[path = "run_signal_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod supervisor_tests {
-    //! Tests for supervisor lifecycle, reporting, and registration.
-
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    use super::*;
-
-    #[test]
-    fn a_no_op_handle_stops_and_waits_without_a_task() {
-        let supervisor = SignalSupervisor { task: None };
-        supervisor.stop();
-    }
-
-    #[tokio::test]
-    async fn a_no_op_handle_waits_and_returns() {
-        let supervisor = SignalSupervisor { task: None };
-        supervisor.wait().await;
-    }
-
-    #[tokio::test]
-    async fn stopping_a_running_supervisor_aborts_its_task() {
-        let supervisor = SignalSupervisor {
-            task: Some(tokio::spawn(std::future::pending::<()>())),
-        };
-        supervisor.stop();
-    }
-
-    #[tokio::test]
-    async fn waiting_for_a_running_supervisor_joins_its_task() {
-        let supervisor = SignalSupervisor {
-            task: Some(tokio::spawn(async {})),
-        };
-        supervisor.wait().await;
-    }
-
-    #[tokio::test]
-    async fn spawning_a_supervisor_registers_handlers_and_can_stop() {
-        let control = RunControl::new();
-        let reported = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&reported);
-        let supervisor = spawn_signal_supervisor(control, move |_summary| {
-            let _ = counter.fetch_add(1, Ordering::SeqCst);
-        })
-        .expect("signal handlers should register");
-        supervisor.stop();
-        assert_eq!(reported.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn reporting_a_forced_exit_summary_writes_without_panicking() {
-        report_forced_exit("mriya run: second signal received\n");
-    }
-}
+#[path = "run_signal_supervisor_tests.rs"]
+mod supervisor_tests;

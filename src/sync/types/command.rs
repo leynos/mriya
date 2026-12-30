@@ -15,6 +15,16 @@ pub struct ControlledCommand<'a> {
     pub deadline: Option<Instant>,
 }
 
+/// One command and its absolute deadline for a tracked teardown run.
+pub struct TrackedCommand<'a> {
+    /// Program to execute.
+    pub program: &'a str,
+    /// Arguments passed to the program.
+    pub args: &'a [OsString],
+    /// Absolute deadline bounding the call.
+    pub deadline: Instant,
+}
+
 /// Abstraction over command execution to support fakes in tests.
 pub trait CommandRunner {
     /// Runs `program` with the given arguments, capturing stdout and stderr.
@@ -88,5 +98,36 @@ pub trait CommandRunner {
             || self.run(command.program, command.args),
             |limit| self.run_until(command.program, command.args, limit),
         )
+    }
+
+    /// Runs `program` boundedly, publishing the child for forced exit.
+    ///
+    /// The control is used only to publish the active child registration so a
+    /// repeated signal can terminate the pinned process group. Its recorded
+    /// stop never cancels the call, which preserves the immunity of teardown
+    /// commands to the first signal while a second signal may force exit.
+    ///
+    /// # Parameters
+    ///
+    /// - `call`: program, arguments, and absolute deadline bounding the call.
+    /// - `control`: shared control whose active registration tracks the child.
+    ///
+    /// # Returns
+    ///
+    /// The captured [`CommandOutput`] when the command finishes before
+    /// `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::DeadlineExceeded`] when the child is stopped at
+    /// the deadline, or [`SyncError::Spawn`] when it cannot be started. The
+    /// default delegates to [`CommandRunner::run_until`] for runners that do
+    /// not track active children.
+    fn run_until_tracked(
+        &self,
+        call: &TrackedCommand<'_>,
+        _control: &RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        self.run_until(call.program, call.args, call.deadline)
     }
 }

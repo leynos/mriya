@@ -2,6 +2,8 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
+use anyhow::ensure;
+use rstest::rstest;
 use uuid::Uuid;
 
 use super::{
@@ -16,22 +18,32 @@ use super::{
 };
 
 /// Builds the fixed identity the tests round-trip.
-fn identity() -> RunIdentity {
+#[rstest::fixture]
+fn identity() -> Result<RunIdentity, RunIdentityError> {
     RunIdentity::with_run_id(
-        Uuid::parse_str("00000000-0000-4000-8000-000000000001").expect("uuid"),
+        Uuid::parse_str("00000000-0000-4000-8000-000000000001")
+            .map_err(|error| RunIdentityError::InvalidTag(error.to_string()))?,
         UNIX_EPOCH + Duration::from_secs(1_700_000_000),
     )
-    .expect("identity")
 }
 
-#[test]
-fn tags_round_trip_through_the_parser() {
-    let identity = identity();
+#[rstest]
+fn tags_round_trip_through_the_parser(
+    #[from(identity)] identity_result: Result<RunIdentity, RunIdentityError>,
+) -> anyhow::Result<()> {
+    let identity = identity_result?;
     let parsed = parse_production_tags(&identity.tags())
         .expect("valid tags")
         .expect("present");
-    assert_eq!(parsed.run_tag, identity.run_tag());
-    assert_eq!(parsed.expires_at_epoch_secs, 1_700_000_000);
+    ensure!(
+        parsed.run_tag == identity.run_tag(),
+        "run tag must round-trip"
+    );
+    ensure!(
+        parsed.expires_at_epoch_secs == 1_700_000_000,
+        "expiry must round-trip"
+    );
+    Ok(())
 }
 
 #[test]
@@ -42,37 +54,50 @@ fn untagged_resources_return_none() {
     );
 }
 
-#[test]
-fn malformed_and_incomplete_tag_sets_are_rejected() {
-    let identity = identity();
-    assert_eq!(
-        parse_production_tags(&[identity.expiry_tag()]),
-        Err(TagRejection::MissingRunTag)
+#[rstest]
+fn malformed_and_incomplete_tag_sets_are_rejected(
+    #[from(identity)] identity_result: Result<RunIdentity, RunIdentityError>,
+) -> anyhow::Result<()> {
+    let identity = identity_result?;
+    ensure!(
+        parse_production_tags(&[identity.expiry_tag()]) == Err(TagRejection::MissingRunTag),
+        "a lone expiry tag must be rejected"
     );
-    assert_eq!(
-        parse_production_tags(&[identity.run_tag().to_owned()]),
-        Err(TagRejection::MissingExpiryTag)
+    ensure!(
+        parse_production_tags(&[identity.run_tag().to_owned()])
+            == Err(TagRejection::MissingExpiryTag),
+        "a lone run tag must be rejected"
     );
-    assert!(matches!(
-        parse_production_tags(&[String::from("mriya-run-not-a-uuid"), identity.expiry_tag()]),
-        Err(TagRejection::Malformed(_))
-    ));
-    assert!(matches!(
-        parse_production_tags(&[
-            identity.run_tag().to_owned(),
-            identity.run_tag().to_owned(),
-            identity.expiry_tag(),
-        ]),
-        Err(TagRejection::Ambiguous)
-    ));
+    ensure!(
+        matches!(
+            parse_production_tags(&[String::from("mriya-run-not-a-uuid"), identity.expiry_tag()]),
+            Err(TagRejection::Malformed(_))
+        ),
+        "a malformed run tag must be rejected"
+    );
+    ensure!(
+        matches!(
+            parse_production_tags(&[
+                identity.run_tag().to_owned(),
+                identity.run_tag().to_owned(),
+                identity.expiry_tag(),
+            ]),
+            Err(TagRejection::Ambiguous)
+        ),
+        "duplicate run tags must be rejected"
+    );
+    Ok(())
 }
 
-#[test]
-fn expiry_and_grace_are_both_required_before_sweeping() {
-    let identity = identity();
-    assert!(!identity.is_sweepable_at(1_700_000_000, EXPIRY_SWEEP_GRACE));
-    assert!(!identity.is_sweepable_at(1_700_000_119, EXPIRY_SWEEP_GRACE));
-    assert!(identity.is_sweepable_at(1_700_000_120, EXPIRY_SWEEP_GRACE));
+#[rstest]
+fn expiry_and_grace_are_both_required_before_sweeping(
+    #[from(identity)] identity_result: Result<RunIdentity, RunIdentityError>,
+) -> anyhow::Result<()> {
+    let identity = identity_result?;
+    ensure!(!identity.is_sweepable_at(1_700_000_000, EXPIRY_SWEEP_GRACE));
+    ensure!(!identity.is_sweepable_at(1_700_000_119, EXPIRY_SWEEP_GRACE));
+    ensure!(identity.is_sweepable_at(1_700_000_120, EXPIRY_SWEEP_GRACE));
+    Ok(())
 }
 
 #[test]
@@ -103,20 +128,23 @@ fn identity_error_and_tag_rejection_display_their_reason() {
     }
 }
 
-#[test]
-fn identity_display_and_parsed_form_match_the_tags() {
-    let identity = identity();
-    assert_eq!(identity.to_string(), identity.run_tag());
-    assert_eq!(
-        identity.parsed(),
-        ParsedRunIdentity {
-            run_tag: identity.run_tag().to_owned(),
-            expires_at_epoch_secs: identity.expires_at_epoch_secs(),
-        }
+#[rstest]
+fn identity_display_and_parsed_form_match_the_tags(
+    #[from(identity)] identity_result: Result<RunIdentity, RunIdentityError>,
+) -> anyhow::Result<()> {
+    let identity = identity_result?;
+    ensure!(identity.to_string() == identity.run_tag());
+    ensure!(
+        identity.parsed()
+            == ParsedRunIdentity {
+                run_tag: identity.run_tag().to_owned(),
+                expires_at_epoch_secs: identity.expires_at_epoch_secs(),
+            }
     );
     let parsed = identity.parsed();
-    assert!(!parsed.is_expired_at(1_700_000_000, EXPIRY_SWEEP_GRACE));
-    assert!(parsed.is_expired_at(1_700_000_120, EXPIRY_SWEEP_GRACE));
+    ensure!(!parsed.is_expired_at(1_700_000_000, EXPIRY_SWEEP_GRACE));
+    ensure!(parsed.is_expired_at(1_700_000_120, EXPIRY_SWEEP_GRACE));
+    Ok(())
 }
 
 #[test]
@@ -140,48 +168,48 @@ fn generated_identities_are_unique_and_timeout_based() {
     );
 }
 
-#[test]
-fn invalid_times_and_tags_are_rejected() {
+#[rstest]
+fn invalid_times_and_tags_are_rejected(
+    #[from(identity)] identity_result: Result<RunIdentity, RunIdentityError>,
+) -> anyhow::Result<()> {
     let before_epoch = UNIX_EPOCH
         .checked_sub(Duration::from_secs(1))
         .expect("the pre-epoch instant is representable");
-    assert_eq!(
-        RunIdentity::with_run_id(Uuid::nil(), before_epoch),
-        Err(RunIdentityError::ExpiryUnrepresentable)
+    ensure!(
+        RunIdentity::with_run_id(Uuid::nil(), before_epoch)
+            == Err(RunIdentityError::ExpiryUnrepresentable)
     );
 
-    let identity = identity();
-    let from_tags =
-        RunIdentity::from_tags(identity.run_tag(), 123).expect("the exact run tag is valid");
-    assert_eq!(from_tags.expires_at_epoch_secs(), 123);
-    assert_eq!(
-        RunIdentity::from_tags("mriya-run-short", 123),
-        Err(RunIdentityError::InvalidTag(String::from(
-            "mriya-run-short"
-        )))
+    let identity = identity_result?;
+    let from_tags = RunIdentity::from_tags(identity.run_tag(), 123)?;
+    ensure!(from_tags.expires_at_epoch_secs() == 123);
+    ensure!(
+        RunIdentity::from_tags("mriya-run-short", 123)
+            == Err(RunIdentityError::InvalidTag(String::from(
+                "mriya-run-short"
+            )))
     );
+    Ok(())
 }
 
-#[test]
-fn tag_helpers_reject_malformed_expiry_and_accept_only_hex_run_tags() {
-    let identity = identity();
-    assert!(is_valid_run_tag(identity.run_tag()));
-    assert!(!is_valid_run_tag("mriya-run-short"));
-    assert!(!is_valid_run_tag(
+#[rstest]
+fn tag_helpers_reject_malformed_expiry_and_accept_only_hex_run_tags(
+    #[from(identity)] identity_result: Result<RunIdentity, RunIdentityError>,
+) -> anyhow::Result<()> {
+    let identity = identity_result?;
+    ensure!(is_valid_run_tag(identity.run_tag()));
+    ensure!(!is_valid_run_tag("mriya-run-short"));
+    ensure!(!is_valid_run_tag(
         "mriya-run-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
     ));
-    assert_eq!(
-        parse_expiry_tag(&identity.expiry_tag()),
-        Some(1_700_000_000)
-    );
-    assert_eq!(parse_expiry_tag("mriya-expires-nope"), None);
-    assert_eq!(parse_expiry_tag("other"), None);
-
-    assert_eq!(
+    ensure!(parse_expiry_tag(&identity.expiry_tag()) == Some(1_700_000_000));
+    ensure!(parse_expiry_tag("mriya-expires-nope").is_none());
+    ensure!(parse_expiry_tag("other").is_none());
+    ensure!(
         parse_production_tags(&[
             identity.run_tag().to_owned(),
             String::from("mriya-expires-nope"),
-        ]),
-        Err(TagRejection::Malformed(String::from("mriya-expires-nope")))
+        ]) == Err(TagRejection::Malformed(String::from("mriya-expires-nope")))
     );
+    Ok(())
 }

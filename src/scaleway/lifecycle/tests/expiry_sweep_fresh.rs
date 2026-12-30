@@ -19,7 +19,9 @@ use super::{
 use crate::scaleway::{ExpirySweepScope, RunIdentity, sweep_expired_runs};
 
 /// Builds an identity that is past its sweep grace at `NOW`.
-pub(super) fn expired(seed: u128) -> RunIdentity { identity_at(seed, 100) }
+pub(super) fn expired(seed: u128) -> Result<RunIdentity> {
+    identity_at(seed, 100).map_err(Into::into)
+}
 
 #[rstest]
 #[tokio::test]
@@ -91,8 +93,8 @@ async fn listing_failures_are_recorded_as_causes_for_each_family() {
 #[tokio::test]
 async fn a_third_conflicting_resource_is_ignored_once_the_run_is_blocked() -> Result<()> {
     let harness = Harness::new().await?;
-    let first = expired(21);
-    let second = identity_at(21, 150);
+    let first = expired(21)?;
+    let second = identity_at(21, 150)?;
     seed_run(
         &harness.api,
         SeedRun {

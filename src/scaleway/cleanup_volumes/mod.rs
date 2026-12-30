@@ -187,6 +187,10 @@ async fn delete_and_verify_volume<P: CleanupProvider>(
     if !delete_succeeded(deleted, resource, acc) {
         return;
     }
+    if acc.deadline_expired() {
+        acc.budget_expired(resource.clone());
+        return;
+    }
     verify_volume_absent(provider, resource, acc).await;
 }
 

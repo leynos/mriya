@@ -14,7 +14,7 @@ use std::{
         Arc,
         Mutex,
         PoisonError,
-        atomic::{AtomicU8, AtomicU32, Ordering},
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -40,8 +40,12 @@ struct Inner {
     deadline: Option<Instant>,
     /// Broadcasts the first stop reason to asynchronous waiters.
     notify: watch::Sender<Option<StopReason>>,
-    /// Process-group ID of the currently running local child, if any.
-    active_group: AtomicU32,
+    /// Registration id of the currently running local child, if any.
+    ///
+    /// The id names a registry entry that owns the spawn-time leader pin, so a
+    /// repeated signal terminates through that pin rather than a reusable
+    /// numeric process-group ID. Zero means no active child.
+    active_child: AtomicU64,
     /// Run tag, project, zone, and known resources for diagnostics.
     inventory: Mutex<RunInventory>,
 }
@@ -97,7 +101,7 @@ impl RunControl {
                 signals: AtomicU32::new(0),
                 deadline,
                 notify,
-                active_group: AtomicU32::new(0),
+                active_child: AtomicU64::new(0),
                 inventory: Mutex::new(RunInventory::default()),
             }),
         }
@@ -333,51 +337,57 @@ impl RunControl {
     /// Returns a mutable snapshot of the inventory.
     fn inventory_mut(&self) -> std::sync::MutexGuard<'_, RunInventory> { self.inventory() }
 
-    /// Registers `pgid` as the active local child process group.
+    /// Registers a pinned child registration as the active local command.
+    ///
+    /// The registry entry identified by `id` owns the spawn-time leader pin,
+    /// so a repeated signal terminates the child and its process group via
+    /// that pin and never falls back to a numeric process-group ID.
     ///
     /// # Parameters
     ///
-    /// - `pgid`: process-group identifier of the running child.
-    pub fn register_active_group(&self, pgid: u32) {
-        self.inner.active_group.store(pgid, Ordering::Release);
+    /// - `id`: registration identifier returned when the child was registered.
+    pub fn register_active_group(&self, id: u64) {
+        self.inner.active_child.store(id, Ordering::Release);
     }
 
-    /// Clears the active group when it is still `pgid`.
-    ///
-    /// # Parameters
-    ///
-    /// - `pgid`: process-group identifier that has finished running.
-    pub fn clear_active_group(&self, pgid: u32) {
-        let _swapped =
-            self.inner
-                .active_group
-                .compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire);
-    }
-
-    /// Makes one bounded attempt to stop the active local process group.
-    ///
-    /// On non-Unix targets no process group exists, so this returns `false`.
+    /// Reports whether an active local child registration is published.
     ///
     /// # Returns
     ///
-    /// `true` when a group was signalled.
+    /// `true` when a registered child is currently the active local group.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn has_active_group(&self) -> bool {
+        self.inner.active_child.load(Ordering::Acquire) != 0
+    }
+
+    /// Clears the active registration when it is still `id`.
+    ///
+    /// Call this in the same step that reaps the registered leader and
+    /// releases the registration, so a stale id is never signalled after the
+    /// registration is gone.
+    ///
+    /// # Parameters
+    ///
+    /// - `id`: registration identifier that has been reaped and released.
+    pub fn clear_active_group(&self, id: u64) {
+        let _swapped =
+            self.inner
+                .active_child
+                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    /// Makes one bounded attempt to stop the active local child through its
+    /// spawn-time pin.
+    ///
+    /// # Returns
+    ///
+    /// `true` when an active registration was present and terminated through
+    /// the pin, `false` when no child is registered or the registry refused
+    /// because the child carried no pin.
     #[must_use]
     pub fn stop_active_group(&self) -> bool {
-        let pgid = self.inner.active_group.load(Ordering::Acquire);
-        stop_group(pgid)
+        let id = self.inner.active_child.load(Ordering::Acquire);
+        id != 0 && crate::sync::registry::terminate_pinned_child(id)
     }
 }
-
-/// Sends a non-fatal stop request to the process group `pgid`.
-#[cfg(unix)]
-fn stop_group(pgid: u32) -> bool {
-    use mriya_process_group::{SignallableGroup, send_group_kill};
-
-    let Some(group) = SignallableGroup::new(pgid) else {
-        return false;
-    };
-    send_group_kill(group).is_ok()
-}
-
-#[cfg(not(unix))]
-const fn stop_group(_pgid: u32) -> bool { false }

@@ -15,7 +15,7 @@ use crate::{ownership::ResourceRef, scaleway::sweep_expired_runs};
 async fn a_hidden_server_get_is_treated_as_gone() -> Result<()> {
     let harness = Harness::new().await?;
     harness.api.configure(|knobs| knobs.hide_server_get = true);
-    let identity = expired(33);
+    let identity = expired(33)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -39,7 +39,7 @@ async fn a_hidden_server_get_is_treated_as_gone() -> Result<()> {
 async fn missing_attached_address_read_keeps_the_server_clean() -> Result<()> {
     let harness = Harness::new().await?;
     harness.api.configure(|knobs| knobs.hide_get_ip = true);
-    let identity = expired(34);
+    let identity = expired(34)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -67,7 +67,7 @@ async fn missing_attached_address_read_keeps_the_server_clean() -> Result<()> {
 async fn a_failed_attached_address_read_retains_the_server() -> Result<()> {
     let harness = Harness::new().await?;
     harness.api.configure(|knobs| knobs.fail_get_ip = true);
-    let identity = expired(35);
+    let identity = expired(35)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -101,7 +101,7 @@ async fn a_failed_attached_address_read_retains_the_server() -> Result<()> {
 #[tokio::test]
 async fn a_mismatched_attached_address_retains_the_server() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(36);
+    let identity = expired(36)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -129,6 +129,14 @@ async fn a_mismatched_attached_address_retains_the_server() -> Result<()> {
             .contains("no longer matches the server scope")),
         "{report:?}"
     );
+    assert!(
+        harness
+            .api
+            .server_ids()
+            .contains(&String::from("srv-ip-stale")),
+        "the server with a mismatched address must remain: {:?}",
+        harness.api.server_ids()
+    );
     Ok(())
 }
 
@@ -136,7 +144,7 @@ async fn a_mismatched_attached_address_retains_the_server() -> Result<()> {
 #[tokio::test]
 async fn a_blank_attached_volume_type_resolves_its_family() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(37);
+    let identity = expired(37)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -181,7 +189,7 @@ async fn a_blank_attached_volume_type_that_cannot_be_resolved_retains_the_server
     harness
         .api
         .configure(|knobs| knobs.fail_get_instance_volume = true);
-    let identity = expired(38);
+    let identity = expired(38)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -225,7 +233,7 @@ async fn a_block_volume_read_failure_is_recorded() -> Result<()> {
     harness
         .api
         .configure(|knobs| knobs.fail_get_block_volume = true);
-    let identity = expired(39);
+    let identity = expired(39)?;
     {
         let mut locked = harness.api.lock();
         locked.block_volumes.insert(
@@ -259,7 +267,7 @@ async fn a_block_volume_read_failure_is_recorded() -> Result<()> {
 async fn a_hidden_block_volume_read_is_treated_as_gone() -> Result<()> {
     let harness = Harness::new().await?;
     harness.api.configure(|knobs| knobs.hide_block_get = true);
-    let identity = expired(40);
+    let identity = expired(40)?;
     {
         let mut locked = harness.api.lock();
         locked.block_volumes.insert(
@@ -290,7 +298,7 @@ async fn an_instance_volume_read_failure_is_recorded() -> Result<()> {
     harness
         .api
         .configure(|knobs| knobs.fail_get_instance_volume = true);
-    let identity = expired(41);
+    let identity = expired(41)?;
     {
         let mut locked = harness.api.lock();
         locked.instance_volumes.insert(
@@ -324,7 +332,7 @@ async fn an_instance_volume_read_failure_is_recorded() -> Result<()> {
 async fn a_public_ip_read_failure_is_recorded() -> Result<()> {
     let harness = Harness::new().await?;
     harness.api.configure(|knobs| knobs.fail_get_ip = true);
-    let identity = expired(42);
+    let identity = expired(42)?;
     {
         let mut locked = harness.api.lock();
         let ip = address("ip-read-fails", "proj", identity.tags());

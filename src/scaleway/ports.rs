@@ -147,6 +147,13 @@ pub(in crate::scaleway) trait ProviderWrites: Sync {
         snapshot: &InstanceSnapshot,
         project_id: &str,
     ) -> Result<(), ScalewayBackendError>;
+
+    /// Tags owned volume `resource` with the installed production identity.
+    ///
+    /// Cleanup uses this so an owned root that never received its production
+    /// tags during create carries them before its server may be deleted.
+    /// Returns `Ok(())` when no production identity is installed.
+    async fn tag_owned_volume(&self, resource: &ResourceRef) -> Result<(), ScalewayBackendError>;
 }
 
 impl ProviderReads for ScalewayBackend {
@@ -283,5 +290,33 @@ impl ProviderWrites for ScalewayBackend {
         project_id: &str,
     ) -> Result<(), ScalewayBackendError> {
         Self::power_off_if_needed(self, zone, snapshot, project_id).await
+    }
+
+    async fn tag_owned_volume(&self, resource: &ResourceRef) -> Result<(), ScalewayBackendError> {
+        let Some(identity) = self.run_identity() else {
+            return Ok(());
+        };
+        let tags = identity.tags();
+        let zone = resource.zone();
+        let id = resource.id();
+        match resource.storage_family().or_else(|| {
+            Some(match resource.kind() {
+                crate::ownership::ResourceKind::BlockVolume => {
+                    crate::ownership::StorageFamily::Block
+                }
+                crate::ownership::ResourceKind::InstanceVolume => {
+                    crate::ownership::StorageFamily::Instance
+                }
+                _ => return None,
+            })
+        }) {
+            Some(crate::ownership::StorageFamily::Block) => {
+                self.tag_block_volume(zone, id, &tags).await
+            }
+            Some(crate::ownership::StorageFamily::Instance) => {
+                self.tag_instance_volume(zone, id, &tags).await
+            }
+            None => Ok(()),
+        }
     }
 }

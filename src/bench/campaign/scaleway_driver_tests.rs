@@ -88,7 +88,7 @@ fn the_debug_output_names_the_zone_and_product() {
 }
 
 /// Writes an executable `scw` stand-in and returns its temporary directory and path.
-fn scw_script(body: &str) -> (tempfile::TempDir, String) {
+fn scw_script(body: &str) -> (tempfile::TempDir, Dir, String) {
     let temporary = tempfile::TempDir::new().expect("temporary directory");
     let root = camino::Utf8PathBuf::from_path_buf(temporary.path().to_path_buf())
         .expect("temporary path is UTF-8");
@@ -98,12 +98,12 @@ fn scw_script(body: &str) -> (tempfile::TempDir, String) {
     directory
         .set_permissions("scw", cap_std::fs::Permissions::from_mode(0o755))
         .expect("script is executable");
-    (temporary, root.join("scw").into_string())
+    (temporary, directory, root.join("scw").into_string())
 }
 
 /// Builds a driver using `body` as its `scw` binary.
 pub(super) fn driver_with_scw(body: &str) -> (tempfile::TempDir, ScalewayDriver) {
-    let (temporary, path) = scw_script(body);
+    let (temporary, _, path) = scw_script(body);
     let mut driver = test_driver();
     driver.scw_bin = path;
     (temporary, driver)
@@ -113,6 +113,28 @@ pub(super) const CLEAN_SWEEP_SCRIPT: &str = r#"#!/bin/sh
 case "$*" in
   *"server list"*) printf '{"servers":[]}' ;;
   *"volume list"*) printf '{"volumes":[]}' ;;
+  *) printf '[]' ;;
+esac
+"#;
+
+/// Sweep script reporting one campaign-tagged server, one tagged retained
+/// volume, and one tagged disposable volume, while recording every invocation
+/// it receives in its own directory's `sweep-calls.log` file.
+///
+/// Deletions drop the matching item from later listings so the janitor's
+/// final verification observes a clean project.
+pub(super) const SWEEP_EXCLUSION_SCRIPT: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/sweep-calls.log"
+case "$*" in
+  *"instance server list"*)
+    if [ -f "$dir/srv-deleted" ]; then printf '{"servers":[]}' ; else printf '{"servers":[{"id":"srv-1","zone":"fr-par-1","tags":["mriya-test-run-campaign"],"volumes":{}}]}' ; fi ;;
+  *"block volume list"*)
+    if [ -f "$dir/vol-deleted" ]; then printf '{"volumes":[{"id":"vol-keep","zone":"fr-par-1","type":"l_ssd","tags":["mriya-test-run-campaign"]}]}' ; else printf '{"volumes":[{"id":"vol-keep","zone":"fr-par-1","type":"l_ssd","tags":["mriya-test-run-campaign"]},{"id":"vol-disposable","zone":"fr-par-1","type":"l_ssd","tags":["mriya-test-run-campaign"]}]}' ; fi ;;
+  *"instance volume list"*) printf '{"volumes":[]}' ;;
+  *"server delete"*) : > "$dir/srv-deleted"; exit 0 ;;
+  *"block volume delete vol-disposable"*) : > "$dir/vol-deleted"; exit 0 ;;
+  *"delete"*) exit 0 ;;
   *) printf '[]' ;;
 esac
 "#;
@@ -288,10 +310,23 @@ fn a_sweep_that_cannot_delete_everything_returns_an_error() {
 
 #[test]
 fn a_sweep_excludes_the_configured_volume() {
-    let (_temporary, mut driver) = driver_with_scw(CLEAN_SWEEP_SCRIPT);
+    let (_temporary, directory, path) = scw_script(SWEEP_EXCLUSION_SCRIPT);
+    let mut driver = test_driver();
+    driver.scw_bin = path;
     driver.config.default_volume_id = Some(String::from("vol-keep"));
     let report = driver.sweep("campaign").expect("a clean sweep succeeds");
     assert!(report.residual_ids.is_empty(), "{report:?}");
+    let calls = directory
+        .read_to_string("sweep-calls.log")
+        .expect("the sweep invocation log reads");
+    assert!(
+        calls.contains("block volume delete vol-disposable"),
+        "the disposable tagged volume must be deleted: {calls}"
+    );
+    assert!(
+        !calls.contains("vol-keep"),
+        "the configured volume must never be touched: {calls}"
+    );
 }
 
 #[test]

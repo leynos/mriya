@@ -52,6 +52,21 @@ pub(super) struct CleanupAccumulator {
 }
 
 impl CleanupAccumulator {
+    /// Consumes the accumulator into a report or a failure carrying the
+    /// partial report.
+    ///
+    /// Successful removals, preserved resources, and warnings gathered before
+    /// a residual is reported stay visible beside the failure so callers such
+    /// as the expiry sweep do not lose verified outcomes.
+    pub(super) fn finish(mut self, warnings: Vec<String>) -> Result<CleanupReport, CleanupFailure> {
+        self.report.warnings.extend(warnings);
+        if self.failure.is_empty() {
+            return Ok(self.report);
+        }
+        self.failure.report = self.report;
+        Err(self.failure)
+    }
+
     /// Creates an accumulator for `project_id`.
     pub(super) fn new(project_id: String) -> Self {
         Self {

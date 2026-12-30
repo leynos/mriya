@@ -81,6 +81,14 @@ pub(crate) struct Knobs {
     pub(crate) fail_get_ip: bool,
     /// Answer a public IP tag PATCH with 503.
     pub(crate) fail_patch_ip: bool,
+    /// Answer an Instances API volume delete with 403.
+    pub(crate) deny_instance_volume_delete: bool,
+    /// Answer a Block Storage volume delete with 403.
+    pub(crate) deny_block_volume_delete: bool,
+    /// Answer a root-volume tag PATCH with 503.
+    pub(crate) fail_root_tag: bool,
+    /// Answer a public IP delete with 403.
+    pub(crate) deny_ip_delete: bool,
 }
 
 /// One server held by the fake.

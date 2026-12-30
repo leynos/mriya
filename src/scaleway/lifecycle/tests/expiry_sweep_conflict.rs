@@ -37,7 +37,7 @@ async fn conflicting_expiry_tags_exclude_the_whole_group_and_keep_other_runs() -
     let other_expiry = UNIX_EPOCH + Duration::from_secs(150);
     let other =
         RunIdentity::with_run_id(run_id, other_expiry).expect("the test expiry is representable");
-    let healthy = identity_at(10, 100);
+    let healthy = identity_at(10, 100)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -116,8 +116,8 @@ async fn conflicting_expiry_tags_exclude_the_whole_group_and_keep_other_runs() -
 #[tokio::test]
 async fn a_root_owned_by_another_run_is_not_retagged_or_deleted() -> Result<()> {
     let harness = Harness::new().await?;
-    let expired = identity_at(11, 100);
-    let owner = identity_at(12, 5_000);
+    let expired = identity_at(11, 100)?;
+    let owner = identity_at(12, 5_000)?;
     seed_run(
         &harness.api,
         SeedRun {

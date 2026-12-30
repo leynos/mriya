@@ -56,3 +56,13 @@ fn a_truncated_matching_record_is_withheld_not_displayed() {
 
     assert_eq!(visible, b"progress\n");
 }
+
+#[test]
+fn a_malformed_candidate_followed_by_a_valid_record_still_withholds_the_valid_record() {
+    let input = b"work\n\n__MRIYA_COMPLETION__:nonce-1:bad";
+    let appended = b"\n__MRIYA_COMPLETION__:nonce-1:0\n";
+
+    let visible = displayed("nonce-1", &[input, appended]);
+
+    assert_eq!(visible, b"work\n\n__MRIYA_COMPLETION__:nonce-1:bad\n");
+}

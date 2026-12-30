@@ -19,6 +19,7 @@ use super::{
     volume_entry,
     write_journal,
 };
+use crate::cli_state::recovery::LiveVolumeId;
 
 /// Writes an invalid claim body beside the journal at `path`.
 fn write_blocked_claim(path: &Utf8Path) -> Result<(), String> {
@@ -156,7 +157,7 @@ async fn a_live_volume_id_loader_error_is_reported_as_a_string() {
             "bad config",
         )))
     }
-    let live = super::super::LiveVolumeId::with_loader(failing_loader);
+    let live = LiveVolumeId::with_loader(failing_loader);
 
     let error = live
         .effective_volume_id()

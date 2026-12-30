@@ -37,6 +37,10 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
     if !power_off_before_teardown(provider, server, &zone, acc).await {
         return TeardownAttempt::Finished;
     }
+    if acc.deadline_expired() {
+        acc.budget_expired(server_ref.clone());
+        return TeardownAttempt::Finished;
+    }
     let (attachments, uncertainty) =
         match prepare_attachments(provider, &server_ref, ledger, acc).await {
             PreparedAttachments::Ready(pair, uncertainty) => (pair, uncertainty),
@@ -307,6 +311,10 @@ async fn delete_and_verify_server<P: CleanupProvider>(
             acc.add(server_ref.clone(), format!("delete failed: {error}"));
             return;
         }
+    }
+    if acc.deadline_expired() {
+        acc.budget_expired(server_ref.clone());
+        return;
     }
 
     match provider.server_presence(server_ref, &acc.project_id).await {

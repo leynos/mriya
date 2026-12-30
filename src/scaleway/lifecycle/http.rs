@@ -31,9 +31,9 @@ use crate::{
 /// {"servers": []}
 /// ```
 #[derive(Deserialize)]
-struct ListInstancesResponse {
+pub(super) struct ListInstancesResponse {
     /// Instances on this page; an empty list marks the end of pagination.
-    servers: Vec<CreatedServer>,
+    pub(super) servers: Vec<CreatedServer>,
 }
 
 /// Wrapper for the server object returned by a single-instance read.

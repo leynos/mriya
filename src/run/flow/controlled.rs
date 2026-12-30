@@ -21,6 +21,7 @@ use super::{
         compose_controlled_success,
         compose_controlled_teardown_failure,
         stop_error,
+        stop_primary,
     },
     steps::RunPhase,
     take_report,
@@ -128,11 +129,30 @@ where
             Err(primary) => {
                 let deadline = self.teardown_budget.map(|budget| Instant::now() + budget);
                 let outcome = self.cleanup_controlled(ledger, deadline).await;
+                // A stop recorded before or during teardown decides the exit
+                // status while the failure stays visible as a warning.
+                let (failure, warnings) = match control.poll_stop() {
+                    Some(reason) => {
+                        let message = primary.to_string();
+                        (
+                            stop_error(
+                                reason,
+                                format!("run was {} during teardown", reason.description()),
+                            ),
+                            vec![RunWarning::StepFailedDuringSignal {
+                                message: format!(
+                                    "the run failed before teardown decided the outcome: {message}"
+                                ),
+                            }],
+                        )
+                    }
+                    None => (primary, Vec::new()),
+                };
                 return Err(finish_failure(
                     ledger,
                     RunFailureInputs {
-                        primary,
-                        warnings: Vec::new(),
+                        primary: failure,
+                        warnings,
                     },
                     &legacy_cancellation,
                     outcome,
@@ -327,7 +347,7 @@ where
                     String::from("run was stopped before the phase completed"),
                 )),
                 StepFailure::Error(primary) | StepFailure::CancelledWithPrimary(primary) => {
-                    StepFailure::Error(primary)
+                    StepFailure::Error(stop_primary(primary, stop_reason))
                 }
             };
             Err(compose_work_failure(

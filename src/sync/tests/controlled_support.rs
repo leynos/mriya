@@ -10,11 +10,9 @@
 use std::{thread::JoinHandle, time::Duration};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use cap_std::{
-    ambient_authority,
-    fs::{Permissions, PermissionsExt as _},
-    fs_utf8::Dir,
-};
+#[cfg(unix)]
+use cap_std::fs::{Permissions, PermissionsExt as _};
+use cap_std::{ambient_authority, fs_utf8::Dir};
 use rstest::fixture;
 use tempfile::TempDir;
 
@@ -78,6 +76,7 @@ impl Sandbox {
     /// # Errors
     ///
     /// Returns a message when the script cannot be written or made executable.
+    #[cfg(unix)]
     pub(super) fn write_script(&self, name: &str, body: &str) -> Result<String, String> {
         self.dir
             .write(name, body.as_bytes())
@@ -135,10 +134,18 @@ pub(super) fn sync_config(sandbox: &Sandbox, rsync: &str, ssh: &str) -> SyncConf
 /// The shell script text for the fixture transport.
 #[cfg(target_os = "linux")]
 pub(super) fn holding_script(pid_file: &Utf8Path, ready: &Utf8Path) -> String {
+    // Both paths are shell-escaped so a directory name with quotes or spaces
+    // cannot break the script or inject shell syntax.
+    let pid = shell_escape::unix::escape(pid_file.as_str().into());
+    let escaped_ready = shell_escape::unix::escape(ready.as_str().into());
     format!(
-        "#!/bin/sh\nsh -c 'printf %s $$ > \"$0\"; printf ready > \"$1\"; sleep 60' '{pid}' '{ready}' &\nwait\n",
-        pid = pid_file.as_str(),
-        ready = ready.as_str(),
+        concat!(
+            "#!/bin/sh\n",
+            "sh -c 'printf %s $$ > \"$0\"; printf ready > \"$1\"; sleep 60' {pid} {ready} &\n",
+            "wait\n",
+        ),
+        pid = pid,
+        ready = escaped_ready,
     )
 }
 

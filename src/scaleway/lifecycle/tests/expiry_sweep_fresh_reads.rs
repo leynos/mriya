@@ -16,7 +16,7 @@ use crate::{ownership::ResourceRef, scaleway::sweep_expired_runs};
 #[tokio::test]
 async fn a_standalone_block_volume_is_swept() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(23);
+    let identity = expired(23)?;
     {
         let mut locked = harness.api.lock();
         let block = FakeVolume {
@@ -53,7 +53,7 @@ async fn a_standalone_block_volume_is_swept() -> Result<()> {
 #[tokio::test]
 async fn a_standalone_instance_volume_is_swept() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(24);
+    let identity = expired(24)?;
     {
         let mut locked = harness.api.lock();
         let instance_volume = FakeVolume {
@@ -91,7 +91,7 @@ async fn a_standalone_instance_volume_is_swept() -> Result<()> {
 #[tokio::test]
 async fn a_standalone_dynamic_ip_is_swept() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(25);
+    let identity = expired(25)?;
     {
         let mut locked = harness.api.lock();
         let ip = address("ip-standalone", "proj", identity.tags());
@@ -119,7 +119,7 @@ async fn a_standalone_dynamic_ip_is_swept() -> Result<()> {
 #[tokio::test]
 async fn a_server_missing_its_root_volume_is_retained() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(26);
+    let identity = expired(26)?;
     {
         let mut locked = harness.api.lock();
         locked.servers.insert(
@@ -159,7 +159,7 @@ async fn a_server_missing_its_root_volume_is_retained() -> Result<()> {
 #[tokio::test]
 async fn a_non_dynamic_attached_address_is_skipped() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(27);
+    let identity = expired(27)?;
     {
         let mut locked = harness.api.lock();
         let root_id = String::from("srv-static-root");
@@ -208,7 +208,7 @@ async fn a_non_dynamic_attached_address_is_skipped() -> Result<()> {
 #[tokio::test]
 async fn an_attached_address_reporting_another_project_retains_the_server() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(28);
+    let identity = expired(28)?;
     {
         let mut locked = harness.api.lock();
         let root_id = String::from("srv-project-root");
@@ -267,7 +267,7 @@ async fn a_tag_refusal_is_recorded_as_a_warning() -> Result<()> {
         knobs.fail_patch_ip = true;
         knobs.fail_patch_instance_volume = true;
     });
-    let identity = expired(29);
+    let identity = expired(29)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -304,7 +304,7 @@ async fn a_tag_refusal_is_recorded_as_a_warning() -> Result<()> {
 async fn a_missing_root_read_keeps_the_server_unresolved() -> Result<()> {
     let harness = Harness::new().await?;
     harness.api.configure(|knobs| knobs.fail_get_server = true);
-    let identity = expired(32);
+    let identity = expired(32)?;
     seed_run(
         &harness.api,
         SeedRun {

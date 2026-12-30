@@ -9,7 +9,7 @@ use tokio::time::sleep;
 use super::{
     InstanceSnapshot,
     api::Operation,
-    deadline::pause_until_after,
+    deadline::{has_passed, pause_until_after},
     instances::{ExpectedServer, verify_server_identity},
 };
 use crate::scaleway::{ScalewayBackend, ScalewayBackendError, types::Zone};
@@ -107,6 +107,12 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         let deadline = self.wait_deadline();
         loop {
+            if has_passed(deadline) {
+                return Err(ScalewayBackendError::Timeout {
+                    action: String::from("wait for the server to stop"),
+                    instance_id: server_id.to_owned(),
+                });
+            }
             let resource = crate::ownership::ResourceRef::server(server_id, zone);
             let finished = match self.get_server(&resource).await {
                 Ok(server) => {

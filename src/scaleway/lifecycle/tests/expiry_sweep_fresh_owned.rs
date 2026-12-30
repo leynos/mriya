@@ -13,7 +13,7 @@ use crate::{ownership::ResourceRef, scaleway::sweep_expired_runs};
 #[tokio::test]
 async fn malformed_root_tags_retain_the_server() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(30);
+    let identity = expired(30)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -61,7 +61,7 @@ async fn malformed_root_tags_retain_the_server() -> Result<()> {
 #[tokio::test]
 async fn an_owned_cache_with_matching_tags_is_deleted() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = expired(31);
+    let identity = expired(31)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -98,6 +98,70 @@ async fn an_owned_cache_with_matching_tags_is_deleted() -> Result<()> {
         harness.api.volume_ids().is_empty(),
         "{:?}",
         harness.api.volume_ids()
+    );
+    Ok(())
+}
+
+/// Scenario: the server and root delete cleanly, but the dynamic address
+/// deletion fails.
+///
+/// Invariant: the sweep report still records the removed server and root and
+/// the warning list, alongside the residual address and its cause.
+#[rstest]
+#[tokio::test]
+async fn a_partial_cleanup_failure_keeps_removed_resources_and_warnings() -> Result<()> {
+    let harness = Harness::new().await?;
+    let identity = expired(43)?;
+    seed_run(
+        &harness.api,
+        SeedRun {
+            server_id: "srv-partial",
+            project: "proj",
+            state: "stopped",
+            tags: identity.tags(),
+            with_cache: false,
+        },
+    );
+    {
+        let mut locked = harness.api.lock();
+        let root = locked
+            .instance_volumes
+            .get_mut("srv-partial-root")
+            .expect("the seeded root must exist");
+        root.tags = identity.tags();
+        let ip = locked
+            .ips
+            .get_mut("srv-partial-ip")
+            .expect("the seeded dynamic address must exist");
+        ip.tags = identity.tags();
+        locked.knobs.deny_ip_delete = true;
+        locked.knobs.dynamic_ip_survives_server_delete = true;
+    }
+
+    let report = sweep_expired_runs(&harness.backend, &scope(), NOW).await;
+
+    assert!(
+        report
+            .removed
+            .contains(&ResourceRef::server("srv-partial", "zone")),
+        "the removed server must stay in the partial report: {report:?}"
+    );
+    assert!(
+        report
+            .removed
+            .contains(&ResourceRef::instance_volume("srv-partial-root", "zone")),
+        "the removed root must stay in the partial report: {report:?}"
+    );
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|residual| residual.resource.id() == "srv-partial-ip"),
+        "the residual address must be reported: {report:?}"
+    );
+    assert!(
+        report.has_residual(),
+        "the failed address delete keeps the sweep residual: {report:?}"
     );
     Ok(())
 }

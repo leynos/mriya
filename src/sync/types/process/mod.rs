@@ -13,8 +13,6 @@ use std::{
 };
 
 use super::{command::CommandRunner, destination::CommandOutput};
-#[cfg(unix)]
-use crate::sync::registry::should_isolate_group;
 use crate::sync::{
     SyncError,
     registry::{
@@ -31,11 +29,20 @@ mod controlled;
 mod forwarding;
 mod group_stop;
 mod result;
+mod spawn;
 mod streams;
 
 pub(in crate::sync) use controlled::run_streaming_controlled;
 pub(super) use result::{RunResultParts, collect_output, compose_run_result};
+use spawn::{
+    completion_nonce_from_args,
+    ensure_before_deadline,
+    isolate_process_group,
+    request_spawn_pidfd,
+};
 use streams::{StreamHandles, join_streams};
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(all(test, unix))]
@@ -94,6 +101,22 @@ impl CommandRunner for ProcessCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         run_streaming_controlled(command, None, control)
     }
+
+    fn run_until_tracked(
+        &self,
+        call: &super::TrackedCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_tracked(
+            StreamingRequest {
+                program: call.program,
+                args: call.args,
+                deadline: Some(call.deadline),
+                scope: None,
+            },
+            Some(control),
+        )
+    }
 }
 
 /// How often a deadline-bounded wait checks whether its child has exited.
@@ -105,15 +128,15 @@ type StopCallback<'a> = &'a dyn Fn(u64) -> String;
 
 /// What a streaming run executes.
 #[derive(Clone, Copy)]
-struct StreamingRequest<'a> {
+pub(super) struct StreamingRequest<'a> {
     /// Program to execute.
-    program: &'a str,
+    pub(super) program: &'a str,
     /// Arguments passed to the program.
-    args: &'a [OsString],
+    pub(super) args: &'a [OsString],
     /// Optional deadline bounding the run.
-    deadline: Option<Instant>,
+    pub(super) deadline: Option<Instant>,
     /// Operation scope whose cancellation may terminate the child.
-    scope: Option<u64>,
+    pub(super) scope: Option<u64>,
 }
 
 /// Runs a child, forwarding its streams, and waits for it.
@@ -128,13 +151,28 @@ pub(super) fn run_streaming(
     deadline: Option<Instant>,
     scope: Option<u64>,
 ) -> Result<CommandOutput, SyncError> {
-    let request = StreamingRequest {
-        program,
-        args,
-        deadline,
-        scope,
-    };
-    run_streaming_with_stop(request, &terminate_registered_child)
+    run_streaming_with_control(
+        StreamingRequest {
+            program,
+            args,
+            deadline,
+            scope,
+        },
+        &terminate_registered_child,
+        None,
+    )
+}
+
+/// Runs a child and optionally publishes its registration for forced exit.
+///
+/// The control is used only to publish the active registration; its stop
+/// state never cancels the child. That keeps a teardown command immune to the
+/// first signal while still letting a second signal stop its pinned group.
+pub(in crate::sync) fn run_streaming_tracked(
+    request: StreamingRequest<'_>,
+    control: Option<&crate::run_control::RunControl>,
+) -> Result<CommandOutput, SyncError> {
+    run_streaming_with_control(request, &terminate_registered_child, control)
 }
 
 /// [`run_streaming`] with the deadline stop supplied by the caller.
@@ -142,9 +180,19 @@ pub(super) fn run_streaming(
 /// Tests inject a stop that fails without reaping the leader, so the
 /// registration-retention path after the runner returns is exercised
 /// deterministically without relying on a real failed signal.
+#[cfg(test)]
 fn run_streaming_with_stop(
     request: StreamingRequest<'_>,
     stop: StopCallback<'_>,
+) -> Result<CommandOutput, SyncError> {
+    run_streaming_with_control(request, stop, None)
+}
+
+/// Streaming implementation shared by bounded and optionally tracked calls.
+fn run_streaming_with_control(
+    request: StreamingRequest<'_>,
+    stop: StopCallback<'_>,
+    control: Option<&crate::run_control::RunControl>,
 ) -> Result<CommandOutput, SyncError> {
     let StreamingRequest {
         program,
@@ -174,6 +222,9 @@ fn run_streaming_with_stop(
 
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
+    if let Some(active) = control {
+        active.register_active_group(id);
+    }
     // Cancellation may have won the race between spawn and registration. The
     // direct child is stopped either way; the group-stop note is carried into
     // the result because a refused group can leave a descendant running even
@@ -198,6 +249,9 @@ fn run_streaming_with_stop(
     // sweep can still signal its group safely; complete reaps it now and
     // returns the stored note.
     let cancelled_stop_note = complete_registered_child(id);
+    if let Some(active) = control {
+        active.clear_active_group(id);
+    }
     compose_run_result(
         program,
         RunResultParts {
@@ -207,69 +261,6 @@ fn run_streaming_with_stop(
         },
         cancelled_stop_note,
     )
-}
-
-/// Returns the completion nonce carried by a wrapped workload command.
-///
-/// Only a verified workload invocation carries the completion protocol; raw
-/// SSH calls and readiness probes yield `None`, so their stderr is forwarded
-/// unchanged.
-pub(super) fn completion_nonce_from_args(args: &[OsString]) -> Option<String> {
-    args.iter()
-        .rev()
-        .find_map(|arg| arg.to_str().and_then(crate::sync::extract_completion_nonce))
-}
-
-/// Returns an error when `deadline` has already passed.
-fn ensure_before_deadline(program: &str, deadline: Option<Instant>) -> Result<(), SyncError> {
-    if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        return Err(SyncError::DeadlineExceeded {
-            program: program.to_owned(),
-            stop_note: String::new(),
-        });
-    }
-    Ok(())
-}
-
-/// Requests a pidfd bound to the child at spawn on Linux.
-///
-/// Binding at spawn is what makes the pin race-free: a pidfd opened from a
-/// numeric PID after spawn can name a replacement if the original child was
-/// reaped and its PID reused first. Standard library spawn requests a pidfd
-/// only when it can create one without that race; if none is available, the
-/// registration refuses to signal and reports a survivor warning.
-#[cfg(target_os = "linux")]
-pub(super) fn request_spawn_pidfd(command: &mut Command) {
-    use std::os::linux::process::CommandExt as _;
-
-    command.create_pidfd(true);
-}
-
-/// Does nothing where pidfds do not exist; pinning is refused there.
-#[cfg(not(target_os = "linux"))]
-fn request_spawn_pidfd(_command: &mut Command) {}
-
-/// Moves `command` into its own process group when it must be stoppable.
-///
-/// A bounded command — and any command cancellation can reach — gets its own
-/// process group, so stopping it also stops the descendants it started. A
-/// command that inherits a terminal keeps the foreground group: moving it
-/// would stop the command on `SIGTTIN` at its first read from standard input.
-fn isolate_process_group(command: &mut Command, deadline: Option<Instant>) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        let isolate = deadline.is_some() || should_isolate_group();
-        if isolate {
-            command.process_group(0);
-        }
-        isolate
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (command, deadline);
-        false
-    }
 }
 
 /// Runs a captured command, classifying only a start failure as

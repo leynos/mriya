@@ -198,6 +198,51 @@ where
     }
 }
 
+/// Keeps a stop recorded during teardown visible beside a primary failure.
+///
+/// When the run was stopped after the primary failure was classified, the
+/// stop reason decides the exit status and the primary diagnostic is carried
+/// as a warning rather than replacing the stop.
+pub(super) fn stop_primary<E>(primary: RunError<E>, late_stop: Option<StopReason>) -> RunError<E>
+where
+    E: std::error::Error + 'static,
+{
+    if primary.stop_reason().is_some() {
+        return primary;
+    }
+    let Some(reason) = late_stop else {
+        return primary;
+    };
+    let message = primary.to_string();
+    let stop = stop_error(
+        reason,
+        format!("run was {} during teardown", reason.description()),
+    );
+    match primary {
+        RunError::Cleanup { mut failure } => {
+            failure.warnings.push(RunWarning::StepFailedDuringSignal {
+                message: format!("teardown stopped before reporting: {message}"),
+            });
+            failure.primary = Some(Box::new(stop));
+            RunError::Cleanup { failure }
+        }
+        other => RunError::Cleanup {
+            failure: Box::new(RunCleanupFailure {
+                primary: Some(Box::new(stop)),
+                output: None,
+                cleanup: None,
+                cleanup_verified: false,
+                recovery: None,
+                interrupted: false,
+                signal: None,
+                warnings: vec![RunWarning::StepFailedDuringSignal {
+                    message: format!("the run failed before teardown decided the outcome: {other}"),
+                }],
+            }),
+        },
+    }
+}
+
 #[cfg(test)]
 #[path = "outcome_tests.rs"]
 mod tests;

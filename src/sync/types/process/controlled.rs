@@ -93,13 +93,12 @@ pub(in crate::sync) fn run_streaming_controlled(
 
     let ControlledChild {
         child,
-        group,
         stdout_handle,
         stderr_handle,
     } = spawn_controlled_child(command)?;
     let (id, already_cancelled) = register_child(scope, child, true);
     let _registration = Registration { id };
-    control.register_active_group(group);
+    control.register_active_group(id);
 
     if already_cancelled {
         let _note = terminate_registered_child(id);
@@ -112,12 +111,15 @@ pub(in crate::sync) fn run_streaming_controlled(
     // outliving the command. The leader has not been reaped yet, so its pinned
     // identity still reserves the group.
     let stop_note = terminate_registered_child(id);
-    control.clear_active_group(group);
 
     let stdout = drain_forwarder(stdout_handle, program, "stdout");
     let stderr = drain_forwarder(stderr_handle, program, "stderr");
 
+    // Clearing the active registration follows the reap in the same step so a
+    // repeated signal cannot look up a registration whose leader identity has
+    // been released.
     let stored_note = combine_stop_notes(stop_note, complete_registered_child(id));
+    control.clear_active_group(id);
     let notes = [
         non_empty(&stdout.note),
         non_empty(&stderr.note),
@@ -152,12 +154,10 @@ pub(in crate::sync) fn run_streaming_controlled(
     }
 }
 
-/// A spawned child, its group identifier, and its stream forwarders.
+/// A spawned child and its stream forwarders.
 struct ControlledChild {
     /// Spawned child process.
     child: Child,
-    /// Process group identifier on Unix, zero elsewhere.
-    group: u32,
     /// Forwarder for standard output.
     stdout_handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
     /// Forwarder for standard error.
@@ -183,7 +183,6 @@ fn spawn_controlled_child(
     }
 
     let mut child = spawned.spawn().map_err(|err| spawn_error(program, &err))?;
-    let group = process_group_id(&child);
     let completion_nonce = completion_nonce_from_args(command.args);
     let stdout_handle = child
         .stdout
@@ -196,19 +195,10 @@ fn spawn_controlled_child(
 
     Ok(ControlledChild {
         child,
-        group,
         stdout_handle,
         stderr_handle,
     })
 }
-
-/// Returns the child's process-group identifier on Unix, or zero elsewhere.
-#[cfg(unix)]
-fn process_group_id(child: &Child) -> u32 { child.id() }
-
-/// Returns zero on platforms with no process-group signalling.
-#[cfg(not(unix))]
-const fn process_group_id(_child: &Child) -> u32 { 0 }
 
 /// Combines two stop notes without duplicating the earlier one.
 fn combine_stop_notes(first: String, second: String) -> String {

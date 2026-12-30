@@ -5,15 +5,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use camino::{Utf8Path, Utf8PathBuf};
-use cap_std::{ambient_authority, fs_utf8::Dir};
+use anyhow::{Result, ensure};
+use camino::Utf8PathBuf;
+use rstest::rstest;
 
 use super::{MeasurementSeams, PreparedAttempt, annotate_failure, attempt_deadline};
 use crate::{
     ObservedRun,
     backend::InstanceRequest,
     bench::{
-        campaign::{PlannedAttempt, tree_pin::tree_pin},
+        campaign::{
+            PlannedAttempt,
+            test_repository::{TestRepository, repository},
+            tree_pin::tree_pin,
+        },
         lifecycle::{LifecycleEvent, LifecycleSink as _, RecordingSink},
         observe::{Observation, RecordingObserver, RunObserver as _},
         record::{PhaseKind, TreePin},
@@ -45,35 +50,6 @@ fn request() -> InstanceRequest {
         boot_volume: crate::boot_volume::BootVolumeRequest::default(),
         cloud_init_user_data: None,
     }
-}
-
-fn git(directory: &Utf8Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(directory)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", directory.as_str())
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?} failed");
-}
-
-fn repository() -> Result<(tempfile::TempDir, Utf8PathBuf, Dir, TreePin), String> {
-    let temporary = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let directory = Utf8PathBuf::from_path_buf(temporary.path().to_path_buf())
-        .map_err(|path| path.display().to_string())?;
-    let handle = Dir::open_ambient_dir(&directory, ambient_authority())
-        .map_err(|error| error.to_string())?;
-    handle
-        .write("README.md", "hello")
-        .map_err(|error| error.to_string())?;
-    git(&directory, &["init", "-q"]);
-    git(&directory, &["add", "."]);
-    git(&directory, &["commit", "-q", "-m", "initial"]);
-    let tree = tree_pin(&directory, "rsync")?;
-    Ok((temporary, directory, handle, tree))
 }
 
 fn prepared(source: Utf8PathBuf, tree: TreePin, rsync_bin: &str) -> PreparedAttempt {
@@ -204,10 +180,13 @@ fn prepared_attempt_finish_requires_probe_output() {
     assert!(error.partial.is_none());
 }
 
-#[test]
-fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement() {
-    let (_temporary, source, _handle, tree) =
-        repository().expect("the temporary repository builds");
+#[rstest]
+fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement(
+    #[from(repository)] repository_result: std::result::Result<TestRepository, String>,
+) -> Result<()> {
+    let repository = repository_result.map_err(anyhow::Error::msg)?;
+    let source = repository.path().clone();
+    let tree = tree_pin(&source, "rsync").map_err(anyhow::Error::msg)?;
     let attempt = attempt("cold-build");
     let request = request();
     let observer = RecordingObserver::default();
@@ -237,23 +216,29 @@ fn prepared_attempt_finish_verifies_an_unchanged_tree_and_returns_measurement() 
         &seams,
     ) {
         Ok(measurement) => measurement,
-        Err(failure) => panic!("{}", failure.reason),
+        Err(failure) => anyhow::bail!("{}", failure.reason),
     };
 
-    assert_eq!(measurement.tree, tree);
-    assert_eq!(measurement.total_nanos, 123);
-    assert_eq!(measurement.probe_stdout, "probe");
-    assert_eq!(measurement.output.exit_code, Some(3));
-    assert_eq!(measurement.observations.len(), 1);
-    assert_eq!(measurement.resource_ids, vec![String::from("srv-1")]);
+    ensure!(measurement.tree == tree);
+    ensure!(measurement.total_nanos == 123);
+    ensure!(measurement.probe_stdout == "probe");
+    ensure!(measurement.output.exit_code == Some(3));
+    ensure!(measurement.observations.len() == 1);
+    ensure!(measurement.resource_ids == vec![String::from("srv-1")]);
+    Ok(())
 }
 
-#[test]
-fn prepared_attempt_finish_reports_a_changed_tree_as_a_measured_failure() {
-    let (_temporary, source, handle, tree) = repository().expect("the temporary repository builds");
-    handle
+#[rstest]
+fn prepared_attempt_finish_reports_a_changed_tree_as_a_measured_failure(
+    #[from(repository)] repository_result: std::result::Result<TestRepository, String>,
+) -> Result<()> {
+    let repository = repository_result.map_err(anyhow::Error::msg)?;
+    let source = repository.path().clone();
+    let tree = tree_pin(&source, "rsync").map_err(anyhow::Error::msg)?;
+    repository
+        .dir()
         .write("README.md", "changed")
-        .expect("the changed README writes");
+        .map_err(|error| anyhow::Error::msg(error.to_string()))?;
     let attempt = attempt("cold-build");
     let request = request();
     let observer = RecordingObserver::default();
@@ -275,24 +260,28 @@ fn prepared_attempt_finish_reports_a_changed_tree_as_a_measured_failure() {
     let Err(failure) =
         prepared(source, tree, "rsync").finish(observed(Some("probe"), Some(0)), 123, &seams)
     else {
-        panic!("a changed tree cannot produce a complete record");
+        anyhow::bail!("a changed tree cannot produce a complete record");
     };
 
-    assert!(
+    ensure!(
         failure.reason.contains("working tree changed"),
         "{}",
         failure.reason
     );
-    assert_eq!(failure.resource_ids, vec![String::from("srv-1")]);
-    assert!(!failure.allocation_uncertain);
+    ensure!(failure.resource_ids == vec![String::from("srv-1")]);
+    ensure!(!failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
-    assert_eq!(partial.reason, failure.reason);
+    ensure!(partial.reason == failure.reason);
+    Ok(())
 }
 
-#[test]
-fn prepared_attempt_finish_reports_an_unpinnable_tree_as_uncertain() {
-    let (_temporary, source, _handle, tree) =
-        repository().expect("the temporary repository builds");
+#[rstest]
+fn prepared_attempt_finish_reports_an_unpinnable_tree_as_uncertain(
+    #[from(repository)] repository_result: std::result::Result<TestRepository, String>,
+) -> Result<()> {
+    let repository = repository_result.map_err(anyhow::Error::msg)?;
+    let source = repository.path().clone();
+    let tree = tree_pin(&source, "rsync").map_err(anyhow::Error::msg)?;
     let attempt = attempt("cold-build");
     let request = request();
     let observer = RecordingObserver::default();
@@ -310,19 +299,20 @@ fn prepared_attempt_finish_reports_an_unpinnable_tree_as_uncertain() {
         123,
         &seams,
     ) else {
-        panic!("an unpinnable tree cannot produce a complete record");
+        anyhow::bail!("an unpinnable tree cannot produce a complete record");
     };
 
-    assert!(
+    ensure!(
         failure
             .reason
             .contains("could not be re-pinned after the workload"),
         "{}",
         failure.reason
     );
-    assert!(failure.allocation_uncertain);
+    ensure!(failure.allocation_uncertain);
     let partial = failure.partial.expect("partial record");
-    assert_eq!(partial.reason, failure.reason);
+    ensure!(partial.reason == failure.reason);
+    Ok(())
 }
 
 #[test]

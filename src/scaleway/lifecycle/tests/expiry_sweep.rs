@@ -29,7 +29,7 @@ use crate::{ownership::ResourceRef, scaleway::sweep_expired_runs};
 #[tokio::test]
 async fn an_expired_run_is_removed_and_preserves_the_cache() -> Result<()> {
     let harness = Harness::new().await?;
-    let identity = identity_at(1, 100);
+    let identity = identity_at(1, 100)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -126,8 +126,8 @@ async fn an_expired_run_is_removed_and_preserves_the_cache() -> Result<()> {
 #[tokio::test]
 async fn inactive_malformed_untagged_test_and_foreign_resources_are_ignored() -> Result<()> {
     let harness = Harness::new().await?;
-    let active = identity_at(2, 5_000);
-    let expired = identity_at(3, 100);
+    let active = identity_at(2, 5_000)?;
+    let expired = identity_at(3, 100)?;
     seed_run(
         &harness.api,
         SeedRun {
@@ -225,7 +225,7 @@ async fn an_sbs_root_surviving_server_delete_is_removed() -> Result<()> {
     harness
         .api
         .configure(|knobs| knobs.block_volume_survives_server_delete = true);
-    let identity = identity_at(4, 100);
+    let identity = identity_at(4, 100)?;
     let root = volume(
         VolumeSpec {
             id: "vol-root",
@@ -286,8 +286,8 @@ async fn failed_detach_stops_the_server_and_continues_other_runs() -> Result<()>
     harness
         .api
         .configure(|knobs| knobs.deny_volume_attach = true);
-    let failed = identity_at(5, 100);
-    let healthy = identity_at(6, 100);
+    let failed = identity_at(5, 100)?;
+    let healthy = identity_at(6, 100)?;
     seed_run(
         &harness.api,
         SeedRun {

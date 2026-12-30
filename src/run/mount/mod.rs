@@ -43,7 +43,10 @@ where
     /// [`RunError::Mount`], not a sync failure, because the mount is not part
     /// of the workspace transfer. A transport failure is reported separately,
     /// because the mount's result is unknown and the same SSH break would
-    /// corrupt the sync that follows.
+    /// corrupt the sync that follows. When a stop reason was recorded before or
+    /// after the call, [`RunError::Stopped`] takes precedence over the mount
+    /// or transport diagnostic so the run exits with 130, 143, or 124 while the
+    /// diagnostic stays in the message.
     pub(super) fn mount_volume_if_needed(
         &self,
         networking: &InstanceNetworking,
@@ -73,9 +76,13 @@ where
                 }
                 RunError::Mount { message, source }
             }
-            other @ MountFailure::Transport { .. } => RunError::CacheMount {
-                message: other.to_string(),
-            },
+            other @ MountFailure::Transport { .. } => {
+                let message = other.to_string();
+                if let Some(reason) = observed_reason {
+                    return RunError::Stopped { reason, message };
+                }
+                RunError::CacheMount { message }
+            }
         }
     }
 

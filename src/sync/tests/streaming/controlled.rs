@@ -96,31 +96,50 @@ fn a_stop_bounds_a_run_and_removes_a_descendant_holding_the_pipe(
 #[rstest]
 fn a_deadline_stops_the_group_and_removes_the_descendant(
     #[from(sandbox)] sandbox_result: Result<Sandbox, String>,
-) {
-    let sandbox = sandbox_result.expect("the sandbox fixture should build");
-    let (script, _ready, child_pid) = holding_descendant_script(&sandbox);
+) -> anyhow::Result<()> {
+    let sandbox = sandbox_result.map_err(anyhow::Error::msg)?;
+    let (script, ready, child_pid) = holding_descendant_script(&sandbox);
     let control = RunControl::new();
     let runner = StreamingCommandRunner::default();
-    let deadline = Instant::now() + Duration::from_millis(250);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = runner.run_controlled(
+            &ControlledCommand {
+                program: "sh",
+                args: &[OsString::from("-c"), OsString::from(script)],
+                deadline: Some(deadline),
+            },
+            &control,
+        );
+        let _sent = sender.send((result, Instant::now()));
+    });
 
-    let result = runner.run_controlled(
-        &ControlledCommand {
-            program: "sh",
-            args: &[OsString::from("-c"), OsString::from(script)],
-            deadline: Some(deadline),
-        },
-        &control,
+    anyhow::ensure!(
+        wait_for_file(&ready, Duration::from_secs(2)),
+        "the descendant must become ready before the deadline fires"
     );
-
+    let (result, finished) = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| anyhow::anyhow!("the deadline run must finish: {error}"))?;
+    worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("the worker thread panicked"))?;
+    anyhow::ensure!(
+        path_is_file(&ready),
+        "the ready marker must remain after the deadline stop"
+    );
+    anyhow::ensure!(
+        finished.saturating_duration_since(deadline) < Duration::from_secs(5),
+        "the deadline stop must return promptly, finished at {finished:?} past {deadline:?}"
+    );
     match result {
         Err(SyncError::DeadlineExceeded { .. }) => {}
-        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+        other => anyhow::bail!("expected SyncError::DeadlineExceeded, got {other:?}"),
     }
-    if path_is_file(&child_pid) {
-        let descendant =
-            read_pid(&child_pid).expect("the fixture should record the descendant PID");
-        wait_for_pid_gone(descendant).expect("the descendant must be gone after the stop");
-    }
+    let descendant = read_pid(&child_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
 }
 
 /// A stop recorded before the child starts means no process is spawned.

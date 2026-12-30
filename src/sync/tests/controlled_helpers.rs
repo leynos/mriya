@@ -89,12 +89,16 @@ fn file_name(path: &Utf8Path) -> &str { path.file_name().unwrap_or(path.as_str()
 /// observation in this module, so no ambient path probe is used. Only
 /// compiled on Linux, where `/proc` exists; its callers are gated the same
 /// way.
+///
+/// # Errors
+///
+/// Returns a message when `/proc` cannot be opened. A failed probe is not
+/// proof the process is gone, so callers must not treat it as disappearance.
 #[cfg(target_os = "linux")]
-pub(super) fn pid_exists(pid: u32) -> bool {
-    let Ok(proc_dir) = Dir::open_ambient_dir("/proc", ambient_authority()) else {
-        return false;
-    };
-    proc_dir.exists(pid.to_string().as_str())
+pub(super) fn pid_exists(pid: u32) -> Result<bool, String> {
+    let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
+        .map_err(|error| format!("opening /proc: {error}"))?;
+    Ok(proc_dir.exists(pid.to_string().as_str()))
 }
 
 /// Reads the recorded descendant PID through the PID file's parent capability.
@@ -142,11 +146,13 @@ pub(super) fn read_pid(path: &Utf8Path) -> Result<u32, String> {
 #[cfg(target_os = "linux")]
 pub(super) fn wait_for_pid_gone(pid: u32) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(2);
-    while pid_exists(pid) {
+    loop {
+        if !pid_exists(pid)? {
+            return Ok(());
+        }
         if Instant::now() >= deadline {
             return Err(format!("the descendant {pid} must be gone after the stop"));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(())
 }

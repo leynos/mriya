@@ -5,7 +5,7 @@
 //! start. These tests pin the boundary between starting the child and waiting
 //! for it, using an injected wait step for the post-start case.
 
-use std::{io, process::Command};
+use std::{ffi::OsString, io, process::Command};
 
 use super::{ProcessCommandRunner, run_captured, wait_error};
 use crate::sync::{CommandRunner, SyncError};
@@ -121,5 +121,39 @@ fn a_failed_deadline_stop_keeps_the_leader_registered_after_the_runner_returns()
     assert!(
         !registration_exists(id),
         "a successful retry must release and prune the retained registration"
+    );
+}
+
+/// A stopped command whose descendant keeps stderr open must still return
+/// promptly; the completion filter cannot wait for EOF on a pipe a killed
+/// group did not close.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stopped_command_with_a_held_stderr_pipe_returns_promptly() {
+    use std::time::{Duration, Instant};
+
+    use crate::sync::ControlledCommand;
+
+    let control = crate::run_control::RunControl::new();
+    let deadline = Instant::now() + Duration::from_millis(1);
+    let started = Instant::now();
+    let result = super::run_streaming_controlled(
+        &ControlledCommand {
+            program: "sh",
+            args: &[OsString::from("-c"), OsString::from("sleep 30 & wait")],
+            deadline: Some(deadline),
+        },
+        None,
+        &control,
+    );
+    let elapsed = started.elapsed();
+    let error = result.expect_err("the deadline must fail the held-pipe command");
+    assert!(
+        matches!(error, SyncError::DeadlineExceeded { .. }),
+        "expected a deadline failure: {error:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the stopped group must not hold the completion filter open: {elapsed:?}"
     );
 }

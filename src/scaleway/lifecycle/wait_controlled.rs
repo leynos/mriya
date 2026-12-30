@@ -64,7 +64,7 @@ impl ScalewayBackend {
             if let Some(expired) = expired_readiness(deadline, saw_running, handle) {
                 return expired;
             }
-            let server = match self.fetch_for_readiness(handle, control).await? {
+            let server = match self.fetch_for_readiness(handle, deadline, control).await? {
                 FetchOutcome::Server(server) => server,
                 FetchOutcome::Stopped(reason) => {
                     return Ok(ReadyOutcome::Wait(ReadinessWait::Stopped(reason)));
@@ -82,13 +82,15 @@ impl ScalewayBackend {
         }
     }
 
-    /// Fetches one provider snapshot, reporting a concurrent stop separately.
+    /// Fetches one provider snapshot within `deadline`, reporting a
+    /// concurrent stop separately.
     async fn fetch_for_readiness(
         &self,
         handle: &InstanceHandle,
+        deadline: std::time::Instant,
         control: &RunControl,
     ) -> Result<FetchOutcome, ScalewayBackendError> {
-        match self.fetch_instance(handle).await {
+        match self.fetch_instance_before(handle, deadline.into()).await {
             Ok(server) => Ok(FetchOutcome::Server(server)),
             Err(error) => control
                 .poll_stop()
@@ -212,6 +214,6 @@ fn expired_readiness(
 /// budget timeout is reported only when no stop was recorded.
 pub(in crate::scaleway) fn timeout_or_stopped(control: &RunControl) -> ReadinessWait {
     control
-        .stop_reason()
+        .poll_stop()
         .map_or(ReadinessWait::TimedOut, ReadinessWait::Stopped)
 }

@@ -322,3 +322,55 @@ fn assert_no_cache_record(ledger: &crate::ownership::ResourceLedger) {
         "an unproven cache must not be recorded as a Block Storage volume"
     );
 }
+
+/// Scenario: a stop is recorded after the cache family was discovered.
+///
+/// Invariant: the attach returns without recording the cache or sending the
+/// PATCH, so a stopped create cannot mutate the provider after the signal.
+#[rstest]
+#[tokio::test]
+async fn a_stop_after_family_discovery_skips_recording_and_attach(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let control = crate::run_control::RunControl::new();
+    let stop_target = control.clone();
+    let observer = std::sync::Arc::new(move |_request: &str| {
+        let _recorded = stop_target.request_stop(crate::run_control::StopReason::Terminated);
+    });
+    let mut replies = vec![Reply::new(
+        200,
+        String::from(r#"{"volume":{"id":"vol-cache","volume_type":"l_ssd","zone":"zone"}}"#),
+    )];
+    replies.extend(block_cache_absent());
+    let stub = super::http_stub::StubApi::start_observed(replies, Some(observer)).await?;
+    let mut backend = backend_fixture.with_run_control(control);
+    backend.instance_api_base.clone_from(&stub.base_url);
+    backend.block_api_base.clone_from(&stub.block_base_url);
+    let ledger = super::test_ledger();
+    let request = request_with_cache();
+    let server = stopped_local_server()?;
+    let plan = local_plan();
+
+    let result: FinishResult = backend
+        .finish_created_server(
+            CreatedInstance {
+                request: &request,
+                server: &server,
+                plan: &plan,
+                handle: handle(),
+            },
+            &ledger,
+        )
+        .await;
+    let requests = stub.finish().await?;
+
+    result.expect("a stopped cache attach reports no failure");
+    assert!(
+        requests
+            .iter()
+            .all(|line| !(line.starts_with("PATCH ") && line.contains("vol-cache"))),
+        "a stopped attach must not send the cache PATCH: {requests:?}"
+    );
+    assert_no_cache_record(&ledger);
+    Ok(())
+}

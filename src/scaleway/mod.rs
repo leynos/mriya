@@ -99,7 +99,7 @@ pub struct ScalewayBackend {
     /// adapter to invent them.
     lifecycle_sink: Option<crate::bench::lifecycle::SharedLifecycleSink>,
     /// Production run identity and expiry tags applied to created resources.
-    run_identity: Option<RunIdentity>,
+    pub(in crate::scaleway) run_identity: Option<RunIdentity>,
     /// Optional shared run control for inventory recording and cancellation.
     control: Option<RunControl>,
     /// Whether provider requests are bounded by the work budget.
