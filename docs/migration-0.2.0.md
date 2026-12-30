@@ -286,12 +286,14 @@ timeout behaviour.
   stop reason and whether a transport failure, including one wrapped in
   `RunError::Cleanup`, stopped the run.
 - `SyncError::Forwarding` gains a `captured: String` field carrying the
-  output bytes captured before forwarding failed. Update downstream
-  `SyncError::Forwarding { .. }` patterns and constructions to include it.
-  `SyncError::Transport { message }` is new for a workload whose exit status
-  could not be verified, and `SyncError::DeadlineExceeded` and
-  `SyncError::Cancelled` carry a `stop_note` describing a detached output drain.
-  `SyncError::Cancelled` carries the `StopReason` that stopped the command.
+  output bytes captured before forwarding failed. Downstream
+  `SyncError::Forwarding { program, .. }` patterns that already use `..` keep
+  compiling; exhaustive patterns that name every field, and any construction,
+  must include `captured`. `SyncError::Transport { message }` is new for a
+  workload whose exit status could not be verified, and
+  `SyncError::DeadlineExceeded` and `SyncError::Cancelled` carry a `stop_note`
+  describing a detached output drain. `SyncError::Cancelled` carries the
+  `StopReason` that stopped the command.
 - Every production run tags its server, owned root volume and dynamic public
   addresses with the run and expiry tags. `mriya-janitor --production` sweeps
   expired tagged resources using `--project-id` (or `SCW_DEFAULT_PROJECT_ID`),

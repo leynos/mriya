@@ -120,19 +120,42 @@ fn real_signal_during_phase_helper_process() {
     wait_for_pid_gone(descendant).expect("the descendant must be gone when the phase returns");
 }
 
-/// Waits for `child` to exit, killing it if it outlives `limit`.
-fn wait_for_child(mut child: std::process::Child, limit: Duration) -> Result<Output> {
+/// Waits for `child` to reach a terminal state, or `None` once `limit` passes.
+fn poll_exit(child: &mut std::process::Child, limit: Duration) -> Result<bool> {
     let started = Instant::now();
-    loop {
+    while started.elapsed() < limit {
         if child.try_wait()?.is_some() {
-            return Ok(child.wait_with_output()?);
+            return Ok(true);
         }
-        ensure!(
-            started.elapsed() < limit,
-            "the helper process did not stop within {limit:?}"
-        );
         std::thread::sleep(Duration::from_millis(10));
     }
+    Ok(false)
+}
+
+/// Kills the helper process group and reaps the helper.
+///
+/// The helper runs its own signal supervisor and fixture descendants, all in
+/// its process group. Killing the group before reaping leaves nothing running
+/// when a test times out.
+fn kill_helper_group(child: &mut std::process::Child) -> Result<()> {
+    let pid = i32::try_from(child.id())?;
+    let process_group =
+        rustix::process::Pid::from_raw(pid).ok_or_else(|| anyhow::anyhow!("invalid helper pid"))?;
+    let _group_killed =
+        rustix::process::kill_process_group(process_group, rustix::process::Signal::KILL);
+    let _killed = child.kill();
+    let _reaped = child.wait();
+    Ok(())
+}
+
+/// Waits for `child` to exit, killing the helper group and reaping it if it
+/// outlives `limit`.
+fn wait_for_child(mut child: std::process::Child, limit: Duration) -> Result<Output> {
+    if poll_exit(&mut child, limit)? {
+        return Ok(child.wait_with_output()?);
+    }
+    kill_helper_group(&mut child)?;
+    anyhow::bail!("the helper process did not stop within {limit:?}");
 }
 
 /// A real `SIGINT` delivered to the supervisor stops the active fixture
