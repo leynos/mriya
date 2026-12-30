@@ -174,8 +174,9 @@ completion, with a separate 120-second budget for teardown. The default is one
 hour (3,600 seconds). Set it with `--timeout-seconds SECONDS`,
 `MRIYA_RUN_TIMEOUT_SECONDS`, or `[run].timeout_seconds` in `mriya.toml`, in
 that order of precedence. Existing phase limits still apply when they are
-shorter than the run budget. A value of zero, or one that cannot be represented
-as a deadline, is rejected before any provider request.
+shorter than the run budget. A value of zero, or one above 365 days (the
+largest accepted budget, 31,536,000 seconds), is rejected before any provider
+request.
 
 The workload runs inside a POSIX `sh -c` child shell (`/bin/sh`, which is
 `dash` on Ubuntu 24.04) that emits a per-invocation completion record after it

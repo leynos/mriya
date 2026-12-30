@@ -1223,29 +1223,32 @@ distinct boundary, and each publishes only what its parent needs:
   controlled method to pass a separate stop flag, deadline, and inventory.
   `src/run_policy.rs` validates and resolves the work timeout before any
   provider request: `resolve_run_timeout` is the pure precedence resolver (CLI,
-  environment, configuration file, default) and `load_run_timeout` reads the
-  environment and configuration file around it, and
-  `src/run/flow/controlled.rs` runs the signal-aware lifecycle without dropping
-  the enclosing future: provider requests and phases observe the control
-  cooperatively and cleanup receives a separate 120-second budget through
-  `Backend::cleanup_until`. `src/run_signal.rs` installs `SIGINT`/`SIGTERM`
-  before allocation; the first signal records a stop, and a repeated signal
-  stops the active group once, prints the first stop reason with the run tag,
-  project, zone, and residual identifiers through a fixed-time diagnostic
-  write, and exits with the first status. Its unit and child-process tests live
-  in `src/run_signal_tests.rs` and `src/run_signal_supervisor_tests.rs`.
-  `src/sync/types/process/controlled.rs` runs one child in its own process
-  group, registers it with the pinned registry and active group, terminates
-  descendants before reaping the leader, and bounds output draining.
-  `src/sync/controlled.rs`, `src/sync/workload/mod.rs`,
-  `src/sync/workload/record.rs`, `src/sync/completion.rs` and
-  `src/sync/remote_command.rs` wrap only the workload in the per-invocation
-  completion record, verify exactly one matching record alongside SSH success,
-  and classify local stops before interpreting SSH output. The completion
-  payload builders and nonce extraction live in `src/sync/completion.rs`, while
-  `src/sync/workload/record.rs` parses and strips the record from workload
-  stderr. Direct SSH and rsync `--rsh` share the keepalive options
-  `ConnectTimeout=10`, `ServerAliveInterval=15`, and `ServerAliveCountMax=3`.
+  environment, configuration file, default), `RunTimeout::from_seconds`
+  validates against a fixed `MAX_RUN_TIMEOUT_SECONDS` ceiling without reading a
+  clock, `RunTimeout::deadline_from_tokio` reports an unrepresentable deadline,
+  and `load_run_timeout` reads the environment and configuration file around
+  the resolver. `src/run/flow/controlled.rs` runs the signal-aware lifecycle
+  without dropping the enclosing future: provider requests and phases observe
+  the control cooperatively and cleanup receives a separate 120-second budget
+  through `Backend::cleanup_until`. `src/run_signal.rs` installs
+  `SIGINT`/`SIGTERM` before allocation; the first signal records a stop, and a
+  repeated signal stops the active group once, prints the first stop reason
+  with the run tag, project, zone, and residual identifiers through a
+  fixed-time diagnostic write, and exits with the first status. Its unit and
+  child-process tests live in `src/run_signal_tests.rs` and
+  `src/run_signal_supervisor_tests.rs`. `src/sync/types/process/controlled.rs`
+  runs one child in its own process group, registers it with the pinned
+  registry and active group, terminates descendants before reaping the leader,
+  and bounds output draining. `src/sync/controlled.rs`,
+  `src/sync/workload/mod.rs`, `src/sync/workload/record.rs`,
+  `src/sync/completion.rs` and `src/sync/remote_command.rs` wrap only the
+  workload in the per-invocation completion record, verify exactly one matching
+  record alongside SSH success, and classify local stops before interpreting
+  SSH output. The completion payload builders and nonce extraction live in
+  `src/sync/completion.rs`, while `src/sync/workload/record.rs` parses and
+  strips the record from workload stderr. Direct SSH and rsync `--rsh` share
+  the keepalive options `ConnectTimeout=10`, `ServerAliveInterval=15`, and
+  `ServerAliveCountMax=3`.
 
 - Real-child tests for the controlled runner live in
   `src/sync/tests/streaming/controlled.rs` and the fixture `rsync`/`ssh` phase
@@ -1964,13 +1967,13 @@ supplying the documented defaults so the cases read no process environment.
 - A test is warned after 60 s and terminated after five warning periods
   (300 s); the whole run is bounded at 45 minutes, above the largest per-test
   allowance.
-- The `cli_run`, `cli_smoke`, `cloud_init_behaviour`,
-  `instance_overrides_behaviour`, `feature_gate_contract` and `ui` binaries
-  start a child Cargo, which contends for the package-cache lock and for build
-  parallelism, so they run one at a time in the `nested-cargo-builds` group.
-  Each gets twenty warning periods (1,200 s), because a cold build looks like a
-  hang and a nested build can wait behind a shared compiler-admission queue
-  before it starts.
+- The `cli_run`, `cli_smoke`, `cli_janitor`, `cli_run_signals`,
+  `cloud_init_behaviour`, `instance_overrides_behaviour`,
+  `feature_gate_contract` and `ui` binaries start a child Cargo, which contends
+  for the package-cache lock and for build parallelism, so they run one at a
+  time in the `nested-cargo-builds` group. Each gets twenty warning periods
+  (1,200 s), because a cold build looks like a hang and a nested build can wait
+  behind a shared compiler-admission queue before it starts.
 - The `scaleway_cleanup` binary runs the opt-in live inventory scenarios. It is
   the only target that creates real, billable Scaleway resources, and it is
   gated on `MRIYA_RUN_SCALEWAY_TESTS` (`1`, `true`, or `yes`): an unconfigured

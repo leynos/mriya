@@ -1,9 +1,6 @@
 //! Unit tests for timeout validation and precedence.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
 use camino::Utf8PathBuf;
@@ -248,8 +245,16 @@ fn non_numeric_file_value_is_rejected(
 #[rstest]
 fn unrepresentable_timeout_and_deadline_are_rejected() -> Result<()> {
     ensure!(
-        RunTimeout::from_seconds(u64::MAX) == Err(RunTimeoutError::Unrepresentable),
-        "a timeout beyond the representable instant must be rejected"
+        RunTimeout::from_seconds(MAX_RUN_TIMEOUT_SECONDS + 1)
+            == Err(RunTimeoutError::Unrepresentable),
+        "a timeout above the fixed maximum must be rejected"
+    );
+    ensure!(
+        RunTimeout::from_seconds(MAX_RUN_TIMEOUT_SECONDS)?
+            .as_duration()
+            .as_secs()
+            == MAX_RUN_TIMEOUT_SECONDS,
+        "the largest accepted timeout must be kept intact"
     );
     // A duration of `Duration::MAX` is unrepresentable from any `Instant`, so
     // the deadline check cannot depend on the host clock range.
@@ -257,7 +262,8 @@ fn unrepresentable_timeout_and_deadline_are_rejected() -> Result<()> {
         duration: Duration::MAX,
     };
     ensure!(
-        huge.deadline_from(Instant::now()) == Err(RunTimeoutError::Unrepresentable),
+        huge.deadline_from_tokio(tokio::time::Instant::now())
+            == Err(RunTimeoutError::Unrepresentable),
         "a deadline beyond the representable instant must be rejected"
     );
     Ok(())

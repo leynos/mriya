@@ -263,10 +263,13 @@ fn clearing_the_active_group_only_matches_the_registered_registration() {
     // child process.
     control.register_active_group(u64::MAX);
     control.clear_active_group(999);
-    assert_eq!(control.inner.active_child.load(Ordering::Acquire), u64::MAX);
+    assert_eq!(
+        control.inner.active_child.id.load(Ordering::Acquire),
+        u64::MAX
+    );
     assert!(!control.stop_active_group());
     control.clear_active_group(u64::MAX);
-    assert_eq!(control.inner.active_child.load(Ordering::Acquire), 0);
+    assert_eq!(control.inner.active_child.id.load(Ordering::Acquire), 0);
     assert!(!control.stop_active_group());
 }
 

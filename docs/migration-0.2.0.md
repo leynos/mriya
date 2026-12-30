@@ -264,8 +264,8 @@ Every `mriya run` now has one finite work budget covering allocation through
 workload completion, with a separate 120-second teardown budget. The default is
 one hour (3,600 seconds), set by `--timeout-seconds`,
 `MRIYA_RUN_TIMEOUT_SECONDS` or `[run].timeout_seconds`, in that order; existing
-phase limits still apply when shorter. A zero, malformed or unrepresentable
-value is rejected before any provider request. See
+phase limits still apply when shorter. A zero, malformed, or over-365-day value
+is rejected before any provider request. See
 [Run a command remotely](users-guide.md#run-a-command-remotely) for the setting
 precedence and [Cancellation](users-guide.md#cancellation) for the signal and
 timeout behaviour.
@@ -285,7 +285,10 @@ timeout behaviour.
   `RunError::stop_reason()` and `RunError::is_transport()` report the first
   stop reason and whether a transport failure, including one wrapped in
   `RunError::Cleanup`, stopped the run.
-- `SyncError::Transport { message }` is new for a workload whose exit status
+- `SyncError::Forwarding` gains a `captured: String` field carrying the
+  output bytes captured before forwarding failed. Update downstream
+  `SyncError::Forwarding { .. }` patterns and constructions to include it.
+  `SyncError::Transport { message }` is new for a workload whose exit status
   could not be verified, and `SyncError::DeadlineExceeded` and
   `SyncError::Cancelled` carry a `stop_note` describing a detached output drain.
   `SyncError::Cancelled` carries the `StopReason` that stopped the command.

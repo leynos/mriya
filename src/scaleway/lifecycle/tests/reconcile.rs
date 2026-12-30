@@ -183,6 +183,7 @@ async fn reconciliation_finds_or_rejects_tagged_resources(
 /// caller's responsibility.
 #[rstest]
 #[case::server_polled(ReconcileCase::ServerPolled)]
+#[case::server_found(ReconcileCase::ServerFound)]
 #[case::volume_polled(ReconcileCase::VolumePolled)]
 #[tokio::test]
 async fn reconciliation_reads_leave_the_run_inventory_unchanged(
@@ -200,9 +201,14 @@ async fn reconciliation_reads_leave_the_run_inventory_unchanged(
                 .reconcile_volume(&tag, &scope)
                 .await
                 .map(|volume| volume.map(|found| found.id))
-        } else {
+        } else if case.polls() {
             stubbed
                 .reconcile_server(&tag, &scope)
+                .await
+                .map(|server| server.map(|found| found.id))
+        } else {
+            stubbed
+                .find_server_by_tag(&tag, &scope)
                 .await
                 .map(|server| server.map(|found| found.id))
         }

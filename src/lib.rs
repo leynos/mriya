@@ -116,6 +116,7 @@ pub use run::{
 pub use run_control::{DiagnosticSnapshot, KnownResource, RunControl, StopReason};
 pub use run_policy::{
     DEFAULT_RUN_TIMEOUT_SECONDS,
+    MAX_RUN_TIMEOUT_SECONDS,
     RUN_TIMEOUT_ENV,
     RUN_TIMEOUT_FLAG,
     RunTimeout,

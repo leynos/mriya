@@ -21,7 +21,7 @@ impl RunControl {
     ///
     /// - `id`: registration identifier returned when the child was registered.
     pub fn register_active_group(&self, id: u64) {
-        self.inner.active_child.store(id, Ordering::Release);
+        self.inner.active_child.id.store(id, Ordering::Release);
     }
 
     /// Reports whether an active local child registration is published.
@@ -32,7 +32,7 @@ impl RunControl {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn has_active_group(&self) -> bool {
-        self.inner.active_child.load(Ordering::Acquire) != 0
+        self.inner.active_child.id.load(Ordering::Acquire) != 0
     }
 
     /// Clears the active registration when it is still `id`.
@@ -48,6 +48,7 @@ impl RunControl {
         let _swapped =
             self.inner
                 .active_child
+                .id
                 .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 
@@ -61,7 +62,7 @@ impl RunControl {
     /// because the child carried no pin.
     #[must_use]
     pub fn stop_active_group(&self) -> bool {
-        let id = self.inner.active_child.load(Ordering::Acquire);
+        let id = self.inner.active_child.id.load(Ordering::Acquire);
         id != 0 && crate::sync::registry::terminate_pinned_child(id)
     }
 }

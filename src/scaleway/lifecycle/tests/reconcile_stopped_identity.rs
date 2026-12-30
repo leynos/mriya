@@ -4,10 +4,11 @@
 //! against the loopback stub, covering an adopted server, a stopped run with no
 //! server, the allocation-tag fallback, and lookup and re-read failures.
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
 use rstest::rstest;
+use uuid::Uuid;
 
 use super::{
     backend_fixture,
@@ -25,6 +26,7 @@ use super::{
 use crate::{
     run_control::{RunControl, StopReason},
     scaleway::{
+        RunIdentity,
         ScalewayBackend,
         ScalewayBackendError,
         lifecycle::reconcile_create::{ReconcileTarget, reconcile_created_server},
@@ -229,6 +231,44 @@ async fn a_run_identity_re_read_mismatch_is_unknown(
                 if detail.contains("re-read server did not match")
         ),
         "{error:?}"
+    );
+    Ok(())
+}
+
+/// The exact run-identity query is a pure read: it must not record the found
+/// server in the run inventory; the command caller records it instead.
+#[rstest]
+#[tokio::test]
+async fn identity_query_leaves_the_run_inventory_unchanged(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let control = RunControl::new();
+    let backend = backend_fixture.with_run_control(control.clone());
+    let run_identity =
+        RunIdentity::with_run_id(Uuid::from_u128(12), UNIX_EPOCH + Duration::from_secs(4_000))?;
+    let scope = scope();
+    let replies = vec![
+        server_page(&serde_json::json!([listed_server(
+            "srv-id",
+            run_identity.run_tag()
+        )])),
+        empty_server_page(),
+    ];
+    let (result, _) = with_stub(backend, replies, async |stub| {
+        stub.find_server_by_identity(&run_identity, &scope)
+            .await
+            .map(|server| server.map(|found| found.id))
+    })
+    .await?;
+    let found = result?;
+    ensure!(
+        found.as_deref() == Some("srv-id"),
+        "the identity query must return the tagged server, got {found:?}"
+    );
+    let resources = control.known_resources();
+    ensure!(
+        resources.is_empty(),
+        "the identity query must not record resources: {resources:?}"
     );
     Ok(())
 }

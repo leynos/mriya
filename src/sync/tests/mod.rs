@@ -6,6 +6,7 @@
 mod config;
 mod controlled_helpers;
 mod controlled_sessions;
+mod controlled_signals;
 mod controlled_support;
 pub(super) mod fixtures;
 #[cfg(unix)]

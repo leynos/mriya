@@ -68,6 +68,7 @@ impl RunControl {
     fn inventory(&self) -> std::sync::MutexGuard<'_, RunInventory> {
         self.inner
             .inventory
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }

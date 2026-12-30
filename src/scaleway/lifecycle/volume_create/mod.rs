@@ -10,6 +10,7 @@ use reqwest::Method;
 
 use self::models::{CreateVolumeRequest, CreateVolumeResponse, ScalewayVolume, VOLUME_TYPE_BLOCK};
 use super::{
+    super::ports::ProviderEvents,
     create::CreateReply,
     http::{FailureBody, ProviderFailure, decode_json, read_body_keeping_partial},
 };
@@ -348,7 +349,7 @@ impl ScalewayBackend {
                 "{detail}; the reconciled volume has no id"
             ))),
             Ok(Some(volume)) => {
-                self.record_resource("volume", &volume.id);
+                ProviderEvents::record_known_resource(self, "volume", &volume.id);
                 Ok(VolumeHandle::new(
                     volume.id,
                     if volume.zone.trim().is_empty() {

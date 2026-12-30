@@ -6,7 +6,7 @@
 //! order, with a one-hour default. Validation happens before the binary
 //! contacts a provider, so a zero or unrepresentable value costs nothing.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mockable::{DefaultEnv, Env};
 use ortho_config::{ConfigDiscovery, SharedEnvSource, process_env_source};
@@ -20,6 +20,12 @@ pub const RUN_TIMEOUT_FLAG: &str = "--timeout-seconds";
 
 /// Default run timeout: one hour.
 pub const DEFAULT_RUN_TIMEOUT_SECONDS: u64 = 3600;
+
+/// Largest accepted run timeout: 365 days.
+///
+/// Rejection is checked against a fixed maximum rather than the host clock,
+/// so validation stays pure and the one-hour default always fits.
+pub const MAX_RUN_TIMEOUT_SECONDS: u64 = 365 * 24 * 60 * 60;
 
 /// Separate budget for teardown after a run stops or completes.
 pub const TEARDOWN_BUDGET_SECONDS: u64 = 120;
@@ -45,8 +51,10 @@ pub struct RunTimeout {
 impl RunTimeout {
     /// Builds a timeout from a whole number of seconds.
     ///
-    /// Rejects zero and any value that cannot be represented as an instant
-    /// offset, so a deadline can always be computed.
+    /// Rejects zero and values above [`MAX_RUN_TIMEOUT_SECONDS`]. The check
+    /// is pure: it does not read the host clock, so a timeout that fits the
+    /// fixed maximum is accepted and any failure to turn it into a deadline
+    /// is reported by the deadline builders.
     ///
     /// # Parameters
     ///
@@ -59,8 +67,8 @@ impl RunTimeout {
     /// # Errors
     ///
     /// Returns [`RunTimeoutError::Zero`] for zero and
-    /// [`RunTimeoutError::Unrepresentable`] when the duration cannot be added
-    /// to the current instant.
+    /// [`RunTimeoutError::Unrepresentable`] when the value exceeds
+    /// [`MAX_RUN_TIMEOUT_SECONDS`].
     ///
     /// # Examples
     ///
@@ -70,16 +78,18 @@ impl RunTimeout {
     /// let timeout = RunTimeout::from_seconds(60).expect("one minute is valid");
     /// assert_eq!(timeout.as_duration().as_secs(), 60);
     /// assert!(RunTimeout::from_seconds(0).is_err());
+    /// assert!(RunTimeout::from_seconds(u64::MAX).is_err());
     /// ```
-    pub fn from_seconds(seconds: u64) -> Result<Self, RunTimeoutError> {
+    pub const fn from_seconds(seconds: u64) -> Result<Self, RunTimeoutError> {
         if seconds == 0 {
             return Err(RunTimeoutError::Zero);
         }
-        let duration = Duration::from_secs(seconds);
-        if Instant::now().checked_add(duration).is_none() {
+        if seconds > MAX_RUN_TIMEOUT_SECONDS {
             return Err(RunTimeoutError::Unrepresentable);
         }
-        Ok(Self { duration })
+        Ok(Self {
+            duration: Duration::from_secs(seconds),
+        })
     }
 
     /// Returns the default one-hour timeout.
@@ -102,31 +112,13 @@ impl RunTimeout {
     #[must_use]
     pub const fn as_duration(self) -> Duration { self.duration }
 
-    /// Returns the absolute deadline `now + timeout`, failing when the sum
-    /// cannot be represented.
-    ///
-    /// # Parameters
-    ///
-    /// - `now`: starting instant to advance by this timeout.
-    ///
-    /// # Returns
-    ///
-    /// The absolute deadline `now + timeout`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RunTimeoutError::Unrepresentable`] when the current instant
-    /// cannot be advanced by the timeout.
-    pub fn deadline_from(self, now: Instant) -> Result<Instant, RunTimeoutError> {
-        now.checked_add(self.duration)
-            .ok_or(RunTimeoutError::Unrepresentable)
-    }
-
     /// Returns the absolute Tokio-clock deadline `now + timeout`.
     ///
     /// Run-control deadlines are observed by Tokio timers, so the CLI
     /// constructs its budget on that clock and paused test runtimes see the
-    /// same expiry as a real run.
+    /// same expiry as a real run. This is the deadline check for a timeout
+    /// accepted by [`RunTimeout::from_seconds`]: a value below the fixed
+    /// maximum can still be unrepresentable from some clocks.
     ///
     /// # Parameters
     ///
@@ -138,8 +130,8 @@ impl RunTimeout {
     ///
     /// # Errors
     ///
-    /// Returns [`RunTimeoutError::Unrepresentable`] when the current instant
-    /// cannot be advanced by the timeout.
+    /// Returns [`RunTimeoutError::Unrepresentable`] when the deadline cannot
+    /// be represented as a Tokio instant.
     pub fn deadline_from_tokio(
         self,
         now: tokio::time::Instant,

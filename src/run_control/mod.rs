@@ -31,8 +31,8 @@ use inventory::RunInventory;
 pub use inventory::{DiagnosticSnapshot, KnownResource};
 pub use stop_reason::StopReason;
 
-/// Mutable state shared by every [`RunControl`] clone.
-struct Inner {
+/// First stop reason, signal count, deadline, and stop broadcast.
+struct StopState {
     /// First recorded stop reason, encoded as a [`StopReason::code`].
     stop: AtomicU8,
     /// Number of SIGINT/SIGTERM deliveries observed so far.
@@ -48,14 +48,34 @@ struct Inner {
     deadline_uses_tokio_clock: bool,
     /// Broadcasts the first stop reason to asynchronous waiters.
     notify: watch::Sender<Option<StopReason>>,
-    /// Registration id of the currently running local child, if any.
-    ///
+}
+
+/// Registration id of the currently running local child, if any.
+struct ActiveChild {
     /// The id names a registry entry that owns the spawn-time leader pin, so a
     /// repeated signal terminates through that pin rather than a reusable
     /// numeric process-group ID. Zero means no active child.
-    active_child: AtomicU64,
-    /// Run tag, project, zone, and known resources for diagnostics.
-    inventory: Mutex<RunInventory>,
+    id: AtomicU64,
+}
+
+/// Guarded diagnostic inventory for forced-exit reporting.
+struct Inventory {
+    /// Run tag, project, zone, and known resources.
+    state: Mutex<RunInventory>,
+}
+
+/// Mutable state shared by every [`RunControl`] clone.
+///
+/// The stop clock, the active-child registration, and the diagnostic
+/// inventory are separate values so each concern can evolve without widening
+/// the others.
+struct Inner {
+    /// Stop reason, signal count, deadline, and broadcast.
+    stop: StopState,
+    /// Active local child registration used by repeated signals.
+    active_child: ActiveChild,
+    /// Resources known to the run for forced-exit diagnostics.
+    inventory: Inventory,
 }
 
 /// Shared cancellation, deadline, and diagnostic state for one run.
@@ -70,7 +90,7 @@ impl fmt::Debug for RunControl {
         formatter
             .debug_struct("RunControl")
             .field("stop", &self.stop_reason())
-            .field("deadline", &self.inner.deadline)
+            .field("deadline", &self.inner.stop.deadline)
             .finish_non_exhaustive()
     }
 }
@@ -126,13 +146,19 @@ impl RunControl {
         let (notify, _receiver) = watch::channel(None);
         Self {
             inner: Arc::new(Inner {
-                stop: AtomicU8::new(0),
-                signals: AtomicU32::new(0),
-                deadline,
-                deadline_uses_tokio_clock,
-                notify,
-                active_child: AtomicU64::new(0),
-                inventory: Mutex::new(RunInventory::default()),
+                stop: StopState {
+                    stop: AtomicU8::new(0),
+                    signals: AtomicU32::new(0),
+                    deadline,
+                    deadline_uses_tokio_clock,
+                    notify,
+                },
+                active_child: ActiveChild {
+                    id: AtomicU64::new(0),
+                },
+                inventory: Inventory {
+                    state: Mutex::new(RunInventory::default()),
+                },
             }),
         }
     }
@@ -143,7 +169,7 @@ impl RunControl {
     ///
     /// The configured deadline, or `None` when the run has no time budget.
     #[must_use]
-    pub fn deadline(&self) -> Option<Instant> { self.inner.deadline }
+    pub fn deadline(&self) -> Option<Instant> { self.inner.stop.deadline }
 
     /// Returns the time left before the run deadline, saturating at zero.
     ///
@@ -152,7 +178,7 @@ impl RunControl {
     /// The remaining duration, or `None` when no deadline is configured.
     #[must_use]
     pub fn remaining(&self) -> Option<Duration> {
-        self.inner.deadline.map(|deadline| {
+        self.inner.stop.deadline.map(|deadline| {
             deadline
                 .checked_duration_since(self.now())
                 .unwrap_or(Duration::ZERO)
@@ -177,7 +203,9 @@ impl RunControl {
     ///
     /// The one-based delivery count including this signal.
     #[must_use]
-    pub fn record_signal(&self) -> u32 { self.inner.signals.fetch_add(1, Ordering::AcqRel) + 1 }
+    pub fn record_signal(&self) -> u32 {
+        self.inner.stop.signals.fetch_add(1, Ordering::AcqRel) + 1
+    }
 
     /// Returns the number of signals delivered so far.
     ///
@@ -185,7 +213,7 @@ impl RunControl {
     ///
     /// The total number of signals recorded.
     #[must_use]
-    pub fn signal_count(&self) -> u32 { self.inner.signals.load(Ordering::Acquire) }
+    pub fn signal_count(&self) -> u32 { self.inner.stop.signals.load(Ordering::Acquire) }
 
     /// Records `reason` as the first stop reason if none was recorded yet.
     ///
@@ -204,9 +232,10 @@ impl RunControl {
         if let Ok(_previous) =
             self.inner
                 .stop
+                .stop
                 .compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire)
         {
-            let _sent = self.inner.notify.send_replace(Some(reason));
+            let _sent = self.inner.stop.notify.send_replace(Some(reason));
             return reason;
         }
         self.stop_reason().unwrap_or(reason)
@@ -219,7 +248,7 @@ impl RunControl {
     /// The recorded reason, or `None` before any stop.
     #[must_use]
     pub fn stop_reason(&self) -> Option<StopReason> {
-        StopReason::from_code(self.inner.stop.load(Ordering::Acquire))
+        StopReason::from_code(self.inner.stop.stop.load(Ordering::Acquire))
     }
 
     /// Returns the stop reason, recording a timeout if the deadline has passed.
@@ -238,6 +267,7 @@ impl RunControl {
         }
         if self
             .inner
+            .stop
             .deadline
             .is_some_and(|deadline| self.now() >= deadline)
         {
@@ -256,13 +286,13 @@ impl RunControl {
     /// The first recorded stop reason.
     #[must_use]
     pub async fn stopped(&self) -> StopReason {
-        let mut receiver = self.inner.notify.subscribe();
+        let mut receiver = self.inner.stop.notify.subscribe();
         loop {
             if let Some(reason) = self.poll_stop() {
                 return reason;
             }
             let changed = receiver.changed();
-            if let Some(deadline) = self.inner.deadline {
+            if let Some(deadline) = self.inner.stop.deadline {
                 tokio::select! {
                     _changed = changed => {}
                     () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
@@ -299,7 +329,7 @@ impl RunControl {
 
     /// Returns the current instant on the clock that measures the deadline.
     fn now(&self) -> Instant {
-        if self.inner.deadline_uses_tokio_clock {
+        if self.inner.stop.deadline_uses_tokio_clock {
             Instant::from(tokio::time::Instant::now())
         } else {
             Instant::now()
@@ -316,7 +346,7 @@ impl RunControl {
     /// The current instant on the clock that measures this control's deadline.
     #[must_use]
     pub fn tokio_now(&self) -> tokio::time::Instant {
-        if self.inner.deadline_uses_tokio_clock {
+        if self.inner.stop.deadline_uses_tokio_clock {
             tokio::time::Instant::now()
         } else {
             tokio::time::Instant::from_std(Instant::now())
