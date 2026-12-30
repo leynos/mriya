@@ -1,16 +1,16 @@
-//! Tests for the files-from list, transfer failures and filesystem double.
+//! Tests for the filter rules, transfer failures and filesystem double.
 //!
-//! These tests verify the NUL-delimited list contents, cleanup on success and
-//! failure, the missing-destination error, and that the filesystem double
-//! receives the production arguments unchanged.
+//! These tests verify the anchored include rules for difficult names, the
+//! absence of temporary files on success and failure, the missing-destination
+//! error, and that the filesystem double receives the production arguments
+//! unchanged.
 
 use std::{
     ffi::OsString,
-    io::Read as _,
     sync::{Arc, Mutex},
 };
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use mriya::{
     sync::{CommandOutput, CommandRunner, SyncConfig, SyncError, Syncer},
@@ -25,27 +25,37 @@ use super::{
 };
 
 #[test]
-fn fetch_preserves_difficult_names_in_the_files_from_list() {
+fn fetch_preserves_difficult_names_in_anchored_filter_rules() {
     let runner = ListCapturingRunner::default();
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
     let (_temp, destination) = temp_destination();
-    let name = "results with space/it's\ttab-\nline[1]*?";
+    let name = "results with space/it's\ttab-line[1]*?";
 
     syncer
         .fetch(&networking(), name, &destination)
         .expect("the capturing fetch succeeds");
 
-    let lists = runner.lists.lock().expect("list capture lock").clone();
-    let (_, bytes) = lists.first().expect("one captured files-from list");
-    assert_eq!(
-        bytes,
-        format!("{name}\0").as_bytes(),
-        "a difficult declared path must be stored verbatim in the NUL-delimited list"
-    );
+    let arguments = runner
+        .arguments
+        .lock()
+        .expect("argument capture lock")
+        .clone();
+    let args = arguments.first().expect("one rsync argument vector");
+    for rule in [
+        "--include=/results with space",
+        "--include=/results with space/it's\ttab-line\\[1\\]\\*\\?",
+        "--include=/results with space/it's\ttab-line\\[1\\]\\*\\?/***",
+        "--exclude=*",
+    ] {
+        assert!(
+            args.iter().any(|arg| arg == rule),
+            "expected `{rule}` in {args:?}"
+        );
+    }
     assert_eq!(
         destination_entries(&destination),
         Vec::<String>::new(),
-        "the list must be removed after the fetch"
+        "no temporary list may remain in the destination"
     );
 }
 
@@ -60,15 +70,15 @@ fn fetch_reports_a_missing_destination_before_running_rsync() {
 
     let error = syncer
         .fetch(&networking(), "results", &missing)
-        .expect_err("a missing destination cannot hold the files-from list");
+        .expect_err("a missing destination cannot receive files");
 
     assert!(
-        matches!(error, SyncError::FilesFromUnavailable { .. }),
-        "expected FilesFromUnavailable, got {error:?}"
+        matches!(error, SyncError::DestinationUnavailable { .. }),
+        "expected DestinationUnavailable, got {error:?}"
     );
     assert!(
         runner.invocations().is_empty(),
-        "no rsync call may run without a files-from list"
+        "no rsync call may run without an available destination"
     );
 }
 
@@ -107,56 +117,26 @@ fn a_failed_transfer_status_is_a_command_failure(
     assert_eq!(
         destination_entries(&destination),
         Vec::<String>::new(),
-        "a failed transfer must still remove its temporary files-from list"
+        "a failed transfer must leave no temporary file in the destination"
     );
 }
 
-/// A scripted runner that captures the temporary files-from list contents.
+/// A scripted runner that captures rsync argument vectors.
 #[derive(Clone, Default)]
 struct ListCapturingRunner {
-    /// Recorded `(basename, bytes)` for each list seen.
-    lists: CapturedLists,
     /// Recorded rsync argument vectors.
     arguments: CapturedArguments,
 }
-
-/// Captured files-from list contents and arguments, shared between clones.
-type CapturedLists = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// Captured rsync argument vectors, shared between clones.
 type CapturedArguments = Arc<Mutex<Vec<Vec<String>>>>;
 
 impl CommandRunner for ListCapturingRunner {
     fn run(&self, _program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let rendered = string_args(args);
-        for argument in &rendered {
-            let Some(path) = argument.strip_prefix("--files-from=") else {
-                continue;
-            };
-            let mut file = cap_std::fs_utf8::File::open_ambient(path, ambient_authority())
-                .map_err(|error| SyncError::Spawn {
-                    program: String::from("list-capture"),
-                    message: error.to_string(),
-                })?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|error| SyncError::Spawn {
-                    program: String::from("list-capture"),
-                    message: error.to_string(),
-                })?;
-            let name = Utf8Path::new(path)
-                .file_name()
-                .unwrap_or_default()
-                .to_owned();
-            self.lists
-                .lock()
-                .expect("list capture lock")
-                .push((name, bytes));
-        }
         self.arguments
             .lock()
             .expect("argument capture lock")
-            .push(rendered);
+            .push(string_args(args));
         Ok(CommandOutput {
             code: Some(0),
             ..CommandOutput::default()
@@ -165,7 +145,7 @@ impl CommandRunner for ListCapturingRunner {
 }
 
 #[test]
-fn fetch_keeps_wildcards_literal_in_the_files_from_list_and_escapes_the_workspace_operand() {
+fn fetch_keeps_wildcards_literal_in_filters_and_escapes_the_workspace_operand() {
     let runner = ListCapturingRunner::default();
     let syncer = Syncer::new(
         SyncConfig {
@@ -181,22 +161,22 @@ fn fetch_keeps_wildcards_literal_in_the_files_from_list_and_escapes_the_workspac
         .fetch(&networking(), "results[1]", &destination)
         .expect("the capturing fetch succeeds");
 
-    let lists = runner.lists.lock().expect("list capture lock").clone();
-    let (name, bytes) = lists.first().expect("one captured files-from list");
-    assert!(
-        name.starts_with(".mriya-files-from-"),
-        "unexpected list name: {name}"
-    );
-    assert_eq!(
-        bytes, b"results[1]\0",
-        "the declared path must be stored literally in the NUL-delimited list"
-    );
     let arguments = runner
         .arguments
         .lock()
         .expect("argument capture lock")
         .clone();
     let args = arguments.first().expect("one rsync argument vector");
+    for rule in [
+        "--include=/results\\[1\\]",
+        "--include=/results\\[1\\]/***",
+        "--exclude=*",
+    ] {
+        assert!(
+            args.iter().any(|arg| arg == rule),
+            "expected literal escaped rule `{rule}` in {args:?}"
+        );
+    }
     let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
     assert_eq!(
         args.get(terminator + 1).map(String::as_str),
@@ -212,13 +192,14 @@ fn fetch_keeps_wildcards_literal_in_the_files_from_list_and_escapes_the_workspac
         rsync_path.ends_with(" mriya '/remote[1]'")
             && rsync_path.contains("root=$1; shift;")
             && rsync_path.contains("[ -L \"$root\" ]")
-            && rsync_path.contains("-ef /proc/self/fd/9"),
+            && rsync_path.contains("-ef /proc/self/fd/9")
+            && rsync_path.contains("declared_path="),
         "the guard must escape and check the wildcard root literally: {rsync_path}"
     );
     assert_eq!(
         destination_entries(&destination),
         Vec::<String>::new(),
-        "the list must be removed after the fetch"
+        "no temporary list may remain after the fetch"
     );
 }
 

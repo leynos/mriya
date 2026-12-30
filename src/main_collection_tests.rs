@@ -4,10 +4,13 @@
 //! the collection request through the same seam the binary uses, so invalid
 //! paths and non-empty destinations are proven to fail before provisioning.
 
+use std::time::Duration;
+
+use mriya::collect::{CollectionPolicy, DEFAULT_COLLECTION_DIGEST_TIMEOUT};
 use rstest::rstest;
 
 use super::*;
-use crate::cli_args::build_collection_request;
+use crate::cli_args::{build_collection_request, collection_policy};
 
 #[test]
 fn collect_requires_collect_to() {
@@ -162,5 +165,82 @@ fn a_non_empty_collect_destination_is_rejected() {
     assert!(
         matches!(error, CliError::InvalidCollection(_)),
         "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn collect_digest_timeout_overrides_the_collection_policy() {
+    let cli = Cli::try_parse_from([
+        "mriya",
+        "run",
+        "--collect",
+        "results",
+        "--collect-to",
+        "artefacts",
+        "--collect-digest-timeout",
+        "7200",
+        "--",
+        "echo",
+    ])
+    .expect("a positive digest timeout should parse");
+    let Cli::Run(command) = cli else {
+        panic!("the arguments should select the run subcommand");
+    };
+
+    assert_eq!(command.collect_digest_timeout, Some(7200));
+    let policy = collection_policy(command.collect_digest_timeout);
+    assert_eq!(policy.digest_timeout, Duration::from_secs(7200));
+}
+
+#[rstest]
+#[case::zero("0")]
+#[case::negative("-1")]
+#[case::not_a_number("soon")]
+fn collect_digest_timeout_must_be_a_positive_integer(#[case] value: &str) {
+    let flag = format!("--collect-digest-timeout={value}");
+    let error = Cli::try_parse_from([
+        "mriya",
+        "run",
+        "--collect-to",
+        "artefacts",
+        flag.as_str(),
+        "--",
+        "echo",
+    ])
+    .expect_err("an invalid digest timeout should be rejected");
+
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+}
+
+#[test]
+fn collect_digest_timeout_requires_collect_to() {
+    let error = Cli::try_parse_from([
+        "mriya",
+        "run",
+        "--collect-digest-timeout",
+        "60",
+        "--",
+        "echo",
+    ])
+    .expect_err("--collect-digest-timeout without --collect-to must be rejected");
+
+    assert_eq!(
+        error.kind(),
+        clap::error::ErrorKind::MissingRequiredArgument
+    );
+    assert!(
+        error.to_string().contains("--collect-to"),
+        "the diagnostic must name the missing flag: {error}"
+    );
+}
+
+#[test]
+fn collection_policy_defaults_to_the_standard_digest_timeout() {
+    assert_eq!(
+        collection_policy(None),
+        CollectionPolicy {
+            digest_timeout: DEFAULT_COLLECTION_DIGEST_TIMEOUT,
+            ..CollectionPolicy::default()
+        }
     );
 }

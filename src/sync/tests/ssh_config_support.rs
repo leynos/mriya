@@ -57,6 +57,30 @@ pub(super) fn ssh_effective_config_from_args(
     ensure_ssh_success(&output, "ssh -G")
 }
 
+/// Runs `ssh -G` with `args`, adding `environment` through the child process
+/// environment, and returns the rendered options.
+pub(super) fn ssh_effective_config_with_env(
+    args: &[std::ffi::OsString],
+    environment: &[(&str, &str)],
+) -> Result<String, String> {
+    let mut command = Command::new("ssh");
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    let output = command
+        .args(args)
+        .arg("-G")
+        .arg("mriya-precedence.invalid")
+        .output()
+        .map_err(|error| {
+            format!(
+                "the SSH include test needs a real ssh binary on PATH; install OpenSSH \
+                 client and retry: {error}"
+            )
+        })?;
+    ensure_ssh_success(&output, "ssh -G")
+}
+
 /// Runs `ssh -vvv -G` with `HOME` set to `HOME` and returns standard output
 /// and the diagnostic trace.
 pub(super) fn ssh_debug_config_with_home(

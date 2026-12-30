@@ -219,7 +219,8 @@ mriya run --collect results --collect logs --collect-to ./artefacts -- cargo tes
 run manifest and copies nothing. `--timeout <SECONDS>` prefixes the remote
 command with `timeout --kill-after=30s <N>s`, so a command that exceeds the
 deadline is stopped and collection still runs; the value must be a positive
-integer.
+integer. `--collect-digest-timeout <SECONDS>` raises or lowers the per-digest
+budget for this run; it requires `--collect-to` and must be a positive integer.
 
 ### Path and destination rules
 
@@ -240,22 +241,28 @@ destination, so `--collect results` writes `<DIR>/results/...`.
 
 ### Guest prerequisites
 
-Collection needs rsync 3.0.0 or later on the guest and GNU `sha256sum` with the
-`--zero` option. Collection commands and the reverse transfer's remote rsync
-open the workspace root through a guarded wrapper and reject a symlink or a
-root replaced after opening, then change directory through an open descriptor.
-The digest walks from that anchored root with GNU `find`, and the reverse
-transfer uses `.` with a temporary NUL-delimited `--files-from` list, so rsync
-never follows an intermediate symlink component. On a guest without the digest
-tools the digest step fails, verification is reported as `unavailable`, and the
-transfer still runs.
+Collection needs rsync 3.0.0 or later, GNU `find`, GNU coreutils `dd`,
+`realpath`, `stat` and `sha256sum` on the guest. Collection commands and the
+reverse transfer's remote rsync open the workspace root through a guarded
+wrapper and reject a symlink or a root replaced after opening, then change
+directory through an open descriptor. The first successful boundary check also
+reports the opened root's device and inode identity, and later digest and
+transfer commands reject a root that no longer has that identity, so replacing
+the root between commands is detected. The digest walks from that anchored root
+with GNU `find`; each regular file is opened with a no-follow descriptor and
+rechecked for replacement while it is hashed, and any symlink component fails
+the path. The reverse transfer uses `.` with anchored include rules that select
+the declared path and exclude everything else, so rsync never follows an
+intermediate symlink component. On a guest without the digest tools the digest
+step fails, verification is reported as `unavailable`, and the transfer still
+runs.
 
 ### Verification and retries
 
-The guest produces one NUL-delimited `sha256sum --zero` listing per path before
-the transfer. After the transfer, Mriya hashes each received regular file
-locally with a fixed-size buffer and compares the two sets. Each path is
-reported as one of:
+The guest produces one NUL-delimited listing per path before the transfer:
+SHA-256 digests computed from files opened through no-follow descriptors. After
+the transfer, Mriya hashes each received regular file locally with a fixed-size
+buffer and compares the two sets. Each path is reported as one of:
 
 - `collected` — the transfer succeeded and every file matched the guest
   digest with no unexpected file;
@@ -280,16 +287,17 @@ base. It then sets `ServerAliveInterval 15` and `ServerAliveCountMax 4` in a
 while any value you set for those options still takes precedence. The private
 tree is created with owner-only permissions and removed when the syncer is
 dropped. The guest digest command is bounded at 30 minutes by default so a
-`sha256sum` blocked on a guest filesystem cannot hold teardown open while
-`sshd` still answers keepalives; a healthy hash of a large artefact fits that
-budget, and library callers can change `CollectionPolicy::digest_timeout`. The
-guest directory setup, workspace boundary check and cleanup commands are
-bounded at 60 seconds. With `--timeout`, a workload that exceeds the deadline
-exits 124 from `timeout`, and one that ignores `SIGTERM` is killed after 30
-seconds and exits 137. The manifest's `timed_out` hint is true when a timeout
-was set and the status is 124 or 137. Status 124 is the `timeout` utility's own
-signal of an expired deadline, but status 137 can also come from `SIGKILL` for
-another reason, so the hint is not proof either way.
+digest blocked on a guest filesystem cannot hold teardown open while `sshd`
+still answers keepalives; a healthy hash of a large artefact fits that budget,
+and callers can raise it with `--collect-digest-timeout` or library callers can
+change `CollectionPolicy::digest_timeout`. The guest directory setup, workspace
+boundary check and cleanup commands are bounded at 60 seconds. With
+`--timeout`, a workload that exceeds the deadline exits 124 from `timeout`, and
+one that ignores `SIGTERM` is killed after 30 seconds and exits 137. The
+manifest's `timed_out` hint is true when a timeout was set and the status is
+124 or 137. Status 124 is the `timeout` utility's own signal of an expired
+deadline, but status 137 can also come from `SIGKILL` for another reason, so
+the hint is not proof either way.
 
 ### Exit-status policy
 
@@ -332,12 +340,14 @@ transferring a declared path, every cumulative component of that path is
 checked in the workspace: a path that traverses or ends in a symbolic link
 fails without transferring anything. Collection commands and the reverse
 transfer anchor at an opened workspace root, reject a symlink or replaced root,
+verify the root's device and inode identity captured by the boundary check,
 recheck every prefix for a symbolic link in the same digest command that
-hashes, and select the declared path through a `--files-from` list for rsync,
-so a component or workspace root replaced between validation and access cannot
-redirect hashing or copying outside the workspace. Symlinks inside a collected
-tree that point outside it are dropped by rsync's `--safe-links`, and symlinks
-are never followed or hashed locally.
+hashes, open each file with a no-follow descriptor while hashing, and select
+the declared path through anchored include rules for rsync, so a component or
+workspace root replaced between validation and access cannot redirect hashing
+or copying outside the workspace. Symlinks inside a collected tree that point
+outside it are dropped by rsync's `--safe-links`, and symlinks are never
+followed or hashed locally.
 
 ## Boot volume
 

@@ -9,7 +9,10 @@ mod collect {
     //! Integration test modules for collection primitives.
 
     pub mod boundary;
+    mod deadline;
+    pub mod digest_probe;
     pub mod double;
+    mod double_race;
     pub mod fetch_args;
     mod fetch_lists;
     mod fetch_support;
@@ -21,6 +24,7 @@ mod collect {
     mod live_digest_support;
     mod race;
     mod race_hook;
+    mod root_race;
     pub mod rsh_tokens;
     mod rsync_copy;
     mod rsync_ops;

@@ -22,6 +22,7 @@ mod flow;
 mod mount;
 mod observation;
 mod phases;
+mod policy;
 mod support;
 
 pub use cancel_error::RunCancellation;
@@ -33,7 +34,6 @@ use crate::{
     bench::observe::{NoopObserver, RunObserver},
     cancel::Cancellation,
     cleanup::{CleanupFailure, CleanupReport},
-    collect::CollectionRequest,
     ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
@@ -274,41 +274,6 @@ where
     #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
         self.reporter = Some(reporter);
-        self
-    }
-
-    /// Installs artefact collection for this run.
-    ///
-    /// Collection runs once after the remote stage (pre-hook, workload and
-    /// post-hook) ends and before teardown, whether that stage succeeded, exited
-    /// non-zero or failed. A run cancelled by a signal skips collection. The
-    /// reporter receives the report on every path collection runs, and a
-    /// collection failure is never returned as a [`RunError`].
-    ///
-    /// # Parameters
-    /// - `request`: the validated paths and prepared local destination.
-    /// - `reporter`: receives the report once collection finishes.
-    ///
-    /// # Returns
-    /// The orchestrator with collection configured.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// let request = CollectionRequest::new(
-    ///     vec![CollectPath::parse("results")?],
-    ///     camino::Utf8Path::new("./artefacts"),
-    /// )?;
-    /// let orchestrator = orchestrator
-    ///     .with_collection(request, std::sync::Arc::new(NoopCollectionReporter));
-    /// ```
-    #[must_use]
-    pub fn with_collection(
-        mut self,
-        request: CollectionRequest,
-        reporter: Arc<dyn CollectionReporter>,
-    ) -> Self {
-        self.collection = Some(collection::CollectionConfig { request, reporter });
         self
     }
 

@@ -48,6 +48,7 @@ use crate::{
     cli::RunCommand,
     cli_args::{
         build_collection_request,
+        collection_policy,
         command_with_timeout,
         render_remote_command,
         validate_command_args,
@@ -180,7 +181,11 @@ pub(crate) async fn execute_run(
         }));
     if let Some(collection_request) = collection.as_ref() {
         let reporter: Arc<dyn CollectionReporter> = collection_reporter.clone();
-        orchestrator = orchestrator.with_collection(collection_request.clone(), reporter);
+        orchestrator = orchestrator.with_collection_policy(
+            collection_request.clone(),
+            collection_policy(args.collect_digest_timeout),
+            reporter,
+        );
     }
 
     let user_request = RunRequest {

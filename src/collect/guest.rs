@@ -11,7 +11,10 @@
 //! on a guest filesystem even while `sshd` keeps answering keepalives; SSH's
 //! `ConnectTimeout` and keepalive defaults still end a stalled connection.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 /// Fallback offset used when a configured digest timeout cannot be added to
 /// `Instant` without overflowing.
@@ -25,6 +28,7 @@ use crate::{
     sync::{
         BoundedRemoteCommand,
         COLLECTION_COMMAND_TIMEOUT_SECONDS,
+        CollectionWorkspaceCommand,
         CommandRunner,
         RemoteCommandOutput,
         SyncError,
@@ -40,6 +44,9 @@ pub(super) struct GuestDigest<'a, R: CommandRunner> {
     networking: &'a InstanceNetworking,
     /// Absolute guest directory holding this run's listings.
     directory: String,
+    /// `stat` device and inode identity of the workspace root captured by the
+    /// boundary check, verified by later commands and the transfer wrapper.
+    root_identity: Mutex<Option<String>>,
 }
 
 impl<'a, R: CommandRunner> GuestDigest<'a, R> {
@@ -49,11 +56,47 @@ impl<'a, R: CommandRunner> GuestDigest<'a, R> {
             syncer,
             networking,
             directory: guest_directory(),
+            root_identity: Mutex::new(None),
         }
     }
 
     /// Returns the absolute guest directory path.
     pub(super) fn directory(&self) -> &str { &self.directory }
+
+    /// Returns the workspace root identity captured by an earlier boundary
+    /// check, when one was reported.
+    pub(super) fn expected_root_identity(&self) -> Option<String> {
+        self.root_identity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Records the workspace root identity reported by a boundary check.
+    ///
+    /// A different identity means the configured path now names another
+    /// directory, so collection rejects the path instead of trusting the
+    /// earlier boundary result.
+    ///
+    /// # Errors
+    ///
+    /// Returns a reason naming both identities when the recorded identity
+    /// differs from `identity`.
+    pub(super) fn record_root_identity(&self, identity: &str) -> Result<(), String> {
+        let mut recorded = self
+            .root_identity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match recorded.as_deref() {
+            Some(existing) if existing != identity => {
+                Err(format!("expected {existing}, found {identity}"))
+            }
+            _ => {
+                *recorded = Some(identity.to_owned());
+                Ok(())
+            }
+        }
+    }
 
     /// Creates the guest directory exclusively, returning a reason when it
     /// cannot be created.
@@ -108,7 +151,12 @@ impl<'a, R: CommandRunner> GuestDigest<'a, R> {
         let deadline = Instant::now()
             .checked_add(timeout)
             .unwrap_or_else(|| Instant::now() + MAX_DIGEST_OFFSET);
-        let call = BoundedRemoteCommand { command, deadline };
+        let root_identity = self.expected_root_identity();
+        let call = CollectionWorkspaceCommand {
+            command,
+            deadline,
+            root_identity: root_identity.as_deref(),
+        };
         self.syncer
             .run_collection_command_until_with_env(self.networking, &call, env)
     }
@@ -141,11 +189,17 @@ impl<'a, R: CommandRunner> GuestDigest<'a, R> {
     ) -> Result<RemoteCommandOutput, SyncError> {
         let deadline =
             Instant::now() + Duration::from_secs(u64::from(COLLECTION_COMMAND_TIMEOUT_SECONDS));
-        let call = BoundedRemoteCommand { command, deadline };
         if workspace {
+            let root_identity = self.expected_root_identity();
+            let call = CollectionWorkspaceCommand {
+                command,
+                deadline,
+                root_identity: root_identity.as_deref(),
+            };
             self.syncer
                 .run_collection_command_until_with_env(self.networking, &call, env)
         } else {
+            let call = BoundedRemoteCommand { command, deadline };
             self.syncer
                 .run_collection_raw_until_with_env(self.networking, &call, env)
         }

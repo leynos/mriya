@@ -1,15 +1,15 @@
 //! Collection operand and helper construction for reverse transfers.
 //!
 //! These helpers normalize a configured workspace path for the workspace root
-//! guard, provide the temporary `--files-from` list that selects one declared
-//! path, render a remote host for that operand, and escape wildcard
-//! metacharacters for secluded rsync arguments.
+//! guard, validate the local destination, build anchored filter rules that
+//! select one declared path during a reverse transfer, render a remote host for
+//! that operand, and escape wildcard metacharacters for secluded rsync
+//! arguments.
 
 use std::net::IpAddr;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use uuid::Uuid;
 
 use super::SyncError;
 
@@ -25,9 +25,9 @@ use super::SyncError;
 ///
 /// The reverse transfer uses `.` as its remote operand after the guard changes
 /// directory through an open descriptor for this root, and selects the declared
-/// path through a `--files-from` list. This prevents both a replaced workspace
-/// root and a replaced intermediate component from redirecting the transfer
-/// outside the workspace.
+/// path through anchored include filters. This prevents both a replaced
+/// workspace root and a replaced intermediate component from redirecting the
+/// transfer outside the workspace.
 ///
 /// # Parameters
 /// - `remote_path`: configured remote workspace path.
@@ -38,62 +38,59 @@ pub(super) fn collection_workspace_root(remote_path: &str) -> String {
     normalize_workspace_path(remote_path)
 }
 
-/// A temporary local `--files-from` list containing one declared path.
+/// Verifies that the local destination directory can be opened before
+/// building a transfer.
 ///
-/// The list lives in the local destination so it can be removed as soon as
-/// the transfer returns, including on failure. Entries are NUL-terminated so
-/// names with newlines, quotes or leading dashes reach rsync literally.
-pub(super) struct FilesFromList {
-    /// Capability over the destination that holds the list.
-    directory: Dir,
-    /// File name below the destination.
-    name: String,
-    /// Absolute path passed to rsync as `--files-from`.
-    path: Utf8PathBuf,
-}
-
-impl FilesFromList {
-    /// Creates a list in `destination` selecting `relative_path`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::FilesFromUnavailable`] when the destination cannot
-    /// be opened or the list file cannot be written.
-    pub(super) fn create(destination: &Utf8Path, relative_path: &str) -> Result<Self, SyncError> {
-        let directory =
-            Dir::open_ambient_dir(destination, ambient_authority()).map_err(|error| {
-                SyncError::FilesFromUnavailable {
-                    message: format!("cannot open the destination: {error}"),
-                }
-            })?;
-        let name = format!(".mriya-files-from-{}", Uuid::new_v4().simple());
-        let entry = relative_path.strip_prefix("./").unwrap_or(relative_path);
-        let mut content = Vec::with_capacity(entry.len() + 1);
-        content.extend_from_slice(entry.as_bytes());
-        content.push(0);
-        directory
-            .write(&name, &content)
-            .map_err(|error| SyncError::FilesFromUnavailable {
-                message: format!("cannot write the list: {error}"),
-            })?;
-        let path = destination.join(&name);
-        Ok(Self {
-            directory,
-            name,
-            path,
+/// The transfer no longer writes a temporary `--files-from` list into the
+/// destination, so this check reports an unusable destination as a collection
+/// error before rsync is spawned.
+pub(super) fn ensure_destination_available(destination: &Utf8Path) -> Result<(), SyncError> {
+    Dir::open_ambient_dir(destination, ambient_authority())
+        .map(|_directory| ())
+        .map_err(|error| SyncError::DestinationUnavailable {
+            message: format!("cannot open the destination: {error}"),
         })
-    }
-
-    /// Returns the absolute list path handed to `--files-from`.
-    pub(super) fn path(&self) -> &Utf8Path { &self.path }
 }
 
-impl Drop for FilesFromList {
-    fn drop(&mut self) {
-        // The list is disposable; a cleanup failure must not mask the transfer
-        // result. `remove_file` never follows a symlink at the leaf name.
-        drop(self.directory.remove_file(&self.name));
+/// Builds anchored rsync include rules that select `relative_path` from the
+/// workspace root and exclude everything else.
+///
+/// The source is `.`, so every ancestor of the declared path must be included
+/// explicitly for rsync to descend into it. Including the declared path itself
+/// and its recursion matches a directory's contents while excluding sibling
+/// entries. Wildcard metacharacters are escaped so a literal file name cannot
+/// expand into a different path on the guest. A leading `./` and trailing
+/// slashes are removed because they do not change the declared path.
+pub(super) fn collection_filter_rules(relative_path: &str) -> Vec<String> {
+    let trimmed = relative_path.trim_end_matches('/');
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let mut rules = Vec::new();
+    let mut prefix = String::new();
+    for component in normalized.split('/').filter(|part| !part.is_empty()) {
+        prefix.push('/');
+        prefix.push_str(&escape_filter_pattern(component));
+        rules.push(format!("--include={prefix}"));
     }
+    if !prefix.is_empty() {
+        rules.push(format!("--include={prefix}/***"));
+    }
+    rules.push(String::from("--exclude=*"));
+    rules
+}
+
+/// Escapes rsync filter wildcard metacharacters in one path component.
+///
+/// `CollectPath` rejects backslashes, but escaping one here as well keeps the
+/// helper correct for the public `fetch` API.
+fn escape_filter_pattern(component: &str) -> String {
+    let mut escaped = String::with_capacity(component.len());
+    for character in component.chars() {
+        if matches!(character, '\\' | '*' | '?' | '[' | ']') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// Removes empty and `.` components from a configured workspace path.

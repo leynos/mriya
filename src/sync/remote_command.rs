@@ -98,40 +98,112 @@ const WORKSPACE_ROOT_CHECKS: &str = concat!(
     "cd /proc/self/fd/9 || exit 1; "
 );
 
-/// Builds the shell prefix that anchors a collection command at `root`.
-pub(crate) fn workspace_root_guard(root: &str) -> String {
-    let escaped_root = escape(root.into());
-    format!("root={escaped_root}; {WORKSPACE_ROOT_CHECKS}")
+/// Returns the shell check that verifies the opened root matches an earlier
+/// collection command's root identity.
+///
+/// The identity is `stat`'s `%d:%i` pair for the descriptor-anchored root. A
+/// replaced directory has a different identity even when the path resolves to
+/// a real directory, so this catches replacement between collection commands
+/// that the per-command symlink and `-ef` checks cannot see. Exit status 42 is
+/// the collection boundary sentinel.
+fn root_identity_check(expected_identity: Option<&str>) -> String {
+    expected_identity.map_or_else(String::new, |identity| {
+        let escaped = escape(identity.into());
+        format!(
+            concat!(
+                "expected_root_identity={escaped}; ",
+                "actual_root_identity=$(stat -L -c '%d:%i' /proc/self/fd/9) || exit 1; ",
+                "if [ \"$actual_root_identity\" != \"$expected_root_identity\" ]; then ",
+                "printf 'mriya: workspace root changed: %s\\n' \"$root\" >&2; exit 42; fi; "
+            ),
+            escaped = escaped
+        )
+    })
 }
 
 /// Builds the `--rsync-path` wrapper that anchors the remote sender at `root`.
 ///
 /// rsync appends its server arguments after the wrapper, so the wrapper reads
 /// the root from its first argument, applies the same descriptor-anchored
-/// guard as collection commands, and then executes the remote `rsync` with the
-/// remaining arguments. The wrapper is passed as one shell command string;
-/// both the script and root are shell-escaped, so a workspace path containing
-/// spaces or metacharacters is one literal operand.
-pub(crate) fn workspace_rsync_path(root: &str) -> String {
-    let script = format!("root=$1; shift; {WORKSPACE_ROOT_CHECKS} exec rsync \"$@\"");
+/// guard as collection commands, optionally verifies the captured root
+/// identity, rejects a missing declared path with rsync's link-stat failure,
+/// and then executes the remote `rsync` with the remaining arguments. The
+/// wrapper is passed as one shell command string; the script, root, identity
+/// and declared path are shell-escaped, so a workspace path containing spaces
+/// or metacharacters is one literal operand.
+pub(crate) fn workspace_rsync_path(
+    root: &str,
+    expected_identity: Option<&str>,
+    declared_path: Option<&str>,
+) -> String {
+    let identity_check = root_identity_check(expected_identity);
+    let declared_check = declared_path.map_or_else(String::new, declared_path_check);
+    let script = format!(
+        "root=$1; shift; {WORKSPACE_ROOT_CHECKS}{identity_check}{declared_check}exec rsync \"$@\""
+    );
     let escaped_script = escape(script.into());
     let escaped_root = escape(root.into());
     format!("sh -c {escaped_script} mriya {escaped_root}")
 }
 
-/// Builds a collection workspace command that runs at a guarded workspace root.
+/// Builds the shell check for a declared path inside the guarded root.
 ///
-/// The cache routing preamble is preserved for parity with ordinary remote
-/// commands, while the workspace directory change goes through the guarded
-/// open descriptor rather than the configured path.
-pub(crate) fn build_guarded_remote_command(
+/// Every cumulative prefix is tested for a symbolic link before the declared
+/// leaf is checked for absence, so a raced intermediate link is reported as a
+/// boundary rejection rather than a missing path. A genuinely missing path
+/// reports rsync's own `link_stat` failure text and status 23, preserving the
+/// transfer error callers already surface. The path is shell-escaped because
+/// it comes from the collection request.
+fn declared_path_check(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let mut check = String::new();
+    let mut prefix = String::new();
+    for component in normalized.split('/').filter(|part| !part.is_empty()) {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(component);
+        let operand = escape(format!("./{prefix}").into());
+        let segment = format!(
+            concat!(
+                "prefix={operand}; ",
+                "if [ -L \"$prefix\" ]; then ",
+                "printf 'mriya: symbolic link component: %s\\n' \"$prefix\" >&2; ",
+                "exit 42; fi; "
+            ),
+            operand = operand
+        );
+        check.push_str(&segment);
+    }
+    let escaped = escape(normalized.into());
+    let segment = format!(
+        concat!(
+            "declared_path={escaped}; ",
+            "if [ ! -e \"./$declared_path\" ] && [ ! -L \"./$declared_path\" ]; then ",
+            "printf 'rsync: link_stat \"%s\" failed: No such file or directory (2)\\n' ",
+            "\"$declared_path\" >&2; exit 23; fi; "
+        ),
+        escaped = escaped
+    );
+    check.push_str(&segment);
+    check
+}
+
+/// Builds a collection workspace command that runs at a guarded workspace root
+/// and verifies the supplied root identity when one was captured earlier.
+pub(crate) fn build_guarded_remote_command_with_identity(
     config: &SyncConfig,
     root: &str,
+    expected_identity: Option<&str>,
     remote_command: &str,
 ) -> String {
     let cache_preamble = cache_routing_preamble(config);
-    let guard = workspace_root_guard(root);
-    format!("{cache_preamble}{guard}cd . || exit 1; {remote_command}")
+    let escaped_root = escape(root.into());
+    let identity_check = root_identity_check(expected_identity);
+    format!(
+        "{cache_preamble}root={escaped_root}; {WORKSPACE_ROOT_CHECKS}{identity_check}cd . || exit 1; {remote_command}"
+    )
 }
 
 /// Builds a remote command string with an optional cache routing preamble.

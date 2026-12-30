@@ -23,12 +23,12 @@ mod util;
 mod workspace;
 
 pub use camino::Utf8PathBuf;
-pub(crate) use collect::FetchContext;
 pub use collect::{
     COLLECTION_COMMAND_TIMEOUT_SECONDS,
     COLLECTION_CONNECT_TIMEOUT_SECONDS,
     COLLECTION_IO_TIMEOUT_SECONDS,
 };
+pub(crate) use collect::{CollectionWorkspaceCommand, FetchContext};
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,

@@ -8,8 +8,10 @@
 //! reverse transfer first open the workspace root and reject a symlink or a
 //! replaced root, the digest walk starts at that anchored root and rejects a
 //! symlink prefix in the same command that hashes, and the reverse transfer
-//! uses a root-anchored `--files-from` traversal that does not follow
-//! intermediate symlinks.
+//! uses root-anchored include filters with no-follow transfers. The first
+//! successful boundary check also reports the opened root's device and inode
+//! identity, which later commands and the transfer wrapper verify so replacing
+//! the root with another directory between commands is detected.
 
 use mockable::Env;
 use shell_escape::unix::escape;
@@ -17,15 +19,19 @@ use shell_escape::unix::escape;
 use super::{guest::GuestDigest, report::CollectionPolicy, spec::CollectPath};
 use crate::sync::{CommandRunner, RemoteCommandOutput, SyncError};
 
-/// Exit status the guest boundary check uses when a component is a symlink.
+/// Exit status the guest boundary check uses when a component is a symlink or
+/// the workspace root identity changed.
 pub(super) const SYMLINK_COMPONENT_STATUS: i32 = 42;
+
+/// Prefix of the boundary-check stdout line reporting the opened root identity.
+const ROOT_IDENTITY_MARKER: &str = "mriya-root-identity=";
 
 /// Outcome of one boundary-check command.
 enum BoundaryOutcome {
     /// Every component of the declared path is not a symbolic link.
-    Clear,
-    /// A component is a symbolic link and the path must not be transferred.
-    SymlinkComponent(String),
+    Clear(Option<String>),
+    /// The boundary was crossed or the workspace root changed.
+    Rejected(String),
     /// The check itself failed and may be retried.
     Failed(String),
 }
@@ -59,8 +65,15 @@ pub(super) fn check<R: CommandRunner>(
     for attempt in 1..=max_attempts {
         let outcome = classify(guest.run_bounded_workspace(&command, env), path);
         match outcome {
-            BoundaryOutcome::Clear => return Ok(()),
-            BoundaryOutcome::SymlinkComponent(reason) => return Err(reason),
+            BoundaryOutcome::Clear(identity) => {
+                if let Some(reported) = identity.as_deref() {
+                    guest
+                        .record_root_identity(reported)
+                        .map_err(|detail| root_changed_reason(path, &detail))?;
+                }
+                return Ok(());
+            }
+            BoundaryOutcome::Rejected(reason) => return Err(reason),
             BoundaryOutcome::Failed(reason) => last_error = reason,
         }
         if attempt < max_attempts {
@@ -91,10 +104,13 @@ fn boundary_check_command(path: &CollectPath) -> String {
             "for prefix in {operands}; do ",
             "if [ -L \"$prefix\" ]; then ",
             "printf 'mriya: symbolic link component: %s\\n' \"$prefix\" >&2; ",
-            "exit {status}; fi; done"
+            "exit {status}; fi; done; ",
+            "identity=$(stat -L -c '%d:%i' /proc/self/fd/9) || exit 1; ",
+            "printf '{marker}%s\\n' \"$identity\""
         ),
         operands = operands,
         status = SYMLINK_COMPONENT_STATUS,
+        marker = ROOT_IDENTITY_MARKER,
     )
 }
 
@@ -115,29 +131,77 @@ pub(super) fn cumulative_prefixes(path: &CollectPath) -> Vec<String> {
 /// Maps a boundary-check command result to its decision.
 fn classify(result: Result<RemoteCommandOutput, SyncError>, path: &CollectPath) -> BoundaryOutcome {
     match result {
-        Ok(output) if output.exit_code == Some(0) => BoundaryOutcome::Clear,
+        Ok(output) if output.exit_code == Some(0) => match parse_root_identity(&output.stdout) {
+            Ok(identity) => BoundaryOutcome::Clear(identity),
+            Err(detail) => BoundaryOutcome::Failed(failure_detail_reason(path, &detail)),
+        },
         Ok(output) if output.exit_code == Some(SYMLINK_COMPONENT_STATUS) => {
-            BoundaryOutcome::SymlinkComponent(symlink_reason(path, output.stderr.trim()))
+            BoundaryOutcome::Rejected(rejection_reason(path, output.stderr.trim()))
         }
         Ok(output) => BoundaryOutcome::Failed(failure_reason(path, &output)),
         Err(error) => BoundaryOutcome::Failed(check_error_reason(path, &error)),
     }
 }
 
-/// Formats the rejection reason for a path that resolves through a symbolic
-/// link.
-pub(super) fn rejection_reason(path: &CollectPath, detail: &str) -> String {
-    symlink_reason(path, detail)
+/// Parses the workspace root identity emitted by a successful boundary check.
+///
+/// An empty standard output is accepted as "not reported" for custom command
+/// runners that simulate a successful boundary check without executing the
+/// shell command; a real shell always prints the marker line after `stat`.
+fn parse_root_identity(stdout: &str) -> Result<Option<String>, String> {
+    let mut identity = None;
+    for line in stdout.lines() {
+        let Some(value) = line.strip_prefix(ROOT_IDENTITY_MARKER) else {
+            continue;
+        };
+        if !is_root_identity(value) {
+            return Err(format!(
+                "the workspace boundary check reported a malformed root identity `{value}`"
+            ));
+        }
+        identity = Some(value.to_owned());
+    }
+    Ok(identity)
+}
+
+/// Reports whether `value` has the `<dev>:<inode>` shape `stat` reports.
+///
+/// Both fields must be non-empty ASCII digits, so a malformed marker cannot
+/// be confused with an identity or a plugin extension field.
+fn is_root_identity(value: &str) -> bool {
+    let Some((device, inode)) = value.split_once(':') else {
+        return false;
+    };
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    is_number(device) && is_number(inode) && !inode.contains(':')
 }
 
 /// Formats the rejection reason for a path that resolves through a symbolic
-/// link.
-fn symlink_reason(path: &CollectPath, detail: &str) -> String {
+/// link or whose workspace root changed.
+pub(super) fn rejection_reason(path: &CollectPath, detail: &str) -> String {
+    if detail.contains("workspace root changed") {
+        return root_changed_reason(path, detail);
+    }
     if detail.is_empty() {
         format!("declared path `{path}` contains a symbolic link component")
     } else {
         format!("declared path `{path}` contains a symbolic link component: {detail}")
     }
+}
+
+/// Formats the rejection reason for a workspace root replaced by another
+/// directory.
+fn root_changed_reason(path: &CollectPath, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("declared path `{path}` rejected because the workspace root changed")
+    } else {
+        format!("declared path `{path}` rejected because the workspace root changed: {detail}")
+    }
+}
+
+/// Formats the failure reason for a malformed boundary-check identity report.
+fn failure_detail_reason(path: &CollectPath, detail: &str) -> String {
+    format!("the workspace boundary check for `{path}` failed: {detail}")
 }
 
 /// Formats the failure reason for a boundary check that exited unsuccessfully.

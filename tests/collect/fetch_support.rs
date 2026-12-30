@@ -1,4 +1,4 @@
-//! Shared setup for reverse-transfer argument and files-from tests.
+//! Shared setup for reverse-transfer argument and filter-rule tests.
 
 use std::ffi::OsString;
 

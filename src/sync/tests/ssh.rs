@@ -234,9 +234,10 @@ fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
     syncer
         .run_collection_command_until_with_env(
             &networking,
-            &super::super::BoundedRemoteCommand {
+            &super::super::CollectionWorkspaceCommand {
                 command: "find ./results -type f",
                 deadline,
+                root_identity: None,
             },
             &mockable::DefaultEnv,
         )
@@ -279,9 +280,10 @@ fn collection_digest_commands_are_bounded_and_carry_the_connect_timeout(
     syncer
         .run_collection_command_until_with_env(
             &networking,
-            &super::super::BoundedRemoteCommand {
+            &super::super::CollectionWorkspaceCommand {
                 command: "find . -type f",
                 deadline,
+                root_identity: None,
             },
             &mockable::DefaultEnv,
         )

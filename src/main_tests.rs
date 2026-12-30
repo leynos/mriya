@@ -28,6 +28,7 @@ where
             cloud_init_file: None,
             collect: Vec::new(),
             collect_to: None,
+            collect_digest_timeout: None,
             timeout: None,
             command: vec![String::from("echo")],
         },
@@ -115,6 +116,7 @@ fn echo_command() -> RunCommand {
         cloud_init_file: None,
         collect: Vec::new(),
         collect_to: None,
+        collect_digest_timeout: None,
         timeout: None,
         command: vec![String::from("echo")],
     }
@@ -281,6 +283,7 @@ fn apply_instance_overrides_updates_request() {
         cloud_init_file: None,
         collect: Vec::new(),
         collect_to: None,
+        collect_digest_timeout: None,
         timeout: None,
         command: vec![String::from("echo"), String::from("ok")],
     };

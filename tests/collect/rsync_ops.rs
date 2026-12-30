@@ -4,9 +4,9 @@
 //! corruption and failures deterministically. A test can instead switch it to
 //! the installed `rsync` binary so the collection command shape is exercised
 //! against a supported real rsync version. Either path maps the guarded `.`
-//! source operand into the temporary guest root (checking that the workspace
-//! root is still a non-symlink directory) and reads the temporary
-//! `--files-from` list for a declared-path transfer.
+//! source operand into the temporary guest root, emulates the `--rsync-path`
+//! wrapper's root identity and declared-path checks, and reads the anchored
+//! include rules for a declared-path transfer.
 
 use std::{
     ffi::OsString,
@@ -19,11 +19,13 @@ use std::{
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
+#[cfg(unix)]
+use cap_std::fs_utf8::MetadataExt as _;
 use mriya::sync::{CommandOutput, SyncError};
 
 use super::{
     guest_tree::success,
-    rsync_copy::{copy_entry, read_files_from},
+    rsync_copy::{copy_entry, declared_path_from_filters},
 };
 
 /// Shared state and paths the rsync handler needs.
@@ -40,6 +42,18 @@ pub(super) struct RsyncContext<'a> {
     pub(super) rsync_calls: &'a Arc<AtomicUsize>,
     /// Whether rsync invocations run the installed binary.
     pub(super) real_rsync: &'a Arc<AtomicBool>,
+}
+
+/// The operands a double-mode transfer copies.
+struct DoubleTransfer<'a> {
+    /// Local destination directory.
+    destination: &'a str,
+    /// Optional declared path selected by the include filters.
+    declared: Option<&'a str>,
+    /// Root the source operand resolves into.
+    source_root: &'a Utf8Path,
+    /// Relative path when no declared-path filters are present.
+    relative: &'a str,
 }
 
 /// Handles one rsync invocation.
@@ -64,11 +78,20 @@ pub(super) fn handle_rsync(
         program: String::from("rsync"),
         message: format!("cannot map source operand: {source}"),
     })?;
-    if let Some(rejection) = reject_guarded_source(&source_root, context) {
+    let rsync_path = rsync_path_argument(args);
+    if let Some(rejection) = reject_guarded_source(&source_root, rsync_path, context) {
         return Ok(rejection);
     }
-    let files_from = files_from_argument(args);
-    if let Some(rejection) = consume_simulated_failure(files_from, context) {
+    let declared = declared_path_from_filters(args);
+    if let Some(path) = declared.as_deref()
+        && let Some(rejection) = reject_missing_declared(&source_root, path)
+    {
+        return Ok(rejection);
+    }
+    if let Some(rejection) = reject_symlink_prefix(&source_root, declared.as_deref()) {
+        return Ok(rejection);
+    }
+    if let Some(rejection) = consume_simulated_failure(declared.is_some(), context) {
         return Ok(rejection);
     }
     if context.real_rsync.load(Ordering::SeqCst) {
@@ -76,49 +99,132 @@ pub(super) fn handle_rsync(
     }
     let transfer = DoubleTransfer {
         destination,
-        files_from,
+        declared: declared.as_deref(),
         source_root: &source_root,
         relative: &relative,
     };
-    run_double_transfer(&transfer, context)
+    Ok(run_double_transfer(&transfer, context))
 }
 
-/// The operands a double-mode transfer copies.
-struct DoubleTransfer<'a> {
-    /// Local destination directory.
-    destination: &'a str,
-    /// Optional `--files-from` list path.
-    files_from: Option<&'a str>,
-    /// Root the source operand resolves into.
-    source_root: &'a Utf8Path,
-    /// Relative path when no files-from list is present.
-    relative: &'a str,
+/// Extracts the `--rsync-path` argument value.
+fn rsync_path_argument(args: &[OsString]) -> Option<&str> {
+    let mut iter = args.iter().filter_map(|arg| arg.to_str());
+    while let Some(arg) = iter.next() {
+        if arg == "--rsync-path" {
+            return iter.next();
+        }
+    }
+    None
 }
 
-/// Rejects a transfer whose guarded workspace root has been replaced by a
-/// symlink.
+/// Extracts the root identity embedded in the rsync-path wrapper, when one is
+/// present.
+fn expected_identity_from_wrapper(wrapper: Option<&str>) -> Option<String> {
+    let marker = "expected_root_identity=";
+    let script = wrapper?;
+    let rest = script.split_once(marker)?.1;
+    // `shell_escape` wraps the script in single quotes and re-encodes embedded
+    // quotes as `'\''`, so the escaped identity is surrounded by quoting
+    // fragments. Identity values are always `<dev>:<inode>`, so a contiguous
+    // digit-and-colon run is unambiguous.
+    let begin = rest.find(|character: char| character.is_ascii_digit())?;
+    let digits = rest.split_at_checked(begin)?.1;
+    let end = digits
+        .find(|character: char| !character.is_ascii_digit() && character != ':')
+        .unwrap_or(digits.len());
+    digits.get(..end).map(str::to_owned)
+}
+
+/// Computes the device and inode identity of a directory.
+#[cfg(unix)]
+fn root_identity(path: &Utf8Path) -> Option<String> {
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(path, cap_std::ambient_authority()).ok()?;
+    let metadata = dir.dir_metadata().ok()?;
+    Some(format!("{}:{}", metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn root_identity(_path: &Utf8Path) -> Option<String> { None }
+
+/// Emulates the guard, identity check and declared-path check of the remote
+/// `--rsync-path` wrapper.
 fn reject_guarded_source(
     source_root: &Utf8Path,
+    wrapper: Option<&str>,
     context: &RsyncContext<'_>,
 ) -> Option<CommandOutput> {
-    if source_root == context.workspace_root && source_root.is_symlink() {
+    if source_root != context.workspace_root {
+        return None;
+    }
+    if source_root.is_symlink() {
         return Some(CommandOutput {
-            code: Some(12),
+            code: Some(42),
             stderr: String::from(
                 "mriya: symbolic link component: the workspace root is a symbolic link",
             ),
             ..CommandOutput::default()
         });
     }
+    let expected = expected_identity_from_wrapper(wrapper)?;
+    let actual = root_identity(source_root)?;
+    if actual != expected {
+        return Some(CommandOutput {
+            code: Some(42),
+            stderr: String::from("mriya: workspace root changed"),
+            ..CommandOutput::default()
+        });
+    }
     None
 }
 
-/// Consumes one scripted rsync failure for a files-from call.
+/// Rejects a declared path that does not exist below the workspace root.
+fn reject_missing_declared(source_root: &Utf8Path, declared: &str) -> Option<CommandOutput> {
+    let root =
+        cap_std::fs_utf8::Dir::open_ambient_dir(source_root, cap_std::ambient_authority()).ok()?;
+    match root.symlink_metadata(declared) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(CommandOutput {
+            code: Some(23),
+            stderr: format!(
+                "rsync: link_stat \"{declared}\" failed: No such file or directory (2)"
+            ),
+            ..CommandOutput::default()
+        }),
+        _ => None,
+    }
+}
+
+/// Emulates the wrapper's cumulative prefix symlink checks for a declared path.
+fn reject_symlink_prefix(source_root: &Utf8Path, declared: Option<&str>) -> Option<CommandOutput> {
+    let path = declared?;
+    let root =
+        cap_std::fs_utf8::Dir::open_ambient_dir(source_root, cap_std::ambient_authority()).ok()?;
+    let mut prefix = String::new();
+    for component in path.split('/').filter(|part| !part.is_empty()) {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(component);
+        match root.symlink_metadata(&prefix) {
+            Ok(metadata) if metadata.is_symlink() => {
+                return Some(CommandOutput {
+                    code: Some(42),
+                    stderr: format!("mriya: symbolic link component: ./{prefix}"),
+                    ..CommandOutput::default()
+                });
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+/// Consumes one scripted rsync failure for a declared-path call.
 fn consume_simulated_failure(
-    files_from: Option<&str>,
+    is_declared: bool,
     context: &RsyncContext<'_>,
 ) -> Option<CommandOutput> {
-    if files_from.is_some()
+    if is_declared
         && context
             .fail_rsync_for
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
@@ -136,13 +242,10 @@ fn consume_simulated_failure(
 }
 
 /// Copies the requested paths with the double's own byte-copy implementation.
-fn run_double_transfer(
-    transfer: &DoubleTransfer<'_>,
-    context: &RsyncContext<'_>,
-) -> Result<CommandOutput, SyncError> {
+fn run_double_transfer(transfer: &DoubleTransfer<'_>, context: &RsyncContext<'_>) -> CommandOutput {
     let DoubleTransfer {
         destination,
-        files_from,
+        declared,
         source_root,
         relative,
     } = *transfer;
@@ -152,40 +255,15 @@ fn run_double_transfer(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    if let Some(list_path) = files_from {
-        let entries =
-            read_files_from(Utf8Path::new(list_path)).map_err(|message| SyncError::Spawn {
-                program: String::from("fs-runner"),
-                message,
-            })?;
-        for entry in entries {
-            if let Err(message) =
-                copy_entry(source_root, &destination_root, &entry, corrupt.as_deref())
-            {
-                return Ok(CommandOutput {
-                    code: Some(23),
-                    stderr: message,
-                    ..CommandOutput::default()
-                });
-            }
-        }
-        return Ok(success());
-    }
-    match copy_entry(source_root, &destination_root, relative, corrupt.as_deref()) {
-        Ok(()) => Ok(success()),
-        Err(message) => Ok(CommandOutput {
+    let entry = declared.unwrap_or(relative);
+    match copy_entry(source_root, &destination_root, entry, corrupt.as_deref()) {
+        Ok(()) => success(),
+        Err(message) => CommandOutput {
             code: Some(23),
             stderr: message,
             ..CommandOutput::default()
-        }),
+        },
     }
-}
-
-/// Extracts the path from a `--files-from=<path>` argument.
-fn files_from_argument(args: &[OsString]) -> Option<&str> {
-    args.iter()
-        .filter_map(|arg| arg.to_str())
-        .find_map(|arg| arg.strip_prefix("--files-from="))
 }
 
 /// Runs the installed `rsync` with the source operand rewritten into the
@@ -223,7 +301,7 @@ fn run_real_rsync(
 ///
 /// The source is `.` and the rsync-path guard carries the normalized root. The
 /// double removes `--rsh` and `--rsync-path` and rewrites `host:.` to
-/// `guest_root/.`, preserving every production flag that affects the transfer.
+/// `guest_root/./`, preserving every production flag that affects the transfer.
 fn rewrite_real_rsync_args(
     args: &[OsString],
     context: &RsyncContext<'_>,
@@ -277,7 +355,7 @@ fn local_source_for(source: &str, context: &RsyncContext<'_>) -> String {
         return format!("{}/.", context.workspace_root.as_str());
     };
     if path_part == "." {
-        format!("{}/.", context.workspace_root.as_str())
+        format!("{}/./", context.workspace_root.as_str())
     } else {
         let anchored = path_part.strip_prefix("/./").unwrap_or(path_part);
         format!("{}/./{}", context.guest_root.as_str(), anchored)

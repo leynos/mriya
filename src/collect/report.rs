@@ -22,7 +22,8 @@ pub const DEFAULT_COLLECTION_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// The digest is bounded locally so a `sha256sum` blocked on a guest
 /// filesystem cannot hold teardown open while `sshd` still responds to
 /// keepalives. Thirty minutes leaves room for healthy hashes of large
-/// artefacts; a caller with different needs can override the policy.
+/// artefacts. Library callers can override [`CollectionPolicy::digest_timeout`]
+/// and `mriya run` exposes `--collect-digest-timeout` for the same purpose.
 pub const DEFAULT_COLLECTION_DIGEST_TIMEOUT: Duration = Duration::from_mins(30);
 
 /// Tuning for the collection driver.

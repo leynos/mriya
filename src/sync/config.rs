@@ -182,10 +182,9 @@ pub enum SyncError {
         /// Operating system error string.
         message: String,
     },
-    /// Raised when the temporary collection `--files-from` list cannot be
-    /// created in the local destination.
-    #[error("cannot create the collection files-from list: {message}")]
-    FilesFromUnavailable {
+    /// Raised when the local collection destination cannot be opened.
+    #[error("collection destination unavailable: {message}")]
+    DestinationUnavailable {
         /// Operating system error string.
         message: String,
     },

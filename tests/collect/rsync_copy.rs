@@ -1,44 +1,52 @@
-//! No-follow copy and files-from parsing for the collection test double.
+//! No-follow copy and filter-rule parsing for the collection test double.
 //!
-//! Production collection transfers use a workspace-root rsync source with a
-//! NUL-delimited `--files-from` list. The double reproduces the boundary
-//! relevant parts of that shape: each component is checked without following
-//! symlinks, a missing entry fails with rsync's status text, and a symlink
-//! leaf is skipped without copying anything outside the workspace.
+//! Production collection transfers use a workspace-root rsync source with
+//! anchored `--include=/<path>` and `--exclude=*` rules. The double reproduces
+//! the boundary relevant parts of that shape: each component is checked
+//! without following symlinks, a missing entry fails with rsync's status text,
+//! and a symlink leaf is skipped without copying anything outside the
+//! workspace.
 
-use std::io::Read as _;
+use std::{ffi::OsString, io::Read as _};
 
 use camino::Utf8Path;
-use cap_std::{
-    ambient_authority,
-    fs_utf8::{Dir, File},
-};
+use cap_std::{ambient_authority, fs_utf8::Dir};
 
-/// Reads a NUL-delimited `--files-from` list from `path`.
+/// Extracts the declared path selected by anchored rsync include rules.
 ///
-/// # Errors
-///
-/// Returns a message when the list cannot be read, is not NUL-terminated, or
-/// contains a non-UTF-8 entry.
-pub(super) fn read_files_from(path: &Utf8Path) -> Result<Vec<String>, String> {
-    let mut file = File::open_ambient(path, ambient_authority())
-        .map_err(|error| format!("cannot open the files-from list {path}: {error}"))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| format!("cannot read the files-from list {path}: {error}"))?;
-    if !bytes.is_empty() && !bytes.ends_with(&[0]) {
-        return Err(String::from("the files-from list is not NUL-terminated"));
-    }
-    let mut entries = Vec::new();
-    for record in bytes.split(|byte| *byte == 0) {
-        if record.is_empty() {
-            continue;
+/// The production rule set includes each cumulative ancestor, then `/***` for
+/// the declared path, then `--exclude=*`. The longest include before `/***` is
+/// the declared path; backslash-escaped wildcard characters are unescaped to
+/// recover the literal name.
+pub(super) fn declared_path_from_filters(args: &[OsString]) -> Option<String> {
+    let mut candidates: Vec<String> = args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .filter_map(|arg| arg.strip_prefix("--include="))
+        .filter_map(|pattern| pattern.strip_suffix("/***"))
+        .map(unescape_filter_pattern)
+        .collect();
+    candidates.retain(|candidate| !candidate.is_empty());
+    candidates
+        .pop()
+        .map(|candidate| candidate.trim_start_matches('/').to_owned())
+}
+
+/// Removes rsync filter backslash escapes from a literal path.
+fn unescape_filter_pattern(pattern: &str) -> String {
+    let mut unescaped = String::with_capacity(pattern.len());
+    let mut escaped = false;
+    for character in pattern.chars() {
+        if escaped {
+            unescaped.push(character);
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else {
+            unescaped.push(character);
         }
-        let entry = String::from_utf8(record.to_vec())
-            .map_err(|error| format!("files-from entry is not UTF-8: {error}"))?;
-        entries.push(entry);
     }
-    Ok(entries)
+    unescaped
 }
 
 /// Copies `relative` from `source_root` to `destination_root` without
@@ -57,7 +65,7 @@ pub(super) fn copy_entry(
 ) -> Result<(), String> {
     let normalized = relative.strip_prefix("./").unwrap_or(relative);
     if normalized.is_empty() {
-        return Err(String::from("rsync: empty files-from entry"));
+        return Err(String::from("rsync: empty declared path"));
     }
     let root = Dir::open_ambient_dir(source_root, ambient_authority())
         .map_err(|error| format!("cannot open guest root: {error}"))?;
@@ -140,7 +148,7 @@ fn split_entry(normalized: &str) -> Result<(Vec<&str>, &str), String> {
     let mut components: Vec<&str> = normalized.split('/').collect();
     let leaf = components
         .pop()
-        .ok_or_else(|| String::from("rsync: empty files-from entry"))?;
+        .ok_or_else(|| String::from("rsync: empty declared path"))?;
     Ok((components, leaf))
 }
 

@@ -1,11 +1,12 @@
 //! Guest digest command construction and staging cleanup.
 //!
-//! The guest produces one NUL-delimited SHA-256 listing per declared path via
-//! GNU `sha256sum --zero`. The workspace wrapper anchors the shell to the
-//! opened workspace root and rejects a symlink or replaced root before this
-//! command runs. The walk starts at that root and never follows symlinks: an
-//! uncleared component is detected as a symlink before any file beneath it is
-//! hashed, and the command exits with
+//! The guest produces one NUL-delimited SHA-256 listing per declared path by
+//! walking from a descriptor-anchored workspace root and hashing each regular
+//! file through a no-follow descriptor. The workspace wrapper anchors the shell
+//! to the opened workspace root and rejects a symlink or replaced root before
+//! this command runs. The walk starts at that root and never follows symlinks:
+//! an uncleared component is detected as a symlink before any file beneath it
+//! is hashed, and a symlink that appears during hashing is rejected with
 //! [`SYMLINK_COMPONENT_STATUS`](super::precheck::SYMLINK_COMPONENT_STATUS). The
 //! walk is pruned to the declared path's subtree, so unrelated workspace
 //! directories are not traversed and the boundary decision is part of the same
@@ -56,18 +57,49 @@ pub(super) fn digest_file_path(directory: &str, index: usize) -> String {
     format!("{directory}/{index}.sha256")
 }
 
+/// Shell program run by `find -execdir` to hash each regular file through a
+/// no-follow descriptor and report symlinks that appear during the walk.
+///
+/// `find` physically traverses directories (opening them with `O_NOFOLLOW`)
+/// and starts `-execdir` children in a directory descriptor it still holds.
+/// The script resolves its inherited cwd against the guard's `/proc/self/fd/9`
+/// root, rejects a cwd outside that root, hashes each path with
+/// `dd iflag=nofollow,nonblock` and checks the leaf again after hashing, so a
+/// symlink swapped in before or during hashing cannot redirect a read. Output
+/// is NUL-delimited so names with spaces, quotes or newlines stay literal.
+const DIGEST_EXEC_SCRIPT: &str = concat!(
+    "marker=$1; shift; partial=\"$marker.partial\"; ",
+    "if cwd=$(realpath --relative-to=/proc/self/fd/9 -- /proc/self/cwd 2>/dev/null); then :; ",
+    "else printf 'unknown\\n' >> \"$marker\"; exit 42; fi; ",
+    "case \"$cwd\" in \"\"|/|..|../*) printf '%s\\n' \"$cwd\" >> \"$marker\"; exit 42;; esac; ",
+    "if [ \"$cwd\" = \".\" ]; then prefix=.; else prefix=\"./$cwd\"; fi; ",
+    "for f in \"$@\"; do name=${f#./}; ",
+    "if [ \"$name\" = .. ] || [ \"$name\" = . ]; then continue; fi; ",
+    "if [ -L \"$f\" ]; then printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
+    "rm -f -- \"$partial\"; ",
+    "if dd if=\"$f\" iflag=nofollow,nonblock bs=1048576 status=none > \"$partial\"; then :; else ",
+    "rm -f -- \"$partial\"; ",
+    "if [ -L \"$f\" ]; then printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
+    "exit 1; fi; ",
+    "if [ -L \"$f\" ]; then rm -f -- \"$partial\"; ",
+    "printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
+    "digest=$(sha256sum < \"$partial\") || { rm -f -- \"$partial\"; exit 1; }; ",
+    "rm -f -- \"$partial\"; digest=${digest%% *}; ",
+    "printf '%s  %s/%s\\0' \"$digest\" \"$prefix\" \"$name\"; done"
+);
+
 /// Builds the guest command that writes the SHA-256 listing to `remote_digest`.
 ///
 /// The command walks from the workspace root without following symlinks,
 /// pruning everything outside the declared path. Every cumulative prefix of
 /// the path is checked with `-type l` during that walk, and the first symlink
 /// writes its path to a marker file and stops with
-/// [`SYMLINK_COMPONENT_STATUS`](super::precheck::SYMLINK_COMPONENT_STATUS). A
-/// cleared path's regular files are hashed with `sha256sum --zero`; the
-/// `find` expression prints the escaped path patterns so names with spaces,
-/// quotes, wildcard characters and leading dashes stay literal. Because the
-/// walk never follows symlinks, replacing a checked directory with a symlink
-/// before or during hashing cannot read outside the workspace.
+/// [`SYMLINK_COMPONENT_STATUS`](super::precheck::SYMLINK_COMPONENT_STATUS).
+/// Regular files are hashed by a `find -execdir` shell program that verifies
+/// its directory descriptor is inside the guarded root, opens each file with a
+/// no-follow descriptor and rechecks for a leaf replacement. The `find`
+/// expression escapes the path patterns so names with spaces, quotes, wildcard
+/// characters and leading dashes stay literal.
 pub(super) fn digest_command(path: &CollectPath, remote_digest: &str) -> String {
     let digest = escape(remote_digest.into());
     let marker = escape(format!("{remote_digest}.symlink").into());
@@ -95,7 +127,8 @@ pub(super) fn digest_command(path: &CollectPath, remote_digest: &str) -> String 
 ///
 /// The expression prunes every entry outside the declared subtree, checks
 /// every cumulative prefix for a symbolic link before hashing anything below
-/// it, and hashes only regular files inside the subtree.
+/// it, and hashes only regular files inside the subtree using the
+/// no-follow `-execdir` script.
 fn find_expression(path: &CollectPath) -> String {
     let path_pattern = find_path_escape(path.as_str());
     let subtree = escape(format!("./{path_pattern}").into());
@@ -113,18 +146,20 @@ fn find_expression(path: &CollectPath) -> String {
     let mut traverse = prefixes.clone();
     traverse.push(format!("-path {subtree_children}"));
     let traverse_branches = traverse.join(" -o ");
+    let script = escape(DIGEST_EXEC_SCRIPT.into());
     format!(
         concat!(
             "find . -mindepth 1 ",
             "\\( \\( {prefix_branches} \\) -type l -fprint \"$marker\" -quit \\) -o ",
             "\\( ! \\( {traverse_branches} \\) -prune \\) -o ",
             "\\( \\( -path {subtree} -o -path {subtree_children} \\) -type f ",
-            "-exec sha256sum --zero -- {{}} + \\)"
+            "-execdir sh -c {script} sh \"$marker\" {{}} + \\)"
         ),
         prefix_branches = prefix_branches,
         traverse_branches = traverse_branches,
         subtree = subtree,
         subtree_children = subtree_children,
+        script = script,
     )
 }
 
@@ -190,6 +225,8 @@ mod tests {
         assert!(command.contains("-path ./results -o"), "{command}");
         assert!(command.contains("-path ./results/link -o"), "{command}");
         assert!(command.contains("-type l -fprint"), "{command}");
+        assert!(command.contains("-execdir sh -c"), "{command}");
+        assert!(command.contains("iflag=nofollow,nonblock"), "{command}");
         assert!(command.contains("exit 42"), "{command}");
     }
 

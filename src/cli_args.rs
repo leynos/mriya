@@ -7,8 +7,10 @@
 //! before any instance exists. Keeping them apart from the [`crate::CliError`]
 //! call sites lets tests exercise them without constructing a backend.
 
+use std::time::Duration;
+
 use camino::Utf8Path;
-use mriya::collect::{CollectPath, CollectionRequest};
+use mriya::collect::{CollectPath, CollectionPolicy, CollectionRequest};
 use shell_escape::unix::escape;
 
 use crate::CliError;
@@ -98,6 +100,23 @@ pub(crate) fn command_with_timeout(args: &[String], timeout: Option<u64>) -> Vec
     wrapped.push(format!("{seconds}s"));
     wrapped.extend(args.iter().cloned());
     wrapped
+}
+
+/// Builds the collection policy for `mriya run` from the CLI digest timeout.
+///
+/// # Parameters
+/// - `digest_timeout`: the `--collect-digest-timeout` value in seconds, when supplied.
+///
+/// # Returns
+/// The default collection policy with its digest timeout replaced when one was
+/// supplied.
+#[must_use]
+pub(crate) fn collection_policy(digest_timeout: Option<u64>) -> CollectionPolicy {
+    let mut policy = CollectionPolicy::default();
+    if let Some(seconds) = digest_timeout {
+        policy.digest_timeout = Duration::from_secs(seconds);
+    }
+    policy
 }
 
 /// Validates `--collect` paths and prepares `--collect-to` into a request.

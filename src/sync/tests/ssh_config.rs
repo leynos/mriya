@@ -22,6 +22,7 @@ use super::{
         option_value,
         ssh_effective_config_from_args,
         ssh_effective_config_with_debug,
+        ssh_effective_config_with_env,
         user_config_path,
     },
 };
@@ -246,4 +247,63 @@ fn relative_system_include_resolves_against_the_system_base() -> Result<(), Stri
         "the generated tree must contain the rewritten include",
     )?;
     Ok(())
+}
+
+/// A relative system include carrying a `%h` token still resolves against the
+/// system base after OpenSSH expands the token.
+#[rstest]
+fn relative_system_include_with_a_token_resolves_against_the_system_base() -> Result<(), String> {
+    let user = FakeHome::with_user_config("Host *\n  IdentitiesOnly yes\n")?;
+    let system = FakeSystem::empty()?;
+    system.write(
+        "ssh_config",
+        "Include ssh_config.d/%h.conf\nServerAliveInterval 15\n",
+    )?;
+    system.write(
+        "ssh_config.d/mriya-precedence.invalid.conf",
+        "ServerAliveInterval 55\n",
+    )?;
+    let generated = generated_for(&system, Some(&user_config_path(&user)))?;
+    let args = vec![
+        std::ffi::OsString::from("-F"),
+        std::ffi::OsString::from(generated.path().as_str()),
+    ];
+
+    let rendered = ssh_effective_config_from_args(&args)?;
+
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("55"),
+        format!(
+            "a token-bearing relative system include must resolve under the system base: {rendered}"
+        ),
+    )
+}
+
+/// A relative system include carrying an environment reference resolves
+/// against the system base after OpenSSH expands the variable.
+#[rstest]
+fn relative_system_include_with_an_environment_reference_resolves_against_the_system_base()
+-> Result<(), String> {
+    let user = FakeHome::with_user_config("Host *\n  IdentitiesOnly yes\n")?;
+    let system = FakeSystem::empty()?;
+    system.write(
+        "ssh_config",
+        "Include ssh_config.d/${MRIYA_SSH_INCLUDE_STEM}.conf\nServerAliveInterval 15\n",
+    )?;
+    system.write("ssh_config.d/env-setting.conf", "ServerAliveInterval 66\n")?;
+    let generated = generated_for(&system, Some(&user_config_path(&user)))?;
+    let args = vec![
+        std::ffi::OsString::from("-F"),
+        std::ffi::OsString::from(generated.path().as_str()),
+    ];
+
+    let rendered =
+        ssh_effective_config_with_env(&args, &[("MRIYA_SSH_INCLUDE_STEM", "env-setting")])?;
+
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("66"),
+        format!(
+            "the env-bearing relative system include must resolve under the system base: {rendered}"
+        ),
+    )
 }

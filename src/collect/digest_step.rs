@@ -182,6 +182,7 @@ impl<'a, R: CommandRunner> DigestFetcher<'a, R> {
             let context = FetchContext {
                 networking: self.networking,
                 env,
+                root_identity: None,
             };
             self.syncer
                 .fetch_absolute_with_context(&context, remote_digest, &staging)

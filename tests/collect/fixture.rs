@@ -159,12 +159,24 @@ impl Scenario {
     /// The collection report for every declared path.
     #[must_use]
     pub fn collect(&self, attempts: u32) -> CollectionReport {
+        self.collect_with_policy(CollectionPolicy {
+            max_attempts: attempts,
+            retry_delay: Duration::ZERO,
+            digest_timeout: mriya::collect::DEFAULT_COLLECTION_DIGEST_TIMEOUT,
+        })
+    }
+
+    /// Runs the collector with an explicit policy.
+    ///
+    /// # Parameters
+    /// - `policy`: the attempt budget, retry delay and digest deadline.
+    ///
+    /// # Returns
+    /// The collection report for every declared path.
+    #[must_use]
+    pub fn collect_with_policy(&self, policy: CollectionPolicy) -> CollectionReport {
         Collector::new(&self.syncer, &self.networking, &self.request)
-            .with_policy(CollectionPolicy {
-                max_attempts: attempts,
-                retry_delay: Duration::ZERO,
-                digest_timeout: mriya::collect::DEFAULT_COLLECTION_DIGEST_TIMEOUT,
-            })
+            .with_policy(policy)
             .run(&mockable::DefaultEnv)
     }
 

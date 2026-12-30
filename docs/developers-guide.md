@@ -588,15 +588,18 @@ distinct boundary, and each publishes only what its parent needs:
   the transfer. Transient check failures are retried within the policy budget.
   The boundary is enforced again at access time: collection SSH commands and
   the reverse transfer's `--rsync-path` wrapper open the workspace root, reject
-  a symlink or a root replaced after opening, and change directory through
-  `/proc/self/fd/9`; `src/collect/digest.rs` walks from that anchored root and
-  rejects a symlink prefix in the same command that hashes; and the reverse
-  transfer in `src/sync/collect.rs` uses `.` with a NUL-delimited
-  `--files-from` list, which rsync resolves without following intermediate
-  symlinks. `src/collect/digest_step.rs` owns digest fetching, retries and
-  verification. The digest command runs under
-  `CollectionPolicy::digest_timeout` (default 30 minutes) and a deadline expiry
-  is terminal for the path, while setup, the early boundary check and cleanup
+  a symlink or a root replaced after opening, verify the device and inode
+  identity captured by the boundary check, and change directory through
+  `/proc/self/fd/9`; `src/collect/digest.rs` walks from that anchored root,
+  rejects a symlink prefix in the same command that hashes, and hashes each
+  regular file through a no-follow `find -execdir` helper that rechecks the
+  leaf for replacement; and the reverse transfer in `src/sync/collect.rs` uses
+  `.` with anchored include rules that select the declared path and exclude
+  everything else, so rsync never follows an intermediate symlink component.
+  `src/collect/digest_step.rs` owns digest fetching, retries and verification.
+  The digest command runs under `CollectionPolicy::digest_timeout` (default 30
+  minutes, or `mriya run --collect-digest-timeout`) and a deadline expiry is
+  terminal for the path, while setup, the early boundary check and cleanup
   remain bounded at 60 seconds.
 
 - `tests/collect/double.rs` holds `FsRunner`, the filesystem double that maps
@@ -604,21 +607,25 @@ distinct boundary, and each publishes only what its parent needs:
   digest walks and rsync with real file operations, so the collection suite
   exercises the driver, command construction, digest fetch, verification and
   retry policy against real bytes without a paid VM.
-  `tests/collect/rsync_ops.rs` and `tests/collect/rsync_copy.rs` read the
-  temporary `--files-from` list and copy without following intermediate
-  symlinks; `tests/collect/race_hook.rs` provides replacement hooks for
-  boundary-race tests. The double records leftover digest directories and
-  offers corruption, failed-digest, failed-rsync and digest-delay hooks;
+  `tests/collect/rsync_ops.rs` and `tests/collect/rsync_copy.rs` parse the
+  anchored include filters, emulate the wrapper's identity and missing-path
+  checks, and copy without following intermediate symlinks;
+  `tests/collect/race_hook.rs` provides replacement hooks for boundary-race
+  tests and `tests/collect/digest_probe.rs` builds the during-digest leaf-swap
+  prelude. The double records leftover digest directories and offers
+  corruption, failed-digest, failed-rsync and digest-delay hooks;
   `use_real_rsync` switches transfers to the installed `rsync` binary while
   rewriting the source operand into the temporary guest root.
   `tests/collect/fixture.rs` builds the shared `Scenario` around that double: a
   collection request over a fresh destination, a scripted syncer and helpers to
   collect, read received bytes and hash them. `tests/collect/fetch_args.rs` and
   `tests/collect/fetch_lists.rs` pin the rsync argument shape, guarded
-  `--rsync-path` wrapper and files-from handling, `tests/collect/transfer.rs`
-  covers the end-to-end outcomes, `tests/collect/boundary.rs` covers
-  symlink-component rejection and real-rsync transfers, `tests/collect/race.rs`
-  replaces components and the workspace root after the precheck and digest, and
+  `--rsync-path` wrapper and anchored filter handling,
+  `tests/collect/transfer.rs` covers the end-to-end outcomes,
+  `tests/collect/boundary.rs` covers symlink-component rejection and real-rsync
+  transfers, `tests/collect/race.rs` replaces components and the workspace root
+  after the precheck and digest, `tests/collect/root_race.rs` replaces the
+  workspace root with another directory and swaps a leaf during hashing, and
   `tests/collect/live_digest.rs` runs an unresponsive digest over a live
   loopback SSH server.
 

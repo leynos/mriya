@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use super::fixture::scenario_in_workspace;
 
 /// Returns `Ok(())` when `condition` holds, otherwise an error carrying `message`.
-fn ensure(condition: bool, message: impl Into<String>) -> Result<(), String> {
+pub(super) fn ensure(condition: bool, message: impl Into<String>) -> Result<(), String> {
     if condition {
         Ok(())
     } else {
@@ -43,7 +43,7 @@ fn outside_directory() -> Result<(TempDir, Utf8PathBuf), String> {
 }
 
 /// Fails with installation guidance when the real `rsync` binary is missing.
-fn require_rsync() -> Result<(), String> {
+pub(super) fn require_rsync() -> Result<(), String> {
     let output = Command::new("rsync")
         .arg("--version")
         .output()
@@ -165,7 +165,7 @@ fn real_rsync_does_not_follow_a_component_replaced_after_the_digest() -> Result<
     )?;
     ensure(
         path.status != CollectStatus::Collected,
-        "real rsync must not report a raced transfer as collected: {path:?}",
+        format!("real rsync must not report a raced transfer as collected: {path:?}"),
     )?;
     Ok(())
 }
@@ -194,7 +194,7 @@ fn a_directory_replaced_after_the_digest_cannot_expose_outside_files() -> Result
     )?;
     ensure(
         path.status != CollectStatus::Collected,
-        "the raced path must not be collected: {path:?}",
+        format!("the raced path must not be collected: {path:?}"),
     )?;
     Ok(())
 }

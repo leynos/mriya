@@ -110,32 +110,50 @@ impl Copier<'_> {
         Ok(render_include(&parsed.indent, &parsed.ending, &rewritten))
     }
 
-    /// Expands one include argument and appends its private copies.
+    /// Reports whether `argument` is a `~user` path OpenSSH rejects in system
+    /// configuration.
     ///
-    /// Arguments carrying OpenSSH `%` tokens or environment references are
-    /// left for the SSH client to expand. A tilde path is rejected in ordinary
-    /// system configuration; anchoring it below the system base keeps the
-    /// private copy from resolving it against the user's `HOME` instead.
-    fn rewrite_argument(&mut self, argument: &str, out: &mut Vec<String>) -> io::Result<()> {
-        if argument.contains('%') || argument.contains("${") {
-            out.push(argument.to_owned());
-            return Ok(());
-        }
-        let pattern = if argument == "~" {
+    /// Plain `~` and `~/...` paths are accepted and anchored below the system
+    /// base; any other tilde spelling names another user's home directory.
+    fn is_named_user_home(argument: &str) -> bool {
+        argument.starts_with('~') && argument != "~" && !argument.starts_with("~/")
+    }
+
+    /// Anchors an include argument below the system base when it is relative.
+    fn anchor_system_path(&self, argument: &str) -> String {
+        if argument == "~" {
             self.system_root.to_string()
         } else if let Some(relative) = argument.strip_prefix("~/") {
             self.system_root.join(relative).to_string()
-        } else if argument.starts_with('~') {
+        } else if argument.starts_with('/') {
+            argument.to_owned()
+        } else {
+            self.system_root.join(argument).to_string()
+        }
+    }
+
+    /// Expands one include argument and appends its private copies.
+    ///
+    /// A relative argument is anchored below the system base even when it
+    /// carries OpenSSH `%` tokens or `${VAR}` environment references. The
+    /// generated file is parsed as a user configuration, so a relative path
+    /// left unchanged would resolve below `~/.ssh` after token expansion
+    /// instead of `/etc/ssh`. A tilde path is rejected in ordinary system
+    /// configuration; anchoring it below the system base keeps the private
+    /// copy from resolving it against the user's `HOME` instead.
+    fn rewrite_argument(&mut self, argument: &str, out: &mut Vec<String>) -> io::Result<()> {
+        if Self::is_named_user_home(argument) {
             // OpenSSH rejects `~user` in system configuration. Keeping it
             // below the system base prevents the rewritten file from
             // resolving it against a different user's home.
             out.push(argument.to_owned());
             return Ok(());
-        } else if argument.starts_with('/') {
-            argument.to_owned()
-        } else {
-            self.system_root.join(argument).to_string()
-        };
+        }
+        if argument.contains('%') || argument.contains("${") {
+            out.push(self.anchor_system_path(argument));
+            return Ok(());
+        }
+        let pattern = self.anchor_system_path(argument);
         let matches = glob::expand(&pattern)?;
         if matches.is_empty() {
             out.push(pattern);

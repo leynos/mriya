@@ -1,12 +1,11 @@
 //! Argument-shape tests for the reverse rsync transfer.
 //!
 //! These tests pin the exact rsync flags collection relies on: secluded
-//! arguments, a guarded source at `.`, a NUL-delimited `--files-from` list,
-//! recursive directory copy, safe links, an I/O timeout, a guarded
-//! `--rsync-path` wrapper, a collection-only SSH `ConnectTimeout`, and no
-//! `--delete` or `.gitignore` filter. They also prove a relative local
-//! destination is refused before any command runs and the temporary list is
-//! cleaned up.
+//! arguments, a guarded source at `.`, anchored include rules selecting the
+//! declared path, recursive directory copy, safe links, an I/O timeout, a
+//! guarded `--rsync-path` wrapper, a collection-only SSH `ConnectTimeout`, and
+//! no `--delete` or `.gitignore` filter. They also prove a relative local
+//! destination is refused before any command runs.
 
 use camino::{Utf8Path, Utf8PathBuf};
 use mriya::{
@@ -57,8 +56,10 @@ fn fetch_uses_the_reverse_transfer_flags_and_remote_anchor() {
         rsync_path.contains("root=$1; shift;")
             && rsync_path.contains("[ -L \"$root\" ]")
             && rsync_path.ends_with(" mriya /remote")
-            && rsync_path.contains("/proc/self/fd/9"),
-        "the rsync remote wrapper must anchor the workspace root: {rsync_path}"
+            && rsync_path.contains("/proc/self/fd/9")
+            && rsync_path.contains("prefix=./results;")
+            && rsync_path.contains("declared_path=results;"),
+        "the rsync remote wrapper must anchor the workspace root and declared path: {rsync_path}"
     );
     assert_eq!(
         args.get(terminator + 2).map(String::as_str),
@@ -68,20 +69,21 @@ fn fetch_uses_the_reverse_transfer_flags_and_remote_anchor() {
     assert_eq!(
         destination_entries(&destination),
         Vec::<String>::new(),
-        "the temporary files-from list must be removed after the transfer"
+        "no temporary file may be left in the destination"
     );
 }
 
-/// Asserts the transfer carries the reverse-rsync flags and cleans up its
-/// temporary list.
-fn assert_reverse_flags(args: &[String], destination: &Utf8PathBuf) {
+/// Asserts the transfer carries the reverse-rsync flags and anchored filters.
+fn assert_reverse_flags(args: &[String], _destination: &Utf8PathBuf) {
     for flag in [
         "-a",
         "-r",
         "-s",
         "--relative",
         "--safe-links",
-        "--from0",
+        "--include=/results",
+        "--include=/results/***",
+        "--exclude=*",
         &format!("--timeout={COLLECTION_IO_TIMEOUT_SECONDS}"),
         "--rsh",
         "--",
@@ -91,20 +93,9 @@ fn assert_reverse_flags(args: &[String], destination: &Utf8PathBuf) {
             "expected `{flag}` in {args:?}"
         );
     }
-    let list_path = args
-        .iter()
-        .find_map(|arg| arg.strip_prefix("--files-from="))
-        .expect("a --files-from list is passed");
-    assert_eq!(
-        Utf8Path::new(list_path).parent(),
-        Some(destination.as_path()),
-        "the temporary list must live in the destination: {list_path}"
-    );
     assert!(
-        Utf8Path::new(list_path)
-            .file_name()
-            .is_some_and(|name| name.starts_with(".mriya-files-from-")),
-        "the list must use the temporary hidden name: {list_path}"
+        !args.iter().any(|arg| arg.starts_with("--files-from=")),
+        "collection must not use a temporary files-from list: {args:?}"
     );
     assert!(
         !args.iter().any(|arg| arg == "--delete"),

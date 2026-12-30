@@ -257,9 +257,11 @@ impl<'a, R: CommandRunner> Collector<'a, R> {
         env: &(impl Env + ?Sized),
     ) -> Result<u32, String> {
         let max_attempts = self.policy.max_attempts.max(1);
+        let root_identity = self.guest.expected_root_identity();
         let context = FetchContext {
             networking: self.networking,
             env,
+            root_identity: root_identity.as_deref(),
         };
         let mut last_error = String::new();
         for attempt in 1..=max_attempts {

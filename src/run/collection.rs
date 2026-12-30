@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::RunOrchestrator;
 use crate::{
     backend::{Backend, InstanceNetworking},
-    collect::{CollectionReport, CollectionRequest, Collector},
+    collect::{CollectionPolicy, CollectionReport, CollectionRequest, Collector},
     sync::CommandRunner,
     volume::VolumeBackend,
 };
@@ -55,10 +55,12 @@ pub struct NoopCollectionReporter;
 
 impl CollectionReporter for NoopCollectionReporter {}
 
-/// A collection request paired with the reporter that receives its report.
+/// A collection request paired with its policy and reporter.
 pub(super) struct CollectionConfig {
     /// The validated request and prepared destination.
     pub(super) request: CollectionRequest,
+    /// Retry and digest-deadline policy for the collection.
+    pub(super) policy: CollectionPolicy,
     /// Receives the report once collection finishes.
     pub(super) reporter: Arc<dyn CollectionReporter>,
 }
@@ -79,7 +81,8 @@ where
         let Some(collection) = self.collection.as_ref() else {
             return;
         };
-        let collector = Collector::new(&self.syncer, networking, &collection.request);
+        let collector = Collector::new(&self.syncer, networking, &collection.request)
+            .with_policy(collection.policy);
         let report = collector.run(self.env.as_ref());
         collection.reporter.collection_finished(&report);
     }

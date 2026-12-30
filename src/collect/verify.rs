@@ -1,7 +1,7 @@
 //! Streaming SHA-256 verification of collected files.
 //!
-//! The guest produces one NUL-delimited `sha256sum --zero` listing per
-//! collected path. Each received regular file is hashed locally through a
+//! The guest produces one NUL-delimited digest listing per collected path.
+//! Each received regular file is hashed locally through a
 //! capability directory handle with a fixed-size read buffer, so large files
 //! use bounded memory, and the two sets are compared. Symlinks are never
 //! followed: `find -type f` excludes them on the guest, and the local walk
@@ -120,7 +120,7 @@ impl VerificationResult {
     }
 }
 
-/// Parses a NUL-delimited `sha256sum --zero` listing.
+/// Parses a NUL-delimited `<64 hex>  ./<name>` digest listing.
 ///
 /// Each record is `<64 hex>  ./<name>`, terminated by NUL. The leading `./` is
 /// stripped so the name is relative to the destination root. Names are kept as

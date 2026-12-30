@@ -136,7 +136,8 @@ fn the_digest_command_is_quoted_and_writes_a_per_index_listing() {
     assert!(
         command.contains("find . -mindepth 1")
             && command.contains("-path './results dir'")
-            && command.contains("-type f -exec sha256sum --zero -- {} +"),
+            && command.contains("-type f -execdir sh -c")
+            && command.contains("iflag=nofollow,nonblock"),
         "the digest command must walk from the root and quote the path: {command}"
     );
     assert!(

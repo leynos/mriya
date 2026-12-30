@@ -6,10 +6,9 @@ use super::{
     super::{
         RemoteCommandOutput,
         remote_command::{
-            build_guarded_remote_command,
+            build_guarded_remote_command_with_identity,
             release_cache_command,
             remote_status_detail,
-            workspace_root_guard,
             workspace_rsync_path,
         },
     },
@@ -53,45 +52,70 @@ fn remote_status_detail_describes_every_outcome(
 }
 
 #[rstest]
-fn workspace_root_guard_anchors_through_an_open_descriptor() {
-    let guard = workspace_root_guard("/srv/workspace");
+fn workspace_rsync_path_runs_the_guard_anchored_on_an_open_descriptor() {
+    let wrapper = workspace_rsync_path("/srv/workspace", None, None);
 
     assert_eq!(
-        guard,
+        wrapper,
         concat!(
-            "root=/srv/workspace; ",
-            "if [ -L \"$root\" ]; then printf 'mriya: symbolic link component: %s\\n' \"$root\" >&2; exit 42; fi; ",
-            "if ! [ -d \"$root\" ]; then printf 'mriya: workspace root is not a directory: %s\\n' \"$root\" >&2; exit 1; fi; ",
+            "sh -c 'root=$1; shift; ",
+            "if [ -L \"$root\" ]; then printf '\\''mriya: symbolic link component: %s\\n'\\'' \"$root\" >&2; exit 42; fi; ",
+            "if '\\!' [ -d \"$root\" ]; then printf '\\''mriya: workspace root is not a directory: %s\\n'\\'' \"$root\" >&2; exit 1; fi; ",
             "exec 9< \"$root\" || exit 1; ",
-            "if [ -L \"$root\" ] || ! [ \"$root\" -ef /proc/self/fd/9 ]; then ",
-            "printf 'mriya: symbolic link component: %s\\n' \"$root\" >&2; exit 42; fi; ",
-            "cd /proc/self/fd/9 || exit 1; "
+            "if [ -L \"$root\" ] || '\\!' [ \"$root\" -ef /proc/self/fd/9 ]; then ",
+            "printf '\\''mriya: symbolic link component: %s\\n'\\'' \"$root\" >&2; exit 42; fi; ",
+            "cd /proc/self/fd/9 || exit 1; exec rsync \"$@\"' mriya /srv/workspace"
         )
     );
 }
 
 #[rstest]
-fn workspace_root_guard_escapes_a_difficult_root() {
-    let guard = workspace_root_guard("/tmp/we ird'ws");
+fn workspace_rsync_path_escapes_a_difficult_root() {
+    let wrapper = workspace_rsync_path("/tmp/we ird'ws", None, None);
 
     assert!(
-        guard.starts_with("root='/tmp/we ird'\\''ws'; "),
-        "the root must be one shell operand: {guard}"
+        wrapper.ends_with(" mriya '/tmp/we ird'\\''ws'"),
+        "the root must be one shell operand: {wrapper}"
     );
 }
 
 #[rstest]
 fn workspace_rsync_path_runs_the_same_guard_before_rsync() {
-    let wrapper = workspace_rsync_path("/remote");
+    let wrapper = workspace_rsync_path("/remote", None, None);
 
     assert!(
         wrapper.starts_with("sh -c 'root=$1; shift; if [ -L \"$root\" ]"),
         "the wrapper must run the guard under sh -c: {wrapper}"
     );
     assert!(
-        wrapper.ends_with("cd /proc/self/fd/9 || exit 1;  exec rsync \"$@\"' mriya /remote"),
+        wrapper.ends_with("cd /proc/self/fd/9 || exit 1; exec rsync \"$@\"' mriya /remote"),
         "the wrapper must pass the root and exec the remote rsync: {wrapper}"
     );
+}
+
+#[rstest]
+fn workspace_rsync_path_checks_identity_and_declared_path_before_rsync() {
+    let wrapper = workspace_rsync_path("/remote", Some("12:34"), Some("results link/file"));
+
+    for fragment in [
+        "expected_root_identity=",
+        "12:34",
+        "actual_root_identity=$(stat -L -c",
+        "%d:%i",
+        "mriya: workspace root changed",
+        "./results link",
+        "./results link/file",
+        "declared_path=",
+        "results link/file",
+        "rsync: link_stat",
+        "exit 23",
+        "exec rsync",
+    ] {
+        assert!(
+            wrapper.contains(fragment),
+            "expected `{fragment}` in {wrapper}"
+        );
+    }
 }
 
 #[rstest]
@@ -105,7 +129,8 @@ fn guarded_remote_commands_keep_cache_routing_before_the_root_guard(
         ..config_base
     };
 
-    let command = build_guarded_remote_command(&config, "/remote/path", "find . -type f");
+    let command =
+        build_guarded_remote_command_with_identity(&config, "/remote/path", None, "find . -type f");
 
     let mount = command
         .find("mountpoint -q /mriya")

@@ -92,9 +92,7 @@ impl SshConfigFile {
         let tmp_path = Utf8PathBuf::from("/tmp");
         let parent = Dir::open_ambient_dir(&tmp_path, ambient_authority())?;
         let name = format!("{CONFIG_FILE_PREFIX}{}", Uuid::new_v4().simple());
-        let mut builder = DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
+        let builder = private_dir_builder();
         parent.create_dir_with(&name, &builder)?;
         let directory = parent.open_dir(&name)?;
         let root = tmp_path.join(&name);
@@ -141,6 +139,17 @@ impl Drop for SshConfigFile {
         // The temporary directory may already have been cleaned by the host.
         drop(self.parent.remove_dir_all(&self.name));
     }
+}
+
+/// Builds the directory builder for the private configuration tree.
+///
+/// The tree is owner-only on Unix so another local user cannot read SSH
+/// configuration copies, while non-Unix targets keep the default builder.
+fn private_dir_builder() -> DirBuilder {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
 }
 
 /// Builds the generated configuration contents.
