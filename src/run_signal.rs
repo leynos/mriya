@@ -200,7 +200,6 @@ where
 /// # Errors
 ///
 /// Returns an error when the process cannot register a Unix signal handler.
-#[cfg(any(unix, test))]
 pub fn spawn_signal_supervisor_with_exit<R, X>(
     control: RunControl,
     report: R,

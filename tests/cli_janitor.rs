@@ -38,11 +38,7 @@ fn a_single_production_sweep_reports_a_failure_and_exits_nonzero() {
 #[cfg(unix)]
 #[test]
 fn an_interval_sweep_repeats_until_interrupted() {
-    use std::{
-        io::Read as _,
-        process::Stdio,
-        time::{Duration, Instant},
-    };
+    use std::{process::Stdio, time::Duration};
 
     let sweep =
         janitor_binary::OfflineSweep::start("1").expect("the janitor binary should be built");
@@ -53,23 +49,8 @@ fn an_interval_sweep_repeats_until_interrupted() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the janitor loop process spawns");
-    let started = Instant::now();
-    let mut seen = String::new();
-    let mut buffer = [0_u8; 4096];
     let mut stdout = child.stdout.take().expect("stdout is piped");
-    while started.elapsed() < Duration::from_secs(10) {
-        match stdout.read(&mut buffer) {
-            Ok(count) if count > 0 => {
-                seen.push_str(&String::from_utf8_lossy(
-                    buffer.get(..count).unwrap_or_default(),
-                ));
-                if seen.matches("production sweep complete").count() >= 2 {
-                    break;
-                }
-            }
-            Ok(_) | Err(_) => break,
-        }
-    }
+    let seen = collect_two_sweeps(&mut stdout, Duration::from_secs(10));
     let _killed = child.kill();
     let _waited = child.wait();
     drop(dirs);
@@ -77,4 +58,27 @@ fn an_interval_sweep_repeats_until_interrupted() {
         seen.matches("production sweep complete").count() >= 2,
         "the interval loop should repeat its sweep; output: {seen}"
     );
+}
+
+/// Reads `stdout` until two completion lines appear or `limit` elapses.
+#[cfg(unix)]
+fn collect_two_sweeps(stdout: &mut impl std::io::Read, limit: std::time::Duration) -> String {
+    let started = std::time::Instant::now();
+    let mut seen = String::new();
+    let mut buffer = [0_u8; 4096];
+    while started.elapsed() < limit {
+        let Ok(count) = stdout.read(&mut buffer) else {
+            break;
+        };
+        if count == 0 {
+            break;
+        }
+        seen.push_str(&String::from_utf8_lossy(
+            buffer.get(..count).unwrap_or_default(),
+        ));
+        if seen.matches("production sweep complete").count() >= 2 {
+            break;
+        }
+    }
+    seen
 }
