@@ -1182,10 +1182,14 @@ distinct boundary, and each publishes only what its parent needs:
   first status. `src/sync/types/process/controlled.rs` runs one child in its
   own process group, registers it with the pinned registry and active group,
   terminates descendants before reaping the leader, and bounds output draining.
-  `src/sync/controlled.rs` and `src/sync/workload/mod.rs` wrap only the
-  workload in the per-invocation completion record, verify exactly one matching
-  record alongside SSH success, and classify local stops before interpreting
-  SSH output. Direct SSH and rsync `--rsh` share the keepalive options
+  `src/sync/controlled.rs`, `src/sync/workload/mod.rs`,
+  `src/sync/workload/record.rs`, `src/sync/completion.rs` and
+  `src/sync/remote_command.rs` wrap only the workload in the per-invocation
+  completion record, verify exactly one matching record alongside SSH success,
+  and classify local stops before interpreting SSH output. The completion
+  payload builders and nonce extraction live in `src/sync/completion.rs`, while
+  `src/sync/workload/record.rs` parses and strips the record from workload
+  stderr. Direct SSH and rsync `--rsh` share the keepalive options
   `ConnectTimeout=10`, `ServerAliveInterval=15`, and `ServerAliveCountMax=3`.
 
 - Real-child tests for the controlled runner live in

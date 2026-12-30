@@ -9,6 +9,7 @@ use mockable::{DefaultEnv, Env};
 
 use crate::backend::InstanceNetworking;
 
+mod completion;
 mod config;
 mod controlled;
 mod mount_outcome;
@@ -22,6 +23,8 @@ mod workload;
 mod workspace;
 
 pub use camino::Utf8PathBuf;
+pub(crate) use completion::extract_completion_nonce;
+pub use completion::{COMPLETION_RECORD_PREFIX, completion_record_line};
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,
@@ -40,13 +43,8 @@ pub use readiness::{
     SshReadinessTimeout,
 };
 pub use registry::kill_active_children;
-pub use remote_command::{
-    CACHE_SUBDIRECTORIES,
-    COMPLETION_RECORD_PREFIX,
-    completion_record_line,
-    create_cache_directories_command,
-};
-pub(crate) use remote_command::{extract_completion_nonce, mount_cache_command};
+pub(crate) use remote_command::mount_cache_command;
+pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
 pub use ssh::BoundedRemoteCommand;
 pub use types::{
     CommandOutput,

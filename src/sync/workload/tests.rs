@@ -1,6 +1,9 @@
 //! Pure tests for completion-record parsing and verification.
 
-use super::*;
+use super::{
+    super::completion::{COMPLETION_RECORD_PREFIX, extract_completion_nonce},
+    *,
+};
 
 /// Builds a raw SSH output with the supplied status and stderr.
 fn raw(code: Option<i32>, stderr: &str) -> RemoteCommandOutput {
@@ -137,7 +140,7 @@ fn the_wrapper_escapes_the_workload_and_embeds_the_nonce() {
         "{wrapped}"
     );
     assert_eq!(
-        super::super::remote_command::extract_completion_nonce(&wrapped).as_deref(),
+        extract_completion_nonce(&wrapped).as_deref(),
         Some("nonce-1")
     );
 }
