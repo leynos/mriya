@@ -85,6 +85,9 @@ pub(super) fn patch_instance_volume(
     if state.knobs.fail_root_tag && id.starts_with("vol-") {
         return Response::error(503, "root tag rejected");
     }
+    if state.knobs.not_found_root_tag && id.starts_with("vol-") {
+        return Response::error(404, "root tag target not found");
+    }
     let tags = request_tags(request);
     let Some(volume) = state.instance_volumes.get_mut(id) else {
         return Response::error(404, "no such volume");
@@ -197,6 +200,9 @@ pub(super) fn patch_block_volume(state: &mut FakeState, id: &str, request: &Requ
     }
     if state.knobs.fail_root_tag && id.starts_with("vol-") {
         return Response::error(503, "root tag rejected");
+    }
+    if state.knobs.not_found_root_tag && id.starts_with("vol-") {
+        return Response::error(404, "root tag target not found");
     }
     let tags = request_tags(request);
     let Some(volume) = state.block_volumes.get_mut(id) else {

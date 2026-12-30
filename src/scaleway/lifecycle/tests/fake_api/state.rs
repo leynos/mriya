@@ -87,6 +87,8 @@ pub(crate) struct Knobs {
     pub(crate) deny_block_volume_delete: bool,
     /// Answer a root-volume tag PATCH with 503.
     pub(crate) fail_root_tag: bool,
+    /// Answer a root-volume tag PATCH with 404 while the volume remains.
+    pub(crate) not_found_root_tag: bool,
     /// Answer a public IP delete with 403.
     pub(crate) deny_ip_delete: bool,
 }

@@ -1,9 +1,12 @@
 //! Root-volume tagging and identification for cleanup.
 
-use super::CleanupProvider;
+use super::{CleanupProvider, volume_state};
 use crate::{
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
-    scaleway::{ScalewayBackendError, cleanup_support::CleanupAccumulator},
+    scaleway::{
+        ScalewayBackendError,
+        cleanup_support::{CleanupAccumulator, VolumeState},
+    },
 };
 
 /// Tags every owned root volume with the production identity before server
@@ -33,11 +36,51 @@ pub(super) async fn tag_owned_roots<P: CleanupProvider>(
         return false;
     }
     match provider.tag_owned_volume(&resource).await {
-        Ok(()) | Err(ScalewayBackendError::NotFound { .. }) => true,
+        Ok(()) => true,
+        Err(ScalewayBackendError::NotFound { .. }) => {
+            confirm_root_absent(provider, resource, acc).await
+        }
         Err(error) => {
             acc.add(
                 resource,
                 format!("owned root volume could not be tagged: {error}"),
+            );
+            false
+        }
+    }
+}
+
+/// Confirms a root whose tag write answered not found is really gone.
+///
+/// A 404 is evidence, not proof: the volume may still exist and, if its server
+/// were deleted, would escape the expiry sweep untagged.
+async fn confirm_root_absent<P: CleanupProvider>(
+    provider: &P,
+    resource: ResourceRef,
+    acc: &mut CleanupAccumulator,
+) -> bool {
+    match volume_state(provider, &resource, &acc.project_id).await {
+        Ok(VolumeState::Absent) => true,
+        Ok(_) => {
+            acc.add(
+                resource,
+                concat!(
+                    "owned root volume could not be tagged: the tag write ",
+                    "answered not found but the volume still exists"
+                ),
+            );
+            false
+        }
+        Err(error) => {
+            acc.add(
+                resource,
+                format!(
+                    concat!(
+                        "owned root volume tag write answered not found, and ",
+                        "its absence could not be confirmed: {}"
+                    ),
+                    error
+                ),
             );
             false
         }

@@ -203,3 +203,47 @@ async fn a_root_delete_failure_after_server_delete_keeps_the_root_tagged_and_rep
     );
     Ok(())
 }
+
+/// Scenario: the root tag write answers 404 while the root still exists.
+///
+/// Invariant: a 404 is not proof of absence, so cleanup confirms presence,
+/// reports the root residual, and blocks server deletion to keep the untagged
+/// root discoverable.
+#[rstest]
+#[tokio::test]
+async fn a_not_found_root_tag_with_the_root_present_blocks_server_delete() -> Result<()> {
+    let api = FakeApi::start().await?;
+    seed_server(&api);
+    api.configure(|knobs| knobs.not_found_root_tag = true);
+    let mut base_backend = backend_fixture();
+    base_backend.instance_api_base = String::from(api.instance_base());
+    base_backend.block_api_base = String::from(api.block_base());
+    let backend = base_backend.with_run_identity(identity()?);
+    let ledger = owned_ledger();
+
+    let failure = backend
+        .cleanup(&ledger)
+        .await
+        .expect_err("a 404 tag write with the root still present keeps it residual");
+
+    assert!(
+        failure
+            .residual
+            .iter()
+            .any(|residual| residual.resource.id() == "vol-root"),
+        "the root must be reported residual: {failure:?}"
+    );
+    assert!(
+        failure
+            .residual
+            .iter()
+            .any(|residual| residual.resource.id() == "srv-1"),
+        "the blocked server must be reported residual: {failure:?}"
+    );
+    assert_eq!(
+        api.server_ids(),
+        vec![String::from("srv-1")],
+        "the server must not be deleted while its untagged root still exists"
+    );
+    Ok(())
+}
