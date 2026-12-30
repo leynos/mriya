@@ -47,7 +47,7 @@ pub(super) fn request_spawn_pidfd(command: &mut Command) {
 
 /// Does nothing where pidfds do not exist; pinning is refused there.
 #[cfg(not(target_os = "linux"))]
-fn request_spawn_pidfd(_command: &mut Command) {}
+pub(super) fn request_spawn_pidfd(_command: &mut Command) {}
 
 /// Moves `command` into its own process group when it must be stoppable.
 ///
