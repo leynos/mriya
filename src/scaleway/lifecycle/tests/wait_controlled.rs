@@ -214,3 +214,26 @@ async fn pagination_is_bounded_by_the_readiness_budget() -> Result<()> {
     );
     Ok(())
 }
+
+/// On a paused Tokio runtime a control deadline expires in virtual time even
+/// when the provider keeps reporting `starting`, so the readiness wait ends
+/// without a real-time sleep.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn a_paused_clock_control_deadline_stops_readiness_polling() -> Result<()> {
+    let api = FakeApi::start().await?;
+    seed_server(&api, "starting");
+    let backend = backend_for(&api);
+    let control =
+        RunControl::with_tokio_deadline(tokio::time::Instant::now() + Duration::from_secs(30));
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(120),
+        backend.wait_for_ready_controlled(&seeded_handle(), Duration::from_secs(600), &control),
+    )
+    .await
+    .expect("virtual time must advance to the deadline without real waiting")?;
+
+    assert_eq!(outcome, ReadinessWait::Stopped(StopReason::TimedOut));
+    Ok(())
+}

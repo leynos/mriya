@@ -145,10 +145,7 @@ where
             Some(reason) => {
                 let message = primary.to_string();
                 (
-                    stop_error(
-                        reason,
-                        format!("run was {} during teardown", reason.description()),
-                    ),
+                    stop_error(reason, format!("run was {reason} during teardown")),
                     vec![RunWarning::StepFailedDuringSignal {
                         message: format!(
                             "the run failed before teardown decided the outcome: {message}"

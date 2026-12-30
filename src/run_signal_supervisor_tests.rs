@@ -178,3 +178,146 @@ fn a_blocked_stderr_pipe_does_not_stop_the_forced_exit() {
         "the helper must finish its test: {status:?}"
     );
 }
+
+/// Re-executes a single ignored test as a child process that delivers one
+/// real `SIGINT` to the registered supervisor and exits 0 only when the
+/// shared control recorded the matching stop reason.
+#[cfg(unix)]
+#[test]
+#[ignore = "helper process; spawned by the single-signal regression test"]
+fn single_signal_helper_process() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the helper runtime builds");
+    let recorded = runtime.block_on(async {
+        let control = RunControl::new();
+        let _supervisor = spawn_signal_supervisor(control.clone(), report_forced_exit)
+            .expect("handlers register");
+        let pid = i32::try_from(std::process::id()).expect("pid fits in i32");
+        rustix::process::kill_process(
+            rustix::process::Pid::from_raw(pid).expect("the current pid is valid"),
+            rustix::process::Signal::INT,
+        )
+        .expect("SIGINT must be delivered");
+        tokio::time::timeout(Duration::from_secs(5), control.stopped())
+            .await
+            .ok()
+    });
+    if recorded != Some(StopReason::Interrupted) {
+        std::process::exit(3);
+    }
+}
+
+/// A single real signal delivered to a live supervisor records its stop reason
+/// on the shared control without forcing an exit.
+#[cfg(unix)]
+#[test]
+fn a_single_signal_records_its_stop_reason_on_the_control() {
+    use std::process::{Command, Stdio};
+
+    let executable = std::env::current_exe().expect("the test binary path resolves");
+    let output = Command::new(executable)
+        .args([
+            "--exact",
+            "run_signal::supervisor_tests::single_signal_helper_process",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the helper process runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "one SIGINT must record Interrupted without forcing exit: {:?}; stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Helper process: registers the supervisor with a recording exit hook,
+/// delivers two real `SIGTERM`s, and reports the observed hook call.
+#[cfg(unix)]
+#[test]
+#[ignore = "helper process; spawned by the repeated-signal hook test"]
+fn repeated_signal_hook_helper_process() {
+    use tokio::sync::mpsc;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the helper runtime builds");
+    runtime.block_on(async {
+        let control = RunControl::new();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let _supervisor = spawn_signal_supervisor_with_exit(
+            control,
+            |_| {},
+            move |status| {
+                let _sent = sender.try_send(status);
+            },
+        )
+        .expect("handlers register");
+        let pid = i32::try_from(std::process::id()).expect("pid fits in i32");
+        for _ in 0..2 {
+            rustix::process::kill_process(
+                rustix::process::Pid::from_raw(pid).expect("the current pid is valid"),
+                rustix::process::Signal::TERM,
+            )
+            .expect("SIGTERM must be delivered");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let observed = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+            .await
+            .ok()
+            .flatten();
+        if observed != Some(143) {
+            std::process::exit(4);
+        }
+    });
+}
+
+/// A second real signal asks the exit hook for the first stop status.
+#[cfg(unix)]
+#[test]
+fn a_repeated_signal_delegates_exit_with_the_first_status() {
+    use std::process::{Command, Stdio};
+
+    let executable = std::env::current_exe().expect("the test binary path resolves");
+    let output = Command::new(executable)
+        .args([
+            "--exact",
+            "run_signal::supervisor_tests::repeated_signal_hook_helper_process",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the helper process runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the second signal must delegate exit 143: {:?}; stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The public spawner installs a running supervisor task on Unix.
+#[cfg(unix)]
+#[tokio::test]
+async fn spawning_a_supervisor_registers_a_running_task() {
+    let supervisor =
+        spawn_signal_supervisor(RunControl::new(), report_forced_exit).expect("handlers register");
+    assert!(
+        supervisor.is_running(),
+        "spawning on Unix must install a supervisor task"
+    );
+    supervisor.stop();
+}

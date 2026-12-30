@@ -121,6 +121,32 @@ impl RunTimeout {
         now.checked_add(self.duration)
             .ok_or(RunTimeoutError::Unrepresentable)
     }
+
+    /// Returns the absolute Tokio-clock deadline `now + timeout`.
+    ///
+    /// Run-control deadlines are observed by Tokio timers, so the CLI
+    /// constructs its budget on that clock and paused test runtimes see the
+    /// same expiry as a real run.
+    ///
+    /// # Parameters
+    ///
+    /// - `now`: starting instant to advance by this timeout.
+    ///
+    /// # Returns
+    ///
+    /// The absolute deadline `now + timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunTimeoutError::Unrepresentable`] when the current instant
+    /// cannot be advanced by the timeout.
+    pub fn deadline_from_tokio(
+        self,
+        now: tokio::time::Instant,
+    ) -> Result<tokio::time::Instant, RunTimeoutError> {
+        now.checked_add(self.duration)
+            .ok_or(RunTimeoutError::Unrepresentable)
+    }
 }
 
 /// Why a run timeout could not be resolved or validated.
@@ -189,25 +215,13 @@ pub fn load_run_timeout(
     env: &impl Env,
     discovery_env: SharedEnvSource,
 ) -> Result<RunTimeout, RunTimeoutError> {
-    if let Some(value) = cli_timeout {
-        return parse_supplied_timeout(RUN_TIMEOUT_FLAG, value);
+    if cli_timeout.is_some() {
+        return resolve_run_timeout(cli_timeout, None, None);
     }
-
-    match env.raw(RUN_TIMEOUT_ENV) {
-        Ok(value) => {
-            if let Some(parsed) = parse_optional_timeout(RUN_TIMEOUT_ENV, &value)? {
-                return Ok(parsed);
-            }
-        }
-        Err(std::env::VarError::NotPresent) => {}
-        Err(std::env::VarError::NotUnicode(value)) => {
-            return Err(RunTimeoutError::InvalidValue {
-                origin: RUN_TIMEOUT_ENV,
-                value: value.to_string_lossy().into_owned(),
-            });
-        }
+    let environment = read_environment_timeout(env)?;
+    if environment.is_some() {
+        return resolve_run_timeout(None, environment, None);
     }
-
     let discovery = ConfigDiscovery::builder(APP_NAME)
         .env_var(CONFIG_ENV_VAR)
         .config_file_name(CONFIG_FILE_NAME)
@@ -215,10 +229,67 @@ pub fn load_run_timeout(
         .project_file_name(PROJECT_FILE_NAME)
         .env_source(discovery_env)
         .build();
-    if let Some(seconds) = file_timeout_seconds(&discovery)? {
+    let file = file_timeout_seconds(&discovery)?;
+    resolve_run_timeout(None, environment, file)
+}
+
+/// Reads the timeout supplied by `MRIYA_RUN_TIMEOUT_SECONDS`, if any.
+fn read_environment_timeout(env: &impl Env) -> Result<Option<RunTimeout>, RunTimeoutError> {
+    match env.raw(RUN_TIMEOUT_ENV) {
+        Ok(value) => parse_optional_timeout(RUN_TIMEOUT_ENV, &value),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(value)) => Err(RunTimeoutError::InvalidValue {
+            origin: RUN_TIMEOUT_ENV,
+            value: value.to_string_lossy().into_owned(),
+        }),
+    }
+}
+
+/// Applies the timeout precedence rule to already-read sources.
+///
+/// The CLI value wins over the environment, which wins over the configuration
+/// file; when none supplies a value the default one-hour budget applies. The
+/// resolver is pure, so precedence and validation can be tested without an
+/// environment or a configuration file.
+///
+/// # Parameters
+///
+/// - `cli`: optional `--timeout-seconds` value.
+/// - `environment`: already-parsed environment timeout, if one was supplied.
+/// - `file_seconds`: raw `[run].timeout_seconds` value from configuration.
+///
+/// # Returns
+///
+/// The validated timeout to apply to the run.
+///
+/// # Errors
+///
+/// Returns [`RunTimeoutError`] when a supplied value is invalid.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::{RunTimeout, resolve_run_timeout};
+///
+/// let timeout = resolve_run_timeout(Some("30"), None, Some(90)).expect("valid");
+/// assert_eq!(timeout.as_duration().as_secs(), 30);
+/// let from_file = resolve_run_timeout(None, None, Some(90)).expect("valid");
+/// assert_eq!(from_file.as_duration().as_secs(), 90);
+/// ```
+pub fn resolve_run_timeout(
+    cli_timeout: Option<&str>,
+    environment: Option<RunTimeout>,
+    file_seconds: Option<u64>,
+) -> Result<RunTimeout, RunTimeoutError> {
+    if let Some(value) = cli_timeout {
+        return parse_supplied_timeout(RUN_TIMEOUT_FLAG, value);
+    }
+    if let Some(timeout) = environment {
+        return Ok(timeout);
+    }
+    if let Some(seconds) = file_seconds {
         return RunTimeout::from_seconds(seconds);
     }
-
     Ok(RunTimeout::default_timeout())
 }
 

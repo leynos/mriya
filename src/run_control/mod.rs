@@ -13,7 +13,6 @@ use std::{
     sync::{
         Arc,
         Mutex,
-        PoisonError,
         atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -21,13 +20,15 @@ use std::{
 
 use tokio::sync::watch;
 
+mod active_child;
 mod inventory;
+mod inventory_api;
 mod stop_reason;
 #[cfg(test)]
 mod tests;
 
-pub use inventory::KnownResource;
 use inventory::RunInventory;
+pub use inventory::{DiagnosticSnapshot, KnownResource};
 pub use stop_reason::StopReason;
 
 /// Mutable state shared by every [`RunControl`] clone.
@@ -38,6 +39,13 @@ struct Inner {
     signals: AtomicU32,
     /// Absolute deadline for the whole run, when one is configured.
     deadline: Option<Instant>,
+    /// Whether `deadline` was installed against a paused Tokio clock.
+    ///
+    /// `std` and Tokio instants drift apart on a paused runtime, so checks
+    /// bound to a `StartPaused` test clock compare against
+    /// [`tokio::time::Instant`] instead; production deadlines use the `std`
+    /// clock.
+    deadline_uses_tokio_clock: bool,
     /// Broadcasts the first stop reason to asynchronous waiters.
     notify: watch::Sender<Option<StopReason>>,
     /// Registration id of the currently running local child, if any.
@@ -92,14 +100,36 @@ impl RunControl {
     #[must_use]
     pub fn with_deadline(deadline: Instant) -> Self { Self::with_optional_deadline(Some(deadline)) }
 
+    /// Creates a control whose budget expires at a Tokio-clock `deadline`.
+    ///
+    /// Use this when the deadline is measured on a Tokio runtime clock, such
+    /// as a paused test runtime; a deadline created from [`Instant::now`]
+    /// compares against the system clock and ignores Tokio's virtual time.
+    ///
+    /// # Parameters
+    ///
+    /// - `deadline`: absolute instant on the Tokio clock at which the run records a timeout.
+    ///
+    /// # Returns
+    ///
+    /// A new control carrying that deadline on the Tokio clock.
+    #[must_use]
+    pub fn with_tokio_deadline(deadline: tokio::time::Instant) -> Self {
+        Self::build(Some(deadline.into_std()), true)
+    }
+
     /// Builds the shared state around an optional deadline.
-    fn with_optional_deadline(deadline: Option<Instant>) -> Self {
+    fn with_optional_deadline(deadline: Option<Instant>) -> Self { Self::build(deadline, false) }
+
+    /// Allocates one shared state with the given deadline clock.
+    fn build(deadline: Option<Instant>, deadline_uses_tokio_clock: bool) -> Self {
         let (notify, _receiver) = watch::channel(None);
         Self {
             inner: Arc::new(Inner {
                 stop: AtomicU8::new(0),
                 signals: AtomicU32::new(0),
                 deadline,
+                deadline_uses_tokio_clock,
                 notify,
                 active_child: AtomicU64::new(0),
                 inventory: Mutex::new(RunInventory::default()),
@@ -124,7 +154,7 @@ impl RunControl {
     pub fn remaining(&self) -> Option<Duration> {
         self.inner.deadline.map(|deadline| {
             deadline
-                .checked_duration_since(Instant::now())
+                .checked_duration_since(self.now())
                 .unwrap_or(Duration::ZERO)
         })
     }
@@ -209,7 +239,7 @@ impl RunControl {
         if self
             .inner
             .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .is_some_and(|deadline| self.now() >= deadline)
         {
             return Some(self.request_stop(StopReason::TimedOut));
         }
@@ -267,127 +297,43 @@ impl RunControl {
         }
     }
 
-    /// Records the run tag, project, and zone for forced-exit diagnostics.
+    /// Returns the current instant on the clock that measures the deadline.
+    fn now(&self) -> Instant {
+        if self.inner.deadline_uses_tokio_clock {
+            Instant::from(tokio::time::Instant::now())
+        } else {
+            Instant::now()
+        }
+    }
+
+    /// Returns the current instant on the Tokio clock.
+    ///
+    /// Async waits that already schedule with Tokio timers use this so a
+    /// paused test runtime observes the same deadline.
+    ///
+    /// # Returns
+    ///
+    /// The current instant on the clock that measures this control's deadline.
+    #[must_use]
+    pub fn tokio_now(&self) -> tokio::time::Instant {
+        if self.inner.deadline_uses_tokio_clock {
+            tokio::time::Instant::now()
+        } else {
+            tokio::time::Instant::from_std(Instant::now())
+        }
+    }
+
+    /// Converts a stored deadline instant onto the Tokio clock.
     ///
     /// # Parameters
     ///
-    /// - `run_tag`: production run tag or test correlation tag.
-    /// - `project_id`: provider project identifier.
-    /// - `zone`: availability zone.
-    pub fn set_run_context(
-        &self,
-        run_tag: impl Into<String>,
-        project_id: impl Into<String>,
-        zone: impl Into<String>,
-    ) {
-        self.inventory_mut().set_context(run_tag, project_id, zone);
-    }
-
-    /// Records a provider resource identifier as soon as it is known.
-    ///
-    /// # Parameters
-    ///
-    /// - `kind`: short resource kind such as `instance` or `volume`.
-    /// - `id`: provider identifier.
-    pub fn record_resource(&self, kind: impl Into<String>, id: impl Into<String>) {
-        self.inventory_mut().record_resource(kind, id);
-    }
-
-    /// Returns every resource identifier recorded so far.
+    /// - `deadline`: an instant previously returned by [`RunControl::deadline`].
     ///
     /// # Returns
     ///
-    /// A snapshot of the known resources, in first-seen order.
+    /// The same instant as a [`tokio::time::Instant`] on the measuring clock.
     #[must_use]
-    pub fn known_resources(&self) -> Vec<KnownResource> { self.inventory().known_resources() }
-
-    /// Returns the production run tag, when one was recorded.
-    ///
-    /// # Returns
-    ///
-    /// The recorded run tag, if a context was installed.
-    #[must_use]
-    pub fn run_tag(&self) -> Option<String> { self.inventory().run_tag() }
-
-    /// Renders the diagnostic summary printed on a forced exit.
-    ///
-    /// The summary names the first stop reason, the run tag, project, zone,
-    /// and every known resource identifier. It never contains credentials.
-    ///
-    /// # Returns
-    ///
-    /// The diagnostic text without credentials.
-    #[must_use]
-    pub fn diagnostic_summary(&self) -> String {
-        let reason = self.stop_reason().map_or_else(
-            || String::from("none"),
-            |reason| reason.description().to_owned(),
-        );
-        self.inventory().diagnostic_summary(&reason)
-    }
-
-    /// Returns a snapshot of the inventory.
-    fn inventory(&self) -> std::sync::MutexGuard<'_, RunInventory> {
-        self.inner
-            .inventory
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Returns a mutable snapshot of the inventory.
-    fn inventory_mut(&self) -> std::sync::MutexGuard<'_, RunInventory> { self.inventory() }
-
-    /// Registers a pinned child registration as the active local command.
-    ///
-    /// The registry entry identified by `id` owns the spawn-time leader pin,
-    /// so a repeated signal terminates the child and its process group via
-    /// that pin and never falls back to a numeric process-group ID.
-    ///
-    /// # Parameters
-    ///
-    /// - `id`: registration identifier returned when the child was registered.
-    pub fn register_active_group(&self, id: u64) {
-        self.inner.active_child.store(id, Ordering::Release);
-    }
-
-    /// Reports whether an active local child registration is published.
-    ///
-    /// # Returns
-    ///
-    /// `true` when a registered child is currently the active local group.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn has_active_group(&self) -> bool {
-        self.inner.active_child.load(Ordering::Acquire) != 0
-    }
-
-    /// Clears the active registration when it is still `id`.
-    ///
-    /// Call this in the same step that reaps the registered leader and
-    /// releases the registration, so a stale id is never signalled after the
-    /// registration is gone.
-    ///
-    /// # Parameters
-    ///
-    /// - `id`: registration identifier that has been reaped and released.
-    pub fn clear_active_group(&self, id: u64) {
-        let _swapped =
-            self.inner
-                .active_child
-                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
-    }
-
-    /// Makes one bounded attempt to stop the active local child through its
-    /// spawn-time pin.
-    ///
-    /// # Returns
-    ///
-    /// `true` when an active registration was present and terminated through
-    /// the pin, `false` when no child is registered or the registry refused
-    /// because the child carried no pin.
-    #[must_use]
-    pub fn stop_active_group(&self) -> bool {
-        let id = self.inner.active_child.load(Ordering::Acquire);
-        id != 0 && crate::sync::registry::terminate_pinned_child(id)
+    pub fn clock_instant(&self, deadline: Instant) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(deadline)
     }
 }

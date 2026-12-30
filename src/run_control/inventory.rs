@@ -60,22 +60,36 @@ impl RunInventory {
     /// Returns the production run tag.
     pub(super) fn run_tag(&self) -> Option<String> { self.run_tag.clone() }
 
-    /// Renders the diagnostic summary for `reason`.
-    pub(super) fn diagnostic_summary(&self, reason: &str) -> String {
-        let resources = if self.resources.is_empty() {
-            String::from("none known")
-        } else {
-            self.resources
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        format!(
-            "first stop: {reason}; run tag: {}; project: {}; zone: {}; residual resources: {resources}",
-            self.run_tag.as_deref().unwrap_or("unset"),
-            self.project_id.as_deref().unwrap_or("unset"),
-            self.zone.as_deref().unwrap_or("unset"),
-        )
+    /// Captures the inventory facts for diagnostic rendering.
+    pub(super) fn snapshot(
+        &self,
+        stop_reason: Option<crate::run_control::StopReason>,
+    ) -> DiagnosticSnapshot {
+        DiagnosticSnapshot {
+            run_tag: self.run_tag.clone(),
+            project_id: self.project_id.clone(),
+            zone: self.zone.clone(),
+            resources: self.resources.clone(),
+            stop_reason,
+        }
     }
+}
+
+/// Facts rendered into the forced-exit diagnostic summary.
+///
+/// The domain keeps only the facts; the presentation layer renders the
+/// operator-facing text so Scaleway vocabulary such as project and zone
+/// never leaks into domain wording.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiagnosticSnapshot {
+    /// Production run tag, when one was generated.
+    pub run_tag: Option<String>,
+    /// Project identifier the run targets.
+    pub project_id: Option<String>,
+    /// Availability zone the run targets.
+    pub zone: Option<String>,
+    /// Provider resources whose identifiers are known.
+    pub resources: Vec<KnownResource>,
+    /// First stop reason recorded, when any.
+    pub stop_reason: Option<crate::run_control::StopReason>,
 }

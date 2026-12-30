@@ -347,14 +347,17 @@ impl ScalewayBackend {
             Ok(Some(volume)) if volume.id.trim().is_empty() => Err(unknown(format!(
                 "{detail}; the reconciled volume has no id"
             ))),
-            Ok(Some(volume)) => Ok(VolumeHandle::new(
-                volume.id,
-                if volume.zone.trim().is_empty() {
-                    scope.zone.clone()
-                } else {
-                    volume.zone
-                },
-            )),
+            Ok(Some(volume)) => {
+                self.record_resource("volume", &volume.id);
+                Ok(VolumeHandle::new(
+                    volume.id,
+                    if volume.zone.trim().is_empty() {
+                        scope.zone.clone()
+                    } else {
+                        volume.zone
+                    },
+                ))
+            }
             Ok(None) => Err(unknown(detail.to_owned())),
             Err(error) => Err(unknown(format!("{detail}; reconciliation failed: {error}"))),
         }

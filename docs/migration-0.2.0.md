@@ -258,6 +258,45 @@ work outcome attempts cleanup. The public error contract changes:
   volume. `init` sends no explicit volume-delete request; ownership-aware
   cleanup only deletes a volume the ledger records as owned.
 
+## Run lifetime, signals and the production sweep
+
+Every `mriya run` now has one finite work budget covering allocation through
+workload completion, with a separate 120-second teardown budget. The default is
+one hour (3,600 seconds), set by `--timeout-seconds`,
+`MRIYA_RUN_TIMEOUT_SECONDS` or `[run].timeout_seconds`, in that order; existing
+phase limits still apply when shorter. A zero, malformed or unrepresentable
+value is rejected before any provider request. See
+[Run a command remotely](users-guide.md#run-a-command-remotely) for the setting
+precedence and [Cancellation](users-guide.md#cancellation) for the signal and
+timeout behaviour.
+
+- Local signal and timeout outcomes use the shell-conventional statuses 130 for
+  `SIGINT`, 143 for `SIGTERM`, and 124 for the run budget expiring. OpenSSH
+  transport failures, including a missing or malformed workload completion
+  record, use 255. A verified remote exit keeps its own numeric status, even
+  when it collides with one of these values. A second signal during teardown
+  forces an exit with the first stop status after printing the run tag,
+  project, zone and residual identifiers.
+- `RunError::Provision` is now a struct variant `{ message, source }`; build it
+  with the new `RunError::provision(source)`. Add match arms for the new
+  `RunError::Stopped { reason, message }`,
+  `RunError::Transport { message, source }` and
+  `RunError::TeardownRetained { message, completed, reason }` variants.
+  `RunError::stop_reason()` and `RunError::is_transport()` report the first
+  stop reason and whether a transport failure, including one wrapped in
+  `RunError::Cleanup`, stopped the run.
+- `SyncError::Transport { message }` is new for a workload whose exit status
+  could not be verified, and `SyncError::DeadlineExceeded` and
+  `SyncError::Cancelled` carry a `stop_note` describing a detached output drain.
+  `SyncError::Cancelled` carries the `StopReason` that stopped the command.
+- Every production run tags its server, owned root volume and dynamic public
+  addresses with the run and expiry tags. `mriya-janitor --production` sweeps
+  expired tagged resources using `--project-id` (or `SCW_DEFAULT_PROJECT_ID`),
+  one or more `--zone` values, `--secret-key` (or `SCW_SECRET_KEY`) and an
+  optional `--interval-seconds`. See
+  [Production expiry sweep](users-guide.md#production-expiry-sweep) for the
+  deployment and operator recovery procedure.
+
 ## Recover interrupted allocations
 
 `mriya run` and `mriya init` now record an ownership ledger to a recovery

@@ -184,7 +184,9 @@ fn a_mount_transport_failure_after_a_stop_keeps_the_stop_status(
         "the stop status must win over the mount transport failure: {error:?}"
     );
     assert_eq!(
-        error.stop_reason().map(StopReason::exit_status),
+        error
+            .stop_reason()
+            .map(mriya::exit_status::stop_exit_status),
         Some(expected),
         "the stop must decide the exit status"
     );

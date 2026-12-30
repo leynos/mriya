@@ -6,7 +6,10 @@
 
 use std::{net::IpAddr, str::FromStr, time::Duration};
 
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{
+    net::TcpStream,
+    time::{Instant, timeout},
+};
 
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
@@ -37,10 +40,9 @@ impl ScalewayBackend {
         budget: Duration,
         control: &RunControl,
     ) -> Result<ReadinessWait, ScalewayBackendError> {
-        let now = std::time::Instant::now();
-        let budget_deadline = now + budget;
+        let budget_deadline = control.tokio_now() + budget;
         let deadline = control.deadline().map_or(budget_deadline, |run_deadline| {
-            run_deadline.min(budget_deadline)
+            control.clock_instant(run_deadline).min(budget_deadline)
         });
         let networking = match self.wait_for_networking(handle, deadline, control).await? {
             ReadyOutcome::Networking(networking) => networking,
@@ -53,7 +55,7 @@ impl ScalewayBackend {
     async fn wait_for_networking(
         &self,
         handle: &InstanceHandle,
-        deadline: std::time::Instant,
+        deadline: Instant,
         control: &RunControl,
     ) -> Result<ReadyOutcome, ScalewayBackendError> {
         let mut saw_running = false;
@@ -61,7 +63,8 @@ impl ScalewayBackend {
             if let Some(reason) = control.poll_stop() {
                 return Ok(ReadyOutcome::Wait(ReadinessWait::Stopped(reason)));
             }
-            if let Some(expired) = expired_readiness(deadline, saw_running, handle) {
+            let now = control.tokio_now();
+            if let Some(expired) = expired_readiness(deadline, now, saw_running, handle) {
                 return expired;
             }
             let server = match self.fetch_for_readiness(handle, deadline, control).await? {
@@ -87,10 +90,10 @@ impl ScalewayBackend {
     async fn fetch_for_readiness(
         &self,
         handle: &InstanceHandle,
-        deadline: std::time::Instant,
+        deadline: Instant,
         control: &RunControl,
     ) -> Result<FetchOutcome, ScalewayBackendError> {
-        match self.fetch_instance_before(handle, deadline.into()).await {
+        match self.fetch_instance_before(handle, deadline).await {
             Ok(server) => Ok(FetchOutcome::Server(server)),
             Err(error) => control
                 .poll_stop()
@@ -135,7 +138,7 @@ impl ScalewayBackend {
     async fn wait_for_tcp_ready(
         &self,
         networking: InstanceNetworking,
-        deadline: std::time::Instant,
+        deadline: Instant,
         control: &RunControl,
     ) -> ReadinessWait {
         let addr = (networking.public_ip, networking.ssh_port);
@@ -143,7 +146,7 @@ impl ScalewayBackend {
             if let Some(reason) = control.poll_stop() {
                 return ReadinessWait::Stopped(reason);
             }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let remaining = deadline.saturating_duration_since(control.tokio_now());
             if remaining.is_zero() {
                 return ReadinessWait::TimedOut;
             }
@@ -155,7 +158,7 @@ impl ScalewayBackend {
             if let Some(reason) = self.pause_controlled(control, deadline).await {
                 return ReadinessWait::Stopped(reason);
             }
-            if std::time::Instant::now() >= deadline {
+            if control.tokio_now() >= deadline {
                 return timeout_or_stopped(control);
             }
         }
@@ -165,9 +168,9 @@ impl ScalewayBackend {
     async fn pause_controlled(
         &self,
         control: &RunControl,
-        deadline: std::time::Instant,
+        deadline: Instant,
     ) -> Option<StopReason> {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(control.tokio_now());
         if remaining.is_zero() {
             return None;
         }
@@ -193,11 +196,12 @@ enum FetchOutcome {
 
 /// Returns the terminal readiness outcome once the deadline has passed.
 fn expired_readiness(
-    deadline: std::time::Instant,
+    deadline: Instant,
+    now: Instant,
     saw_running: bool,
     handle: &InstanceHandle,
 ) -> Option<Result<ReadyOutcome, ScalewayBackendError>> {
-    if std::time::Instant::now() < deadline {
+    if now < deadline {
         return None;
     }
     if saw_running {

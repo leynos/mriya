@@ -209,7 +209,7 @@ fn exit_code_for(err: &CliError) -> i32 {
 /// would tell a script the interruption was handled when resources may remain.
 fn run_exit_code(error: &RunError<ScalewayBackendError>) -> i32 {
     if let Some(reason) = error.stop_reason() {
-        return reason.exit_status();
+        return mriya::exit_status::stop_exit_status(reason);
     }
     if error.is_transport() {
         return 255;

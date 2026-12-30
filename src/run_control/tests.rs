@@ -35,9 +35,18 @@ fn the_first_stop_reason_is_recorded_once() {
 /// Stop reasons map to shell-compatible exit statuses.
 #[test]
 fn stop_reasons_map_to_shell_statuses() {
-    assert_eq!(StopReason::Interrupted.exit_status(), 130);
-    assert_eq!(StopReason::Terminated.exit_status(), 143);
-    assert_eq!(StopReason::TimedOut.exit_status(), 124);
+    assert_eq!(
+        crate::exit_status::stop_exit_status(StopReason::Interrupted),
+        130
+    );
+    assert_eq!(
+        crate::exit_status::stop_exit_status(StopReason::Terminated),
+        143
+    );
+    assert_eq!(
+        crate::exit_status::stop_exit_status(StopReason::TimedOut),
+        124
+    );
 }
 
 /// Returns an instant a millisecond in the past.
@@ -123,7 +132,8 @@ fn diagnostic_summary_lists_context_and_resources() {
     control.record_resource("instance", "srv-1");
     let _recorded = control.request_stop(StopReason::Interrupted);
 
-    let summary = control.diagnostic_summary();
+    let summary =
+        crate::presentation::stop::render_diagnostic_summary(&control.diagnostic_snapshot());
 
     for expected in [
         "interrupted by SIGINT",
@@ -144,7 +154,10 @@ fn debug_default_and_signal_inventory_query_basics() {
     assert!(!control.is_stopped());
     assert_eq!(control.signal_count(), 0);
     assert_eq!(control.run_tag(), None);
-    assert!(control.diagnostic_summary().contains("none"));
+    assert!(
+        crate::presentation::stop::render_diagnostic_summary(&control.diagnostic_snapshot())
+            .contains("none")
+    );
     let debug = format!("{control:?}");
     assert!(debug.contains("RunControl"), "{debug}");
     assert_eq!(control.record_signal(), 1);
@@ -156,19 +169,23 @@ fn debug_default_and_signal_inventory_query_basics() {
 }
 
 #[test]
-fn stop_reason_labels_describe_each_reason() {
-    assert_eq!(StopReason::Interrupted.label(), "SIGINT");
-    assert_eq!(StopReason::Terminated.label(), "SIGTERM");
-    assert_eq!(StopReason::TimedOut.label(), "timeout");
+fn stop_reason_presentation_describes_each_reason() {
+    use crate::presentation::stop::{render_stop_label, render_stop_reason};
+    assert_eq!(render_stop_label(StopReason::Interrupted), "SIGINT");
+    assert_eq!(render_stop_label(StopReason::Terminated), "SIGTERM");
+    assert_eq!(render_stop_label(StopReason::TimedOut), "timeout");
     assert_eq!(
-        StopReason::Interrupted.description(),
+        render_stop_reason(StopReason::Interrupted),
         "interrupted by SIGINT"
     );
     assert_eq!(
-        StopReason::Terminated.description(),
+        render_stop_reason(StopReason::Terminated),
         "terminated by SIGTERM"
     );
-    assert_eq!(StopReason::TimedOut.description(), "run timeout reached");
+    assert_eq!(
+        render_stop_reason(StopReason::TimedOut),
+        "run timeout reached"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -265,8 +282,11 @@ fn recording_a_second_resource_of_the_same_kind_is_deduplicated() {
 }
 
 #[test]
-fn a_stop_reason_displays_as_its_description() {
-    assert_eq!(StopReason::Interrupted.to_string(), "interrupted by SIGINT");
-    assert_eq!(StopReason::Terminated.to_string(), "terminated by SIGTERM");
-    assert_eq!(StopReason::TimedOut.to_string(), "run timeout reached");
+fn stop_reason_rendering_lives_in_presentation() {
+    use crate::presentation::stop::render_stop_reason;
+
+    assert_eq!(
+        render_stop_reason(StopReason::TimedOut),
+        "run timeout reached"
+    );
 }

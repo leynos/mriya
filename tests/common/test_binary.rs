@@ -143,12 +143,20 @@ const CALLING_BUILD_VARIABLES: &[&str] = &[
 /// For example, a command prepared here runs in the repository root with
 /// `CARGO_NET_OFFLINE=true` and without the calling crate's `OUT_DIR`.
 fn configure_build_command(command: &mut Command) -> &mut Command {
+    configure_build_command_with(command, &BUILD_ARGS)
+}
+
+/// Applies [`configure_build_command`] with a specific build argument list.
+fn configure_build_command_with<'command>(
+    command: &'command mut Command,
+    args: &[&str],
+) -> &'command mut Command {
     command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         // The dependencies are fetched before the tests start, so this build
         // needs no network and must not wait on the index.
         .env("CARGO_NET_OFFLINE", "true")
-        .args(BUILD_ARGS);
+        .args(args);
     for variable in CALLING_BUILD_VARIABLES {
         command.env_remove(variable);
     }

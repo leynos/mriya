@@ -121,10 +121,7 @@ where
             collect_report_notes(&cleanup_report, &mut warnings);
             let kept = clear_journal(ledger, &mut warnings);
             Err(cleanup_wrapper_error(CleanupWrapper {
-                primary: stop_error(
-                    reason,
-                    format!("run was {} while teardown ran", reason.description()),
-                ),
+                primary: stop_error(reason, format!("run was {reason} while teardown ran")),
                 output: Some(observed.output),
                 cleanup: None,
                 cleanup_verified: true,
@@ -167,10 +164,7 @@ where
         RunTeardownError::Failed(failure) => {
             if let Some(reason) = stop_reason {
                 return cleanup_wrapper_error(CleanupWrapper {
-                    primary: stop_error(
-                        reason,
-                        format!("run was {} during teardown", reason.description()),
-                    ),
+                    primary: stop_error(reason, format!("run was {reason} during teardown")),
                     output: completed.map(|observed| observed.output),
                     cleanup: Some(failure),
                     cleanup_verified: false,
@@ -214,10 +208,7 @@ where
         return primary;
     };
     let message = primary.to_string();
-    let stop = stop_error(
-        reason,
-        format!("run was {} during teardown", reason.description()),
-    );
+    let stop = stop_error(reason, format!("run was {reason} during teardown"));
     match primary {
         RunError::Cleanup { mut failure } => {
             failure.warnings.push(RunWarning::StepFailedDuringSignal {

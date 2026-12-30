@@ -113,6 +113,17 @@ pub(in crate::scaleway) trait ProviderReads: Sync {
 pub(in crate::scaleway) trait ProviderEvents: Sync {
     /// Reports that an allocation outcome could not be settled.
     fn allocation_uncertain(&self, scope: &AllocationScope, detail: &str);
+
+    /// Records a recovered resource for forced-exit diagnostics.
+    ///
+    /// Reconciliation reads stay pure; the command that adopts a reconciled
+    /// resource announces it here so the run inventory names it.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: short resource kind such as `instance` or `volume`.
+    /// - `id`: provider identifier of the recovered resource.
+    fn record_known_resource(&self, kind: &str, id: &str) { let _ = (kind, id); }
 }
 
 /// Provider mutations used by ownership-aware cleanup.
@@ -250,6 +261,8 @@ impl ProviderEvents for ScalewayBackend {
     fn allocation_uncertain(&self, scope: &AllocationScope, detail: &str) {
         self.report_allocation_uncertain(scope, detail);
     }
+
+    fn record_known_resource(&self, kind: &str, id: &str) { self.record_resource(kind, id); }
 }
 
 impl ProviderWrites for ScalewayBackend {

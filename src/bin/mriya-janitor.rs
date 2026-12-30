@@ -128,13 +128,48 @@ async fn run_production(janitor: &ProductionJanitor, interval: Duration) -> Resu
 
 /// Runs production sweeps until the interval loop is interrupted.
 async fn run_loop(janitor: &ProductionJanitor, interval: Duration) -> Result<(), String> {
+    let mut stdout = std::io::stdout();
+    let mut stderr = std::io::stderr();
+    let mut output = LoopOutput {
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+    };
+    run_sweep_loop(|| run_sweep(janitor), interval, None, &mut output).await
+}
+
+/// Output streams the production sweep loop writes to.
+///
+/// Injection keeps the loop testable without capturing the process's real
+/// streams.
+struct LoopOutput<'a> {
+    /// Destination for sweep reports.
+    stdout: &'a mut dyn std::io::Write,
+    /// Destination for alerts and missed-window notices.
+    stderr: &'a mut dyn std::io::Write,
+}
+
+/// Runs sweeps on `interval`, alerting on residue or an overrun.
+///
+/// `max_passes` stops the loop after that many sweeps; `None` runs until the
+/// process is interrupted.
+async fn run_sweep_loop<F, Fut>(
+    mut sweep: F,
+    interval: Duration,
+    max_passes: Option<usize>,
+    output: &mut LoopOutput<'_>,
+) -> Result<(), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<ExpirySweepReport, String>>,
+{
+    let mut passes = 0;
     loop {
         let started = tokio::time::Instant::now();
-        let report = run_sweep(janitor).await?;
-        print_report(&report)?;
+        let report = sweep().await?;
+        print_report_to(output.stdout, &report)?;
         if !report.is_clean() {
             writeln!(
-                std::io::stderr(),
+                output.stderr,
                 "production sweep alert: {}",
                 format_summary(&report)
             )
@@ -143,7 +178,7 @@ async fn run_loop(janitor: &ProductionJanitor, interval: Duration) -> Result<(),
         let elapsed = started.elapsed();
         if elapsed > interval {
             writeln!(
-                std::io::stderr(),
+                output.stderr,
                 "production sweep missed its window: ran for {elapsed:?}, interval is {interval:?}"
             )
             .map_err(|err| err.to_string())?;
@@ -151,6 +186,10 @@ async fn run_loop(janitor: &ProductionJanitor, interval: Duration) -> Result<(),
         let remaining = interval.saturating_sub(elapsed);
         if !remaining.is_zero() {
             tokio::time::sleep(remaining).await;
+        }
+        passes += 1;
+        if max_passes == Some(passes) {
+            return Ok(());
         }
     }
 }
@@ -166,8 +205,16 @@ async fn run_sweep(janitor: &ProductionJanitor) -> Result<ExpirySweepReport, Str
 
 /// Writes a report to stdout.
 fn print_report(report: &ExpirySweepReport) -> Result<(), String> {
+    print_report_to(&mut std::io::stdout(), report)
+}
+
+/// Writes a report to `writer`.
+fn print_report_to<W: std::io::Write + ?Sized>(
+    writer: &mut W,
+    report: &ExpirySweepReport,
+) -> Result<(), String> {
     writeln!(
-        std::io::stdout(),
+        writer,
         "production sweep complete: swept_runs={}, removed={}, preserved={}, failures={}, warnings={}",
         report.swept_runs.len(),
         report.removed.len(),
@@ -178,7 +225,7 @@ fn print_report(report: &ExpirySweepReport) -> Result<(), String> {
     .map_err(|err| err.to_string())?;
     for failure in &report.failures {
         writeln!(
-            std::io::stdout(),
+            writer,
             "residual {} {}/{}: {}",
             failure.resource.kind(),
             failure.resource.id(),
@@ -188,10 +235,10 @@ fn print_report(report: &ExpirySweepReport) -> Result<(), String> {
         .map_err(|err| err.to_string())?;
     }
     for cause in &report.causes {
-        writeln!(std::io::stdout(), "failure: {cause}").map_err(|err| err.to_string())?;
+        writeln!(writer, "failure: {cause}").map_err(|err| err.to_string())?;
     }
     for warning in &report.warnings {
-        writeln!(std::io::stdout(), "warning: {warning}").map_err(|err| err.to_string())?;
+        writeln!(writer, "warning: {warning}").map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -209,6 +256,10 @@ fn format_summary(report: &ExpirySweepReport) -> String {
 #[cfg(test)]
 #[path = "mriya_janitor_support/tests.rs"]
 mod binary_tests;
+
+#[cfg(test)]
+#[path = "mriya_janitor_support/loop_tests.rs"]
+mod binary_loop_tests;
 
 #[cfg(test)]
 mod tests {

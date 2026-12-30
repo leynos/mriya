@@ -25,7 +25,7 @@ mod work_deadline;
 use std::time::Duration;
 
 use backend_impl::{PROVIDER_NAME, may_have_created};
-pub use expiry_sweep::{ExpirySweepReport, ExpirySweepScope, sweep_expired_runs};
+pub use expiry_sweep::{ExpirySweepReport, ExpirySweepScope};
 pub use run_identity::{
     EXPIRY_SWEEP_GRACE,
     PRODUCTION_EXPIRY_TAG_PREFIX,
@@ -294,3 +294,26 @@ impl ScalewayBackend {
 #[cfg(test)]
 #[path = "configuration_tests.rs"]
 mod configuration_tests;
+
+/// Runs one production expiry sweep for `backend`.
+///
+/// This crate-visible wrapper keeps the generic sweep function's port trait
+/// private while giving the janitor a concrete entry point.
+///
+/// # Parameters
+///
+/// - `backend`: Scaleway backend supplying the provider port.
+/// - `scope`: explicit project and zones the sweep may inspect.
+/// - `now_epoch_secs`: current time as Unix epoch seconds.
+///
+/// # Returns
+///
+/// A report naming swept runs, verified removals, preserved resources, and any
+/// residual failures, causes, or warnings.
+pub(crate) async fn sweep_expired_runs(
+    backend: &ScalewayBackend,
+    scope: &ExpirySweepScope,
+    now_epoch_secs: u64,
+) -> ExpirySweepReport {
+    expiry_sweep::sweep_expired_runs(backend, scope, now_epoch_secs).await
+}

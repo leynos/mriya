@@ -8,7 +8,7 @@
 //! cancelled by the first signal; a second signal during teardown may force
 //! the process to exit.
 
-use std::{fmt::Write as _, io::Write as _, sync::mpsc, thread, time::Duration};
+use std::{io::Write as _, sync::mpsc, thread, time::Duration};
 
 /// Fixed limit for the best-effort forced-exit diagnostic write.
 ///
@@ -97,7 +97,7 @@ pub fn handle_signal(control: &RunControl, event: SignalEvent) -> SupervisorActi
     SupervisorAction::ForceExit {
         reason: first,
         summary,
-        status: first.exit_status(),
+        status: crate::exit_status::stop_exit_status(first),
     }
 }
 
@@ -138,6 +138,15 @@ impl SignalSupervisor {
             let _joined = task.await;
         }
     }
+
+    /// Returns whether this handle owns a running supervisor task.
+    ///
+    /// # Returns
+    ///
+    /// `true` when a Unix supervisor task was spawned.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn is_running(&self) -> bool { self.task.is_some() }
 }
 
 /// Registers `SIGINT` and `SIGTERM` and starts the supervisor task.
@@ -168,22 +177,60 @@ pub fn spawn_signal_supervisor<R>(
 where
     R: FnMut(&str) + Send + 'static,
 {
+    spawn_signal_supervisor_with_exit(control, report, |status| std::process::exit(status))
+}
+
+/// Registers the signal streams and spawns a supervisor that delegates the
+/// forced-exit decision to `exit`.
+///
+/// `exit` performs the process termination: the CLI passes
+/// [`std::process::exit`], while tests pass a recorder so a repeated real
+/// signal can be observed without ending the test process.
+///
+/// # Parameters
+///
+/// - `control`: shared run control the supervisor records stops on.
+/// - `report`: callback receiving the forced-exit summary before exit.
+/// - `exit`: callback that ends the process with the first stop status.
+///
+/// # Returns
+///
+/// A handle to the running supervisor task, or a no-op handle off Unix.
+///
+/// # Errors
+///
+/// Returns an error when the process cannot register a Unix signal handler.
+#[cfg(any(unix, test))]
+pub fn spawn_signal_supervisor_with_exit<R, X>(
+    control: RunControl,
+    report: R,
+    exit: X,
+) -> std::io::Result<SignalSupervisor>
+where
+    R: FnMut(&str) + Send + 'static,
+    X: Fn(i32) + Send + 'static,
+{
     #[cfg(unix)]
     {
-        spawn_unix_supervisor(control, report)
+        spawn_unix_supervisor(control, report, exit)
     }
     #[cfg(not(unix))]
     {
-        let _ = (control, report);
+        let _ = (control, report, exit);
         Ok(SignalSupervisor { task: None })
     }
 }
 
 /// Registers the Unix signal streams and spawns the supervisor task.
 #[cfg(unix)]
-fn spawn_unix_supervisor<R>(control: RunControl, mut report: R) -> std::io::Result<SignalSupervisor>
+fn spawn_unix_supervisor<R, X>(
+    control: RunControl,
+    mut report: R,
+    exit: X,
+) -> std::io::Result<SignalSupervisor>
 where
     R: FnMut(&str) + Send + 'static,
+    X: Fn(i32) + Send + 'static,
 {
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -199,7 +246,8 @@ where
                     summary, status, ..
                 } => {
                     report(&summary);
-                    std::process::exit(status);
+                    exit(status);
+                    break;
                 }
             }
         }
@@ -222,14 +270,7 @@ where
 /// The complete forced-exit diagnostic text.
 #[must_use]
 pub fn format_forced_exit(first: StopReason, control: &RunControl) -> String {
-    let mut summary = String::new();
-    let _written = write!(
-        summary,
-        "mriya run: second signal received; {}\n{}",
-        first.description(),
-        control.diagnostic_summary()
-    );
-    summary
+    crate::presentation::stop::render_forced_exit(first, &control.diagnostic_snapshot())
 }
 
 /// Reports `summary` to standard error with a fixed time limit.

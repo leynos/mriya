@@ -91,10 +91,7 @@ impl ScalewayBackend {
             };
             match matches.as_slice() {
                 [] => {}
-                [server] => {
-                    self.record_resource("instance", &server.id);
-                    return Ok(Some(server.clone()));
-                }
+                [server] => return Ok(Some(server.clone())),
                 several => {
                     return Err(ScalewayBackendError::AmbiguousOutcome {
                         operation: String::from("reconcile server"),
@@ -149,7 +146,6 @@ impl ScalewayBackend {
                 ),
             });
         }
-        self.record_resource("instance", &first.id);
         Ok(Some(first))
     }
 
@@ -186,10 +182,7 @@ impl ScalewayBackend {
             };
             match matches.as_slice() {
                 [] => {}
-                [volume] => {
-                    self.record_resource("volume", &volume.id);
-                    return Ok(Some(volume.clone()));
-                }
+                [volume] => return Ok(Some(volume.clone())),
                 several => {
                     return Err(ScalewayBackendError::AmbiguousOutcome {
                         operation: String::from("reconcile volume"),

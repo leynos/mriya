@@ -193,11 +193,14 @@ turned into a new unticked task or a reversed tick.
     exit 130 or 143; a second signal stops cleanup and leaves the journal for
     `mriya recover`. The remote-job abort and cleanup ordering are scripted,
     including a descendant that outlives its launcher. The timeout clause is
-    **not** met as written: the cloud-init budget, readiness interval, and
-    bootstrap budget are settings on the orchestrators and environment-driven
-    where they exist, but there is no general per-run override for creation,
-    readiness, and remote-command execution. No recorded manual Ctrl+C run
-    against live Scaleway exists.
+    partly met: `--timeout-seconds`, `MRIYA_RUN_TIMEOUT_SECONDS` and
+    `[run].timeout_seconds` now set one per-run budget (default 3,600 seconds)
+    that bounds allocation through workload completion, with a 124 timeout
+    status and a separate 120-second teardown budget, and the bounded budget
+    applies to creation, readiness, and remote-command execution. Still open:
+    no server-side timed shutdown backstop (the independent expiry sweep is
+    the current backstop), and no recorded manual Ctrl+C run against live
+    Scaleway exists.
 
 ### 6.3. Progress visibility
 

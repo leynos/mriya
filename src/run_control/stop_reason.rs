@@ -1,7 +1,5 @@
 //! Stop reasons recorded on a [`RunControl`](super::RunControl).
 
-use std::fmt;
-
 /// Why a run stopped before the workload completed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StopReason {
@@ -14,51 +12,6 @@ pub enum StopReason {
 }
 
 impl StopReason {
-    /// Returns the shell-compatible exit status for this stop reason.
-    ///
-    /// Interrupted runs use 130, terminated runs 143, and timeouts 124, the
-    /// conventional values a shell reports for a command stopped this way.
-    ///
-    /// # Returns
-    ///
-    /// The process exit status corresponding to this stop reason.
-    #[must_use]
-    pub const fn exit_status(self) -> i32 {
-        match self {
-            Self::Interrupted => 130,
-            Self::Terminated => 143,
-            Self::TimedOut => 124,
-        }
-    }
-
-    /// Returns the short label used in infrastructure diagnostics.
-    ///
-    /// # Returns
-    ///
-    /// `"SIGINT"`, `"SIGTERM"`, or `"timeout"`.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Interrupted => "SIGINT",
-            Self::Terminated => "SIGTERM",
-            Self::TimedOut => "timeout",
-        }
-    }
-
-    /// Returns a human-readable description of the stop.
-    ///
-    /// # Returns
-    ///
-    /// The phrase used in operator-facing diagnostics.
-    #[must_use]
-    pub const fn description(self) -> &'static str {
-        match self {
-            Self::Interrupted => "interrupted by SIGINT",
-            Self::Terminated => "terminated by SIGTERM",
-            Self::TimedOut => "run timeout reached",
-        }
-    }
-
     /// Returns the numeric encoding used inside the shared atomic.
     ///
     /// # Returns
@@ -88,11 +41,5 @@ impl StopReason {
             3 => Some(Self::TimedOut),
             _ => None,
         }
-    }
-}
-
-impl fmt::Display for StopReason {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.description())
     }
 }

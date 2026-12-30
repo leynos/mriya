@@ -70,7 +70,9 @@ async fn a_run_identity_reconciliation_adopts_the_server(
         read_server("srv-run"),
     ];
 
-    let (result, requests) = run_reconcile_identity(backend_fixture, replies).await?;
+    let control = RunControl::new();
+    let backend = backend_fixture.with_run_control(control.clone());
+    let (result, requests) = run_reconcile_identity(backend, replies).await?;
 
     assert_eq!(result.expect("the server should reconcile"), "srv-run");
     assert_eq!(requests.len(), 3, "{requests:?}");
@@ -78,6 +80,14 @@ async fn a_run_identity_reconciliation_adopts_the_server(
     ensure!(
         listing.contains(&format!("tags={}", run_identity.run_tag())),
         "{requests:?}"
+    );
+    ensure!(
+        control
+            .known_resources()
+            .iter()
+            .any(|resource| resource.kind == "instance" && resource.id == "srv-run"),
+        "the reconciliation command must record the recovered server: {:?}",
+        control.known_resources()
     );
     Ok(())
 }

@@ -385,10 +385,16 @@ trailing SSH call.
 `ScriptedRunner` in `src/test_support/mod.rs` queues one outcome per invocation.
 `push_front_exit_code` prepends a probe failure ahead of the fixture's queued
 success, `push_error` queues a runner error such as a bounded-call timeout, and
-`deadlines()` records the bound each call carried. Both behavioural suites
-script an authenticated readiness probe — the SSH payload `true` — before the
-cache mount or format command, and the run suite identifies that probe by its
-payload, so probe ordering is asserted rather than assumed.
+`deadlines()` records the bound each call carried. Ordinary `push_output`
+responses model a workload result: for a nonce-bearing workload invocation the
+runner wraps the queued status in the per-invocation completion record, exactly
+as the remote shell reports it, so a verified exit status is scripted with the
+workload's own number. `push_raw_output` bypasses that conversion to model an
+SSH transport result, such as OpenSSH exiting 255 or terminating without a
+status, for a wrapped invocation. Both behavioural suites script an
+authenticated readiness probe — the SSH payload `true` — before the cache mount
+or format command, and the run suite identifies that probe by its payload, so
+probe ordering is asserted rather than assumed.
 
 The cache-mount shell payload is executed, not searched.
 `src/sync/tests/mount_shell.rs` runs `mount_cache_command` under `/bin/sh` with
@@ -739,6 +745,16 @@ distinct boundary, and each publishes only what its parent needs:
   attached to it. The split keeps each file reviewable without changing the
   public surface, which re-exports both through `backend` and the crate root.
 
+- `Backend::wait_for_ready_controlled(handle, budget, control)` is the
+  signal-aware readiness seam. It returns a `ReadinessWait`: `Ready` with the
+  networking details, `Stopped` with the first `StopReason` when the shared
+  control recorded a stop, or `TimedOut` when only the readiness `budget`
+  expired. The provided default ignores `budget` and `control` and delegates to
+  `wait_for_ready`, mapping its success to `Ready`, so existing backends keep
+  working; the Scaleway backend overrides it to bound provider polls and TCP
+  connect attempts by the effective deadline and to quit once a stop is
+  recorded.
+
 - `src/scaleway/cleanup/mod.rs`, `src/scaleway/cleanup/server.rs`,
   `src/scaleway/cleanup/teardown.rs`, `src/scaleway/cleanup/addresses.rs` and
   `src/scaleway/cleanup/reconcile.rs` own ownership-aware teardown and
@@ -778,6 +794,14 @@ distinct boundary, and each publishes only what its parent needs:
   deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
+  `CommandRunner::run_controlled(&ControlledCommand<'_>, &RunControl)` is the
+  cancellation-aware entry point: `ControlledCommand` carries the program, its
+  arguments and an optional absolute deadline, and the provided default
+  dispatches to `run_until` when a deadline is present and to `run` otherwise,
+  so existing runners keep working. `CommandRunner::run_until_tracked` accepts a
+  `TrackedCommand<'_>` and the shared `RunControl` for teardown commands; its
+  default delegates to `run_until`, while the streaming runner publishes the
+  child's pinned process group on the control so a second signal can stop it.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -1167,33 +1191,61 @@ distinct boundary, and each publishes only what its parent needs:
   one in-memory ledger per expired run to the shared `cleanup_ledger`
   (`group.rs`). The sweep never widens to a project-wide delete, ignores
   untagged, malformed, test-tagged, active, and foreign-project resources,
-  preserves retained caches, and continues after an individual run failure.
+  preserves retained caches, and continues after an individual run failure. The
+  provider-independent policy lives in `expiry_sweep/rules.rs` (scope matching,
+  expiry and grace checks, run grouping, conflict blocking, and attachment
+  disposition), and provider access goes through the `expiry_sweep/port.rs`
+  `SweepProvider` trait. `ScalewayBackend` implements that trait in the same
+  file; the sweep is generic over it and unit tests drive it with the in-memory
+  `FakeSweepProvider` (`fake.rs`), without HTTP. `src/scaleway/mod.rs` exposes
+  a concrete `sweep_expired_runs(&ScalewayBackend, ...)` wrapper for the
+  janitor, keeping the port trait crate-private.
 
 - `src/run_control/` owns the shared run budget, first stop reason, signal
   delivery count, active local process group, and known-resource inventory.
+  Resource recording stays at command boundaries: reconciliation queries
+  (`find_server_by_identity`, `reconcile_server`, `reconcile_volume`) are pure
+  reads and never mutate the inventory; their callers record recovered
+  resources through `ProviderEvents::record_known_resource` or the cleanup
+  provider. Deadlines installed with `RunControl::with_tokio_deadline` are
+  measured on Tokio's clock (the CLI uses this so paused test runtimes observe
+  them), while ordinary `RunControl::with_deadline` deadlines use the system
+  clock. The shell-facing stop exit statuses (130, 143, 124) live in the CLI
+  adapter at `src/exit_status.rs`; the domain `StopReason` enum carries no exit
+  status, and the CLI and signal supervisor call
+  `exit_status::stop_exit_status(reason)`. Signal wording and the forced-exit
+  diagnostic text are rendered by `presentation::stop` (`render_stop_reason`,
+  `render_diagnostic_summary`, `render_forced_exit`); `RunControl` exposes only
+  facts (`DiagnosticSnapshot`). `Backend` keeps `RunControl` in its controlled
+  methods because the runtime control is the domain-owned port object that
+  carries the shared stop, deadline, and diagnostic facts across the run, sync,
+  and provider boundaries; keeping it out of the port would force every
+  controlled method to pass a separate stop flag, deadline, and inventory.
   `src/run_policy.rs` validates and resolves the work timeout before any
-  provider request, and `src/run/flow/controlled.rs` runs the signal-aware
-  lifecycle without dropping the enclosing future: provider requests and phases
-  observe the control cooperatively and cleanup receives a separate 120-second
-  budget through `Backend::cleanup_until`. `src/run_signal.rs` installs
-  `SIGINT`/`SIGTERM` before allocation; the first signal records a stop, and a
-  repeated signal stops the active group once, prints the first stop reason
-  with the run tag, project, zone, and residual identifiers through a
-  fixed-time diagnostic write, and exits with the first status. Its unit and
-  child-process tests live in `src/run_signal_tests.rs` and
-  `src/run_signal_supervisor_tests.rs`. `src/sync/types/process/controlled.rs`
-  runs one child in its own process group, registers it with the pinned
-  registry and active group, terminates descendants before reaping the leader,
-  and bounds output draining. `src/sync/controlled.rs`,
-  `src/sync/workload/mod.rs`, `src/sync/workload/record.rs`,
-  `src/sync/completion.rs` and `src/sync/remote_command.rs` wrap only the
-  workload in the per-invocation completion record, verify exactly one matching
-  record alongside SSH success, and classify local stops before interpreting
-  SSH output. The completion payload builders and nonce extraction live in
-  `src/sync/completion.rs`, while `src/sync/workload/record.rs` parses and
-  strips the record from workload stderr. Direct SSH and rsync `--rsh` share
-  the keepalive options `ConnectTimeout=10`, `ServerAliveInterval=15`, and
-  `ServerAliveCountMax=3`.
+  provider request: `resolve_run_timeout` is the pure precedence resolver (CLI,
+  environment, configuration file, default) and `load_run_timeout` reads the
+  environment and configuration file around it, and
+  `src/run/flow/controlled.rs` runs the signal-aware lifecycle without dropping
+  the enclosing future: provider requests and phases observe the control
+  cooperatively and cleanup receives a separate 120-second budget through
+  `Backend::cleanup_until`. `src/run_signal.rs` installs `SIGINT`/`SIGTERM`
+  before allocation; the first signal records a stop, and a repeated signal
+  stops the active group once, prints the first stop reason with the run tag,
+  project, zone, and residual identifiers through a fixed-time diagnostic
+  write, and exits with the first status. Its unit and child-process tests live
+  in `src/run_signal_tests.rs` and `src/run_signal_supervisor_tests.rs`.
+  `src/sync/types/process/controlled.rs` runs one child in its own process
+  group, registers it with the pinned registry and active group, terminates
+  descendants before reaping the leader, and bounds output draining.
+  `src/sync/controlled.rs`, `src/sync/workload/mod.rs`,
+  `src/sync/workload/record.rs`, `src/sync/completion.rs` and
+  `src/sync/remote_command.rs` wrap only the workload in the per-invocation
+  completion record, verify exactly one matching record alongside SSH success,
+  and classify local stops before interpreting SSH output. The completion
+  payload builders and nonce extraction live in `src/sync/completion.rs`, while
+  `src/sync/workload/record.rs` parses and strips the record from workload
+  stderr. Direct SSH and rsync `--rsh` share the keepalive options
+  `ConnectTimeout=10`, `ServerAliveInterval=15`, and `ServerAliveCountMax=3`.
 
 - Real-child tests for the controlled runner live in
   `src/sync/tests/streaming/controlled.rs` and the fixture `rsync`/`ssh` phase
@@ -1230,7 +1282,18 @@ distinct boundary, and each publishes only what its parent needs:
   contract belongs to the sync adapter: `src/sync/remote_command.rs` builds the
   payload and its 255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies
   the completed call into `CacheMountOutcome`. The run layer never matches a
-  raw status.
+  raw status. `RunError::Provision { message, source }` is a struct variant
+  built by `RunError::provision(source)`, which keeps the provider's rendered
+  text as `message` and the typed error as `source`.
+  `RunError::Stopped { reason, message }` carries the first `StopReason` that
+  decides the CLI exit status, `RunError::Transport { message, source }` marks
+  an unverified workload result, and
+  `RunError::TeardownRetained { message, completed, reason }` reports a
+  retained instance when cache detachment or the teardown budget prevented
+  verified cleanup. `RunError::stop_reason()` and `RunError::is_transport()`
+  read through `RunError::Cleanup` as well as the direct variants, so a stopped
+  or transport-failed run keeps its status even when cleanup also reported
+  residue.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving
@@ -1864,6 +1927,12 @@ CLI behavioural tests share `tests/common/test_binary.rs`. It invokes Cargo from
 ordinary `mriya` binary rather than a test-only variant, and selects it from
 Cargo's `compiler-artifact` JSON. Running from the manifest root preserves the
 configured target directory and inherited Cargo settings.
+`configure_build_command` centralizes that setup: it removes every name in
+`CALLING_BUILD_VARIABLES` (the calling test binary's own `CARGO_*`,
+`CARGO_BIN_EXE_*` and `OUT_DIR` values) so dependency build scripts do not see
+a different `rerun-if-env-changed` fingerprint from a plain workspace build,
+sets `CARGO_NET_OFFLINE=true`, and applies the shared build arguments in one
+place.
 
 The helper uses `std::process::Command::output()` to drain stdout and stderr
 concurrently. A nested build can fill stderr while its caller waits for stdout,

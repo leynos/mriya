@@ -167,3 +167,21 @@ to diagnose in production.
 - Removing the public `From<scaleway_rs::ScalewayError>` impl may require
   downstream callers that constructed a `ScalewayBackendError` from the SDK
   error type to map their own error into a local `ScalewayBackendError` variant.
+
+## Addendum (30 December 2026): per-run budget bounds each request
+
+The accepted 25 December 2026 decision set a fixed 30-second `HTTP_TIMEOUT` per
+lifecycle request. PR #350 (issue #181) adds a finite per-run work budget, so
+`src/scaleway/work_deadline.rs` `request_timeout` now returns the remaining run
+budget clamped to at most `HTTP_TIMEOUT`, with a 1 ms floor, when a run
+deadline is installed. The accepted decision text above is unchanged; this
+addendum records the tightened bound.
+
+- With no run deadline, or outside a controlled run, `request_timeout` returns
+  `HTTP_TIMEOUT` exactly as before.
+- With a run deadline, a request is bounded by the lesser of the remaining run
+  budget and `HTTP_TIMEOUT`, and by at least 1 ms so an expired deadline still
+  allows an already-admitted request to resolve cooperatively rather than
+  collapsing to a zero timeout.
+- The bound applies to read-only provider requests admitted under the run
+  control; teardown runs under its own separate budget.

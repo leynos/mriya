@@ -122,7 +122,7 @@ fn a_stop_during_a_phase_cleans_up_once(
     };
 
     ensure!(error.stop_reason() == Some(reason), "{error:?}");
-    ensure!(reason.exit_status() == expected_status);
+    ensure!(mriya::exit_status::stop_exit_status(reason) == expected_status);
     ensure!(
         context.backend.destroy_calls() == 1,
         "cleanup must destroy the instance exactly once"
@@ -258,7 +258,7 @@ fn a_stop_during_teardown_after_a_work_failure_keeps_the_stop_status(
     };
 
     ensure!(error.stop_reason() == Some(reason), "{error:?}");
-    ensure!(reason.exit_status() == expected);
+    ensure!(mriya::exit_status::stop_exit_status(reason) == expected);
     ensure!(
         error.to_string().contains("simulated failure")
             || error.to_string().contains("workspace sync failed"),
@@ -288,7 +288,7 @@ fn a_stop_during_teardown_after_an_allocation_failure_keeps_the_stop_status(
     };
 
     ensure!(error.stop_reason() == Some(reason), "{error:?}");
-    ensure!(reason.exit_status() == expected);
+    ensure!(mriya::exit_status::stop_exit_status(reason) == expected);
     ensure!(
         error.to_string().contains("failed to create instance"),
         "the allocation diagnostic must stay visible: {error}"

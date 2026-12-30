@@ -307,3 +307,42 @@ fn an_unloadable_configuration_is_reported_as_a_config_error(
     );
     Ok(())
 }
+
+/// The pure resolver applies CLI over environment over file over default
+/// without reading any environment or file.
+#[rstest]
+#[case::cli_wins(Some("15"), Some(30), Some(90), 15)]
+#[case::environment_wins(None, Some(30), Some(90), 30)]
+#[case::file_is_used_without_others(None, None, Some(90), 90)]
+#[case::default_when_none_supply_a_value(None, None, None, 3600)]
+fn resolve_run_timeout_applies_precedence(
+    #[case] cli: Option<&str>,
+    #[case] environment_seconds: Option<u64>,
+    #[case] file_seconds: Option<u64>,
+    #[case] expected: u64,
+) -> Result<()> {
+    let environment = environment_seconds
+        .map(RunTimeout::from_seconds)
+        .transpose()?;
+    let resolved = resolve_run_timeout(cli, environment, file_seconds)?;
+    ensure!(
+        resolved.as_duration().as_secs() == expected,
+        "expected {expected}s, got {resolved:?}"
+    );
+    Ok(())
+}
+
+/// The pure resolver still rejects an invalid CLI value and a zero file value.
+#[test]
+fn resolve_run_timeout_rejects_invalid_sources() {
+    for result in [
+        resolve_run_timeout(Some("soon"), None, Some(60)),
+        resolve_run_timeout(Some("0"), None, None),
+        resolve_run_timeout(None, None, Some(0)),
+    ] {
+        assert!(
+            result.is_err(),
+            "an invalid timeout source must be rejected: {result:?}"
+        );
+    }
+}

@@ -64,6 +64,6 @@ fn forced_exit_uses_the_first_stop_status() {
         (StopReason::Terminated, 143),
         (StopReason::TimedOut, 124),
     ] {
-        assert_eq!(reason.exit_status(), expected);
+        assert_eq!(crate::exit_status::stop_exit_status(reason), expected);
     }
 }

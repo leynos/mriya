@@ -53,7 +53,10 @@ async fn a_stopped_readiness_probe_keeps_its_cleanup_warning(
                 reason == StopReason::Interrupted,
                 "unexpected reason: {reason:?}"
             );
-            ensure!(reason.exit_status() == 130, "unexpected stop status");
+            ensure!(
+                crate::exit_status::stop_exit_status(reason) == 130,
+                "unexpected stop status"
+            );
             ensure!(stop_note == note, "unexpected stop note: {stop_note:?}");
         }
         ControlledReadinessFailure::Failure(source) => {

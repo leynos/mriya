@@ -6,7 +6,7 @@
 
 use std::{
     io::{self, Write},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use camino::Utf8PathBuf;
@@ -75,9 +75,9 @@ pub(crate) async fn run_command(
     let identity = RunIdentity::generate_for_timeout(SystemTime::now(), timeout.as_duration())
         .map_err(|error| CliError::RunSetup(error.to_string()))?;
     let deadline = timeout
-        .deadline_from(Instant::now())
+        .deadline_from_tokio(tokio::time::Instant::now())
         .map_err(|error| CliError::InvalidTimeout(error.to_string()))?;
-    let control = RunControl::with_deadline(deadline);
+    let control = RunControl::with_tokio_deadline(deadline);
 
     let (base_backend, request) = build_backend_and_request(&args)?;
     let run_tag = identity.run_tag().to_owned();

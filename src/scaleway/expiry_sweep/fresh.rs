@@ -1,51 +1,53 @@
 //! Fresh provider re-reads for one expired production run.
+//!
+//! Before cleanup touches anything, each candidate is re-read through
+//! [`SweepProvider`]. A resource that has since changed ownership, moved out
+//! of scope, or disappeared is skipped; an attachment's ownership is decided
+//! by its tags so a retained cache is never deleted. Pure tag and scope
+//! decisions live in `fresh_support.rs`.
 
 use std::collections::HashMap;
 
 use super::{
     FreshResources,
     fresh_support::{
+        ResourceLabel,
         attachment_disposition,
-        field_matches,
         identity_matches,
-        parse_tags_for,
-        parsed_matches,
-        volume_ref,
+        ip_owned,
+        needs_tagging,
     },
+    port::{SweepError, SweepProvider},
+    rules::scope_matches,
 };
 use crate::{
     cleanup::ResidualResource,
     ownership::{AllocationScope, Disposition, ResourceRef, StorageFamily},
     scaleway::{
-        ScalewayBackend,
-        ScalewayBackendError,
-        lifecycle::{
-            models::{PublicIpModel, ServerModel, VolumeModel},
-            records::resolve_storage_family,
-        },
+        lifecycle::models::{PublicIpModel, ServerModel, VolumeModel},
         run_identity::RunIdentity,
     },
 };
 
 /// Shared context for re-reading one run's candidate resources.
-pub(super) struct FreshReader<'a> {
-    /// Provider backend used for re-reads and best-effort tagging.
-    backend: &'a ScalewayBackend,
+pub(super) struct FreshReader<'a, P: SweepProvider> {
+    /// Provider port used for re-reads and best-effort tagging.
+    provider: &'a P,
     /// Allocation scope the run belongs to.
     scope: &'a AllocationScope,
     /// Expected production identity.
     identity: &'a RunIdentity,
 }
 
-impl<'a> FreshReader<'a> {
+impl<'a, P: SweepProvider> FreshReader<'a, P> {
     /// Creates a reader bounded to one run's scope and identity.
     pub(super) const fn new(
-        backend: &'a ScalewayBackend,
+        provider: &'a P,
         scope: &'a AllocationScope,
         identity: &'a RunIdentity,
     ) -> Self {
         Self {
-            backend,
+            provider,
             scope,
             identity,
         }
@@ -55,12 +57,12 @@ impl<'a> FreshReader<'a> {
     pub(super) async fn re_read_server(&self, server_id: &str, resources: &mut FreshResources) {
         let resource = ResourceRef::server(server_id, self.scope.zone.clone());
         let (server, attachments) = match self
-            .backend
+            .provider
             .get_server_for_teardown(&resource, &self.scope.project_id)
             .await
         {
             Ok(found) => found,
-            Err(ScalewayBackendError::NotFound { .. }) => return,
+            Err(SweepError::NotFound) => return,
             Err(error) => {
                 resources.failures.push(ResidualResource::new(
                     resource,
@@ -105,13 +107,16 @@ impl<'a> FreshReader<'a> {
             String::from("its root volume was not reported in the attachment map")
         })?;
         let root_family = self.resolve_attachment_family(root).await?;
-        if self.needs_tagging(&root.tags, &root.id, "root volume")? {
-            self.tag_volume(&root.id, root_family, resources).await;
+        let root_ref = self.volume_ref(&root.id, root_family);
+        if needs_tagging(
+            &root_ref,
+            ResourceLabel::RootVolume,
+            &root.tags,
+            self.identity,
+        )? {
+            self.tag_volume(&root_ref, resources).await;
         }
-        resources.volumes.push((
-            volume_ref(&root.id, &self.scope.zone, root_family),
-            Disposition::Owned,
-        ));
+        resources.volumes.push((root_ref, Disposition::Owned));
         self.collect_other_attachments(attachments, resources).await
     }
 
@@ -126,8 +131,8 @@ impl<'a> FreshReader<'a> {
                 continue;
             }
             let family = self.resolve_attachment_family(volume).await?;
-            let reference = volume_ref(&volume.id, &self.scope.zone, family);
-            let disposition = attachment_disposition(volume, self.identity);
+            let reference = self.volume_ref(&volume.id, family);
+            let disposition = attachment_disposition(&volume.tags, self.identity);
             resources.volumes.push((reference, disposition));
         }
         Ok(())
@@ -141,7 +146,8 @@ impl<'a> FreshReader<'a> {
         if !volume.volume_type.trim().is_empty() {
             return Ok(volume.storage_family());
         }
-        resolve_storage_family(self.backend, self.scope, &volume.id)
+        self.provider
+            .resolve_storage_family(self.scope, &volume.id)
             .await
             .map_err(|error| {
                 format!(
@@ -178,22 +184,29 @@ impl<'a> FreshReader<'a> {
         ip_id: &str,
         resources: &mut FreshResources,
     ) -> Result<(), String> {
-        let fresh = match self.backend.get_ip(&self.scope.zone, ip_id).await {
+        let resource = ResourceRef::public_ip(ip_id, &self.scope.zone, true);
+        let fresh = match self.provider.get_ip(&resource).await {
             Ok(fresh) => fresh,
-            Err(ScalewayBackendError::NotFound { .. }) => return Ok(()),
+            Err(SweepError::NotFound) => return Ok(()),
             Err(error) => {
                 return Err(format!(
                     "attached public IP {ip_id} could not be re-read: {error}"
                 ));
             }
         };
-        if !fresh.dynamic || !self.scope_matches(&fresh.project, &fresh.zone) {
+        if !fresh.dynamic || !self.in_scope(&fresh.project, &fresh.zone) {
             return Err(format!(
                 "attached public IP {ip_id} no longer matches the server scope"
             ));
         }
-        if self.needs_tagging(&fresh.tags, &fresh.id, "attached public IP")? {
-            self.tag_attached_ip(&fresh.id, resources).await;
+        let ip_ref = ResourceRef::public_ip(&fresh.id, &self.scope.zone, true);
+        if needs_tagging(
+            &ip_ref,
+            ResourceLabel::AttachedPublicIp,
+            &fresh.tags,
+            self.identity,
+        )? {
+            self.tag_attached_ip(&ip_ref, resources).await;
         }
         resources.ips.push((
             ResourceRef::public_ip(&fresh.id, &self.scope.zone, true),
@@ -209,9 +222,9 @@ impl<'a> FreshReader<'a> {
         resources: &mut FreshResources,
     ) {
         let reference = ResourceRef::block_volume(volume_id, self.scope.zone.clone());
-        let volume = match self.backend.get_block_volume(&reference).await {
+        let volume = match self.provider.get_block_volume(&reference).await {
             Ok(volume) => volume,
-            Err(ScalewayBackendError::NotFound { .. }) => return,
+            Err(SweepError::NotFound) => return,
             Err(error) => {
                 resources.failures.push(ResidualResource::new(
                     reference,
@@ -220,7 +233,7 @@ impl<'a> FreshReader<'a> {
                 return;
             }
         };
-        if !self.scope_matches(&volume.project_id, &volume.zone)
+        if !self.in_scope(&volume.project_id, &volume.zone)
             || !identity_matches(&volume.tags, self.identity)
         {
             return;
@@ -238,9 +251,9 @@ impl<'a> FreshReader<'a> {
         resources: &mut FreshResources,
     ) {
         let reference = ResourceRef::instance_volume(volume_id, self.scope.zone.clone());
-        let volume = match self.backend.get_instance_volume(&reference).await {
+        let volume = match self.provider.get_instance_volume(&reference).await {
             Ok(volume) => volume,
-            Err(ScalewayBackendError::NotFound { .. }) => return,
+            Err(SweepError::NotFound) => return,
             Err(error) => {
                 resources.failures.push(ResidualResource::new(
                     reference,
@@ -249,7 +262,7 @@ impl<'a> FreshReader<'a> {
                 return;
             }
         };
-        if !self.scope_matches(&volume.project, &volume.zone)
+        if !self.in_scope(&volume.project, &volume.zone)
             || !identity_matches(&volume.tags, self.identity)
         {
             return;
@@ -263,18 +276,18 @@ impl<'a> FreshReader<'a> {
                 return;
             }
         };
-        resources.volumes.push((
-            volume_ref(&volume.id, &self.scope.zone, family),
-            Disposition::Owned,
-        ));
+        resources
+            .volumes
+            .push((self.volume_ref(&volume.id, family), Disposition::Owned));
     }
 
     /// Re-reads one tagged dynamic public address.
     pub(super) async fn re_read_ip(&self, ip_id: &str, resources: &mut FreshResources) {
         let reference = ResourceRef::public_ip(ip_id, self.scope.zone.clone(), true);
-        let ip = match self.backend.get_ip(&self.scope.zone, ip_id).await {
+        let resource = ResourceRef::public_ip(ip_id, &self.scope.zone, true);
+        let ip = match self.provider.get_ip(&resource).await {
             Ok(ip) => ip,
-            Err(ScalewayBackendError::NotFound { .. }) => return,
+            Err(SweepError::NotFound) => return,
             Err(error) => {
                 resources.failures.push(ResidualResource::new(
                     reference,
@@ -293,64 +306,46 @@ impl<'a> FreshReader<'a> {
     }
 
     /// Reports whether a re-read public IP is dynamic and belongs to this run.
-    fn ip_matches(&self, ip: &PublicIpModel) -> bool {
-        ip.dynamic
-            && self.scope_matches(&ip.project, &ip.zone)
-            && identity_matches(&ip.tags, self.identity)
+    fn ip_matches(&self, ip: &PublicIpModel) -> bool { ip_owned(ip, self.scope, self.identity) }
+
+    /// Reports whether reported project and zone belong to the run's scope.
+    fn in_scope(&self, project: &str, zone: &str) -> bool {
+        scope_matches(project, zone, &self.scope.project_id, &self.scope.zone)
     }
 
-    /// Reports whether a resource has no production tags and needs tagging.
-    ///
-    /// Conflicting tags are an error because the sweep must never overwrite
-    /// tags that establish a different run's ownership.
-    fn needs_tagging(&self, tags: &[String], id: &str, label: &str) -> Result<bool, String> {
-        match parse_tags_for(tags, id, label)? {
-            None => Ok(true),
-            Some(parsed) if !parsed_matches(&parsed, self.identity) => {
-                Err(format!("{label} {id} carries conflicting production tags"))
-            }
-            Some(_) => Ok(false),
+    /// Builds a volume reference for `id` under `family`.
+    fn volume_ref(&self, id: &str, family: StorageFamily) -> ResourceRef {
+        match family {
+            StorageFamily::Block => ResourceRef::block_volume(id, &self.scope.zone),
+            StorageFamily::Instance => ResourceRef::instance_volume(id, &self.scope.zone),
         }
     }
 
-    /// Reports whether reported project and zone belong to the run's scope.
-    fn scope_matches(&self, project: &str, zone: &str) -> bool {
-        field_matches(project, &self.scope.project_id) && field_matches(zone, &self.scope.zone)
-    }
-
     /// Tags an attached dynamic public IP, recording a non-fatal warning.
-    async fn tag_attached_ip(&self, ip_id: &str, resources: &mut FreshResources) {
+    async fn tag_attached_ip(&self, resource: &ResourceRef, resources: &mut FreshResources) {
         let tags = self.identity.tags();
-        if let Err(error) = self.backend.tag_ip(&self.scope.zone, ip_id, &tags).await {
+        if let Err(error) = self.provider.tag_ip(resource, &tags).await {
             resources.warnings.push(format!(
-                "attached public IP {ip_id} could not be tagged: {error}"
+                "attached public IP {} could not be tagged: {error}",
+                resource.id()
             ));
         }
     }
 
     /// Tags a volume where supported, recording a non-fatal warning on refusal.
-    async fn tag_volume(
-        &self,
-        volume_id: &str,
-        family: StorageFamily,
-        resources: &mut FreshResources,
-    ) {
+    async fn tag_volume(&self, resource: &ResourceRef, resources: &mut FreshResources) {
         let tags = self.identity.tags();
-        let result = match family {
-            StorageFamily::Block => {
-                self.backend
-                    .tag_block_volume(&self.scope.zone, volume_id, &tags)
-                    .await
+        let result = match resource.storage_family() {
+            Some(StorageFamily::Block) => self.provider.tag_block_volume(resource, &tags).await,
+            Some(StorageFamily::Instance) => {
+                self.provider.tag_instance_volume(resource, &tags).await
             }
-            StorageFamily::Instance => {
-                self.backend
-                    .tag_instance_volume(&self.scope.zone, volume_id, &tags)
-                    .await
-            }
+            None => Ok(()),
         };
         if let Err(error) = result {
             resources.warnings.push(format!(
-                "root volume {volume_id} could not be tagged: {error}"
+                "root volume {} could not be tagged: {error}",
+                resource.id()
             ));
         }
     }

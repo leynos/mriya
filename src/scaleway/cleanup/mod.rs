@@ -64,10 +64,20 @@ pub(super) trait CleanupProvider: ProviderReads + ProviderWrites {
     /// failure cannot strand an untagged volume. A backend without an
     /// installed identity returns `None`, leaving tagging to the caller.
     fn production_identity(&self) -> Option<&RunIdentity> { None }
+
+    /// Records a recovered resource for forced-exit diagnostics.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: short resource kind such as `instance` or `volume`.
+    /// - `id`: provider identifier of the recovered resource.
+    fn record_known_resource(&self, kind: &str, id: &str) { let _ = (kind, id); }
 }
 
 impl CleanupProvider for ScalewayBackend {
     fn production_identity(&self) -> Option<&RunIdentity> { self.run_identity.as_ref() }
+
+    fn record_known_resource(&self, kind: &str, id: &str) { self.record_resource(kind, id); }
 }
 
 /// Removes every owned resource and verifies the resulting state.

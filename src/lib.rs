@@ -15,6 +15,7 @@ pub mod cleanup;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
+pub mod exit_status;
 pub mod init;
 pub mod ownership;
 pub mod presentation;
@@ -112,7 +113,7 @@ pub use run::{
     RunOutcome,
     RunWarning,
 };
-pub use run_control::{KnownResource, RunControl, StopReason};
+pub use run_control::{DiagnosticSnapshot, KnownResource, RunControl, StopReason};
 pub use run_policy::{
     DEFAULT_RUN_TIMEOUT_SECONDS,
     RUN_TIMEOUT_ENV,
@@ -122,6 +123,7 @@ pub use run_policy::{
     TEARDOWN_BUDGET_SECONDS,
     load_run_timeout,
     load_run_timeout_from_process,
+    resolve_run_timeout,
 };
 pub use run_signal::{
     SignalSupervisor,

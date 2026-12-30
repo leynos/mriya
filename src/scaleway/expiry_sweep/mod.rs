@@ -6,74 +6,29 @@
 //! a project-wide delete: a resource is owned only when it carries the exact
 //! production tag pair and a valid expired deadline, or is an implicit root or
 //! dynamic address proven by its relationship to a tagged server.
+//!
+//! Decision rules and candidate grouping live in `rules.rs`, which has no
+//! concrete backend dependency. Provider access goes through the
+//! [`port::SweepProvider`] trait; the adapter implementation for
+//! `ScalewayBackend` lives in `port.rs`, and tests supply an in-memory fake.
 
-use std::collections::BTreeMap;
-
-use super::ScalewayBackend;
 use crate::{
     cleanup::ResidualResource,
     ownership::{Disposition, ResourceRef},
 };
 
 mod discover;
+#[cfg(test)]
+mod fake;
 mod fresh;
 mod fresh_support;
 mod group;
+mod port;
+mod rules;
 
-/// Explicit project and zones the production expiry sweep may inspect.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExpirySweepScope {
-    /// Project every listing is scoped to.
-    pub project_id: String,
-    /// Zones the sweep may inspect, at least one.
-    pub zones: Vec<String>,
-}
-
-impl ExpirySweepScope {
-    /// Validates that the scope names a project and at least one zone.
-    ///
-    /// # Returns
-    ///
-    /// `Ok(())` when the scope is usable for discovery.
-    ///
-    /// # Errors
-    ///
-    /// Returns a message naming the missing configuration.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// let scope = ExpirySweepScope {
-    ///     project_id: String::from("project-1"),
-    ///     zones: vec![String::from("fr-par-1")],
-    /// };
-    /// assert!(scope.validate().is_ok());
-    /// ```
-    pub fn validate(&self) -> Result<(), String> {
-        if self.project_id.trim().is_empty() {
-            return Err(String::from("production sweep requires a project id"));
-        }
-        if self.zones.iter().all(|zone| zone.trim().is_empty()) {
-            return Err(String::from(
-                "production sweep requires at least one configured zone",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Returns the usable zones after trimming and removing blanks.
-    fn usable_zones(&self) -> Vec<String> {
-        let mut zones: Vec<String> = self
-            .zones
-            .iter()
-            .map(|zone| zone.trim().to_owned())
-            .filter(|zone| !zone.is_empty())
-            .collect();
-        zones.sort();
-        zones.dedup();
-        zones
-    }
-}
+pub(in crate::scaleway) use port::SweepProvider;
+use rules::DiscoveryGroups;
+pub use rules::ExpirySweepScope;
 
 /// What one production expiry sweep changed or could not settle.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -146,7 +101,7 @@ impl FreshResources {
 ///
 /// # Parameters
 ///
-/// - `backend`: backend used for discovery, re-reads, tagging, and cleanup.
+/// - `provider`: provider port used for discovery, re-reads, tagging, and cleanup.
 /// - `scope`: explicit project and zones the sweep may inspect.
 /// - `now_epoch_secs`: current time as Unix epoch seconds.
 ///
@@ -161,8 +116,8 @@ impl FreshResources {
 /// let report = sweep_expired_runs(&backend, &scope, unix_now).await;
 /// assert!(!report.has_residual());
 /// ```
-pub async fn sweep_expired_runs(
-    backend: &ScalewayBackend,
+pub(in crate::scaleway) async fn sweep_expired_runs<P: SweepProvider>(
+    provider: &P,
     scope: &ExpirySweepScope,
     now_epoch_secs: u64,
 ) -> ExpirySweepReport {
@@ -172,23 +127,22 @@ pub async fn sweep_expired_runs(
         return report;
     }
     let project_id = scope.project_id.trim().to_owned();
-    let mut groups: BTreeMap<(String, String), discover::RunGroup> = BTreeMap::new();
+    let mut groups = DiscoveryGroups::default();
     for zone in scope.usable_zones() {
         let mut discovery = discover::ZoneDiscovery {
-            backend,
+            provider,
             project_id: &project_id,
             zone: &zone,
             now_epoch_secs,
             groups: &mut groups,
-            blocked: std::collections::BTreeSet::new(),
             report: &mut report,
         };
         discovery.run().await;
     }
-    for ((_, zone), group) in groups {
+    for ((_, zone), group) in groups.into_groups() {
         group::sweep_group(
             group::SweepTarget {
-                backend,
+                provider,
                 project_id: &project_id,
                 zone: &zone,
                 group,
@@ -199,3 +153,7 @@ pub async fn sweep_expired_runs(
     }
     report
 }
+
+#[cfg(test)]
+#[path = "rules_tests.rs"]
+mod rules_tests;

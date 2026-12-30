@@ -33,6 +33,7 @@ impl ScalewayBackend {
         let Some(created) = self.recover_stopped_create(identity, target).await? else {
             return Err(ScalewayBackendError::Stopped(reason));
         };
+        self.record_resource("instance", &created.id);
         Ok(CreateReply::Reconciled(created))
     }
 
@@ -176,6 +177,7 @@ pub(in crate::scaleway) async fn reconcile_created_server<R: ProviderReads, E: P
                 format!("{detail}; the re-read server did not match: {mismatch}"),
             )
         })?;
+    events.record_known_resource("instance", &fetched.id);
     Ok(fetched)
 }
 

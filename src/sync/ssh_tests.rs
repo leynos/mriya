@@ -159,3 +159,59 @@ fn mount_cache_reads_home_from_the_injected_environment(
         "the injected HOME must expand the identity: {command}"
     );
 }
+
+/// The cache release bounds its SSH call by the earlier of its 60-second
+/// release timeout and a supplied teardown deadline; without a teardown
+/// deadline the 60-second bound still applies.
+#[rstest]
+fn release_cache_bounds_its_call_by_the_earlier_deadline(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let inner = ScriptedRunner::new();
+    inner.push_success();
+    inner.push_success();
+    let runner = inner.clone();
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let env = mock_env(&[("HOME", "/home/tester")]);
+    let teardown_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    syncer
+        .release_cache_until(
+            &CacheReleaseCall {
+                networking: &networking,
+                teardown_deadline: Some(teardown_deadline),
+                control: None,
+            },
+            &env,
+        )
+        .expect("the scripted release succeeds");
+    syncer
+        .release_cache_until(
+            &CacheReleaseCall {
+                networking: &networking,
+                teardown_deadline: None,
+                control: None,
+            },
+            &env,
+        )
+        .expect("the scripted release succeeds");
+
+    let deadlines = inner.deadlines();
+    let first = deadlines.first().copied();
+    let default_slot = deadlines.get(1).copied();
+    assert_eq!(deadlines.len(), 2, "each release records one deadline");
+    assert_eq!(
+        first,
+        Some(teardown_deadline),
+        "a shorter teardown deadline must win over the release timeout"
+    );
+    let Some(default_bound) = default_slot else {
+        panic!("the second release records a deadline");
+    };
+    let after = std::time::Instant::now();
+    assert!(
+        default_bound <= after + std::time::Duration::from_secs(60),
+        "without a teardown deadline the release timeout still bounds the call"
+    );
+}
