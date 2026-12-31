@@ -20,7 +20,17 @@ use camino::Utf8PathBuf;
 use rstest::rstest;
 
 use super::{
-    controlled_helpers::{path_exists, read_pid, wait_for_file, wait_for_pid_gone},
+    controlled_helpers::{
+        child_pids,
+        count_lines,
+        path_exists,
+        pid_is_stopped,
+        read_pid,
+        thread_count,
+        wait_for_file,
+        wait_for_lines,
+        wait_for_pid_gone,
+    },
     controlled_signals_support::{
         Phase,
         READY_LIMIT,
@@ -31,10 +41,12 @@ use super::{
         fixture_paths,
         freeze_and_discover,
         kill_and_reap,
+        kill_group,
         never_ready_script,
         require_ready,
         signal_holding_script,
         spawn_helper,
+        spawn_helper_with_spawn_thread,
         wait_for_child,
         wait_for_child_of,
         write_fixtures,
@@ -58,6 +70,9 @@ fn real_signal_during_phase_helper_process() {
     let mode = std::env::var("MRIYA_TEST_SIGNAL_PHASE").expect("phase is set by the parent");
     let root = Utf8PathBuf::from(source);
     let config = fixture_config(&root);
+    if std::env::var("MRIYA_TEST_SPAWN_THREAD").is_ok() {
+        super::controlled_spawn_thread::start(&root);
+    }
     let syncer = Syncer::new(config, ProcessCommandRunner).expect("the syncer builds");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -207,10 +222,60 @@ fn freezing_the_helper_waits_for_every_thread_to_stop() -> Result<()> {
     Ok(())
 }
 
-/// A discovery failure still terminates and reaps the helper.
+/// A non-leader helper thread cannot start a process once the helper is
+/// frozen.
 ///
-/// The returned error reports fixture cleanup as unverified rather than
-/// leaving the stopped helper and its fixture alive.
+/// The helper runs a thread that repeatedly launches sleepers. Waiting for
+/// only the thread-group leader to stop would leave that thread running
+/// through discovery. The freeze waits for every `/proc/<pid>/task` entry to
+/// report stopped, so the spawn log and the helper's child set stay unchanged
+/// for several spawn intervals after the freeze completes.
+#[test]
+fn a_frozen_helper_starts_no_fixture_from_a_non_leader_thread() -> Result<()> {
+    let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
+    let paths = fixture_paths(&sandbox);
+    let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
+    write_fixtures(&sandbox, Phase::Sync, &holding)?;
+    let mut helper = spawn_helper_with_spawn_thread(Phase::Sync, &sandbox)?;
+    let helper_pid = helper.id();
+    ensure!(
+        wait_for_file(&paths.ready, READY_LIMIT),
+        "the fixture must become ready before the freeze"
+    );
+    ensure!(
+        wait_for_lines(&paths.spawn_log, 2, READY_LIMIT).map_err(anyhow::Error::msg)?,
+        "the spawn thread must have launched sleepers before the freeze"
+    );
+    let leaders = freeze_and_discover(&helper, &paths.leader_pid)?;
+    assert_multithread_stopped(&helper)?;
+    let lines_at_freeze = count_lines(&paths.spawn_log).map_err(anyhow::Error::msg)?;
+    let mut children_at_freeze = child_pids(helper_pid).map_err(anyhow::Error::msg)?;
+    children_at_freeze.sort_unstable();
+    std::thread::sleep(Duration::from_millis(250));
+    ensure!(
+        count_lines(&paths.spawn_log).map_err(anyhow::Error::msg)? == lines_at_freeze,
+        "the frozen helper's spawn thread must not launch a sleeper"
+    );
+    let mut children_after = child_pids(helper_pid).map_err(anyhow::Error::msg)?;
+    children_after.sort_unstable();
+    ensure!(
+        children_after == children_at_freeze,
+        "the frozen helper's child set changed: {children_at_freeze:?} -> {children_after:?}, \
+         threads={}, stopped={}",
+        thread_count(helper_pid).map_err(anyhow::Error::msg)?,
+        pid_is_stopped(helper_pid).map_err(anyhow::Error::msg)?,
+    );
+    kill_and_reap(&mut helper, &leaders)?;
+    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// A discovery failure still terminates and reaps the helper and its fixture.
+///
+/// The returned error reports fixture cleanup as unverified, so the test kills
+/// the recorded fixture group itself and verifies its exit before asserting on
+/// the error. Cleanup runs before every assertion, so a failing assertion
+/// cannot leave the separate fixture group alive.
 #[test]
 fn a_discovery_failure_still_reaps_the_helper() -> Result<()> {
     let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
@@ -223,14 +288,23 @@ fn a_discovery_failure_still_reaps_the_helper() -> Result<()> {
         wait_for_file(&paths.ready, READY_LIMIT),
         "the helper must be running before the freeze"
     );
-    let error = finish_termination(&mut helper, Err(anyhow::anyhow!("simulated scan failure")))
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("a discovery failure must return an error"))?;
+    let fixture_pid = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
+    let failure =
+        finish_termination(&mut helper, Err(anyhow::anyhow!("simulated scan failure"))).err();
+    let _fixture_killed = kill_group(fixture_pid);
+    let fixture_gone = wait_for_pid_gone(fixture_pid);
+    let descendant_gone = wait_for_pid_gone(descendant);
+    let helper_gone = wait_for_pid_gone(helper_pid);
+    fixture_gone.map_err(anyhow::Error::msg)?;
+    descendant_gone.map_err(anyhow::Error::msg)?;
+    helper_gone.map_err(anyhow::Error::msg)?;
+    let error =
+        failure.ok_or_else(|| anyhow::anyhow!("a discovery failure must return an error"))?;
     ensure!(
         error.to_string().contains("fixture cleanup unverified"),
         "the error must mark fixture cleanup unverified: {error}"
     );
-    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     Ok(())
 }
 

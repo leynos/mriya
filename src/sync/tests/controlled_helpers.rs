@@ -101,6 +101,28 @@ pub(super) fn pid_exists(pid: u32) -> Result<bool, String> {
     Ok(proc_dir.exists(pid.to_string().as_str()))
 }
 
+/// Reads `path` as UTF-8 text through its parent directory's capability.
+///
+/// # Parameters
+///
+/// - `path`: absolute path of the file to read.
+///
+/// # Returns
+///
+/// The file contents.
+///
+/// # Errors
+///
+/// Returns a message when the parent directory cannot be opened or the file
+/// cannot be read.
+#[cfg(target_os = "linux")]
+pub(super) fn read_text(path: &Utf8Path) -> Result<String, String> {
+    let dir = open_parent(path)
+        .map_err(|error| format!("opening file directory {}: {error}", path.as_str()))?;
+    dir.read_to_string(file_name(path))
+        .map_err(|error| format!("reading file {}: {error}", path.as_str()))
+}
+
 /// Reads the recorded descendant PID through the PID file's parent capability.
 ///
 /// # Parameters
@@ -118,15 +140,66 @@ pub(super) fn pid_exists(pid: u32) -> Result<bool, String> {
 /// fixture failures rather than verdicts about production behaviour.
 #[cfg(target_os = "linux")]
 pub(super) fn read_pid(path: &Utf8Path) -> Result<u32, String> {
-    let dir = open_parent(path)
-        .map_err(|error| format!("opening PID file directory {}: {error}", path.as_str()))?;
-    let contents = dir
-        .read_to_string(file_name(path))
-        .map_err(|error| format!("reading PID file {}: {error}", path.as_str()))?;
-    contents
+    read_text(path)?
         .trim()
         .parse::<u32>()
         .map_err(|error| format!("decoding PID file {}: {error}", path.as_str()))
+}
+
+/// Counts newline-terminated records in the file at `path`.
+///
+/// The spawn thread appends one PID per line, so counting newlines is stable
+/// even if the thread is frozen mid-write and leaves a partial final line.
+///
+/// # Parameters
+///
+/// - `path`: absolute path of the log file.
+///
+/// # Returns
+///
+/// The number of newline characters currently in the file.
+///
+/// # Errors
+///
+/// Returns a message when the file cannot be read.
+#[cfg(target_os = "linux")]
+pub(super) fn count_lines(path: &Utf8Path) -> Result<usize, String> {
+    Ok(read_text(path)?
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count())
+}
+
+/// Waits until the file at `path` holds at least `wanted` lines before `limit`.
+///
+/// # Parameters
+///
+/// - `path`: absolute path of the log file.
+/// - `wanted`: minimum line count that must appear.
+/// - `limit`: maximum time to wait.
+///
+/// # Returns
+///
+/// `true` once the file holds at least `wanted` lines, or `false` when the
+/// limit passes first.
+///
+/// # Errors
+///
+/// Returns a message when the file exists but cannot be read.
+#[cfg(target_os = "linux")]
+pub(super) fn wait_for_lines(
+    path: &Utf8Path,
+    wanted: usize,
+    limit: Duration,
+) -> Result<bool, String> {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if path_exists(path) && count_lines(path)? >= wanted {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(path_exists(path) && count_lines(path)? >= wanted)
 }
 
 /// Lists the direct children of `parent` from Linux `/proc`.

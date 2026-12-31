@@ -47,6 +47,9 @@ impl Phase {
     }
 }
 
+/// Name of the file the helper's spawn thread appends one PID to per process.
+pub(super) const SPAWN_LOG_FILE: &str = "spawn-thread.pid";
+
 /// Paths written by the fixture scripts inside one sandbox.
 pub(super) struct FixturePaths {
     /// PID of the fixture script, which is its process-group leader.
@@ -55,6 +58,9 @@ pub(super) struct FixturePaths {
     pub(super) child_pid: Utf8PathBuf,
     /// Marker written once the descendant is running.
     pub(super) ready: Utf8PathBuf,
+    /// Log the helper's spawn thread appends each spawned PID to, when the
+    /// helper runs one.
+    pub(super) spawn_log: Utf8PathBuf,
 }
 
 /// Builds a sync configuration pointing at the fixture scripts in `root`.
@@ -144,13 +150,15 @@ pub(super) fn fixture_paths(sandbox: &Sandbox) -> FixturePaths {
         leader_pid: sandbox.path("leader.pid"),
         child_pid: sandbox.path("child.pid"),
         ready: sandbox.path("ready"),
+        spawn_log: sandbox.path(SPAWN_LOG_FILE),
     }
 }
 
-/// Spawns the helper test process for `phase` in its own process group.
-pub(super) fn spawn_helper(phase: Phase, sandbox: &Sandbox) -> Result<Child> {
+/// Builds the helper command for `phase` with optional extra environment.
+fn helper_command(phase: Phase, sandbox: &Sandbox, extra_env: &[(&str, &str)]) -> Result<Command> {
     let executable = std::env::current_exe()?;
-    Ok(Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args([
             "--exact",
             "sync::tests::controlled_signals::real_signal_during_phase_helper_process",
@@ -163,8 +171,21 @@ pub(super) fn spawn_helper(phase: Phase, sandbox: &Sandbox) -> Result<Child> {
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?)
+        .stderr(Stdio::piped());
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    Ok(command)
+}
+
+/// Spawns the helper test process for `phase` in its own process group.
+pub(super) fn spawn_helper(phase: Phase, sandbox: &Sandbox) -> Result<Child> {
+    Ok(helper_command(phase, sandbox, &[])?.spawn()?)
+}
+
+/// Spawns the helper with a non-leader thread that keeps starting processes.
+pub(super) fn spawn_helper_with_spawn_thread(phase: Phase, sandbox: &Sandbox) -> Result<Child> {
+    Ok(helper_command(phase, sandbox, &[("MRIYA_TEST_SPAWN_THREAD", "1")])?.spawn()?)
 }
 
 /// Waits for `child` to reach a terminal state, or `false` once `limit` passes.
