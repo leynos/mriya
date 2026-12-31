@@ -31,6 +31,7 @@ use super::{
         wait_for_lines,
         wait_for_pid_gone,
     },
+    controlled_signal_guard::TerminationGuard,
     controlled_signals_support::{
         Phase,
         READY_LIMIT,
@@ -40,7 +41,6 @@ use super::{
         fixture_config,
         fixture_paths,
         freeze_and_discover,
-        kill_and_reap,
         kill_group,
         never_ready_script,
         require_ready,
@@ -203,22 +203,27 @@ fn a_helper_that_never_becomes_ready_is_reaped_with_its_fixture() -> Result<()> 
 /// The helper runs a multi-threaded runtime, so stopping only the group leader
 /// would leave another thread able to start a fixture after discovery. The
 /// freeze waits for every `/proc/<pid>/task` entry to report a stopped state.
+/// A guard tears the helper and fixture down if the assertions fail.
 #[test]
 fn freezing_the_helper_waits_for_every_thread_to_stop() -> Result<()> {
     let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
     let paths = fixture_paths(&sandbox);
     let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
     write_fixtures(&sandbox, Phase::Sync, &holding)?;
-    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
-    let helper_pid = helper.id();
+    let mut guard = TerminationGuard::new(spawn_helper(Phase::Sync, &sandbox)?);
     ensure!(
         wait_for_file(&paths.ready, READY_LIMIT),
         "the helper must be running before the freeze"
     );
-    let leaders = freeze_and_discover(&helper, &paths.leader_pid)?;
-    assert_multithread_stopped(&helper)?;
-    kill_and_reap(&mut helper, &leaders)?;
+    let fixture = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    guard.record_fixture(fixture);
+    let leaders = freeze_and_discover(guard.child(), &paths.leader_pid)?;
+    guard.record_discovered(&leaders);
+    assert_multithread_stopped(guard.child())?;
+    let helper_pid = guard.child().id();
+    guard.kill_and_reap();
     wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(fixture).map_err(anyhow::Error::msg)?;
     Ok(())
 }
 
@@ -236,8 +241,7 @@ fn a_frozen_helper_starts_no_fixture_from_a_non_leader_thread() -> Result<()> {
     let paths = fixture_paths(&sandbox);
     let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
     write_fixtures(&sandbox, Phase::Sync, &holding)?;
-    let mut helper = spawn_helper_with_spawn_thread(Phase::Sync, &sandbox)?;
-    let helper_pid = helper.id();
+    let mut guard = TerminationGuard::new(spawn_helper_with_spawn_thread(Phase::Sync, &sandbox)?);
     ensure!(
         wait_for_file(&paths.ready, READY_LIMIT),
         "the fixture must become ready before the freeze"
@@ -246,26 +250,30 @@ fn a_frozen_helper_starts_no_fixture_from_a_non_leader_thread() -> Result<()> {
         wait_for_lines(&paths.spawn_log, 2, READY_LIMIT).map_err(anyhow::Error::msg)?,
         "the spawn thread must have launched sleepers before the freeze"
     );
-    let leaders = freeze_and_discover(&helper, &paths.leader_pid)?;
-    assert_multithread_stopped(&helper)?;
+    let fixture = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    guard.record_fixture(fixture);
+    let leaders = freeze_and_discover(guard.child(), &paths.leader_pid)?;
+    guard.record_discovered(&leaders);
+    assert_multithread_stopped(guard.child())?;
     let lines_at_freeze = count_lines(&paths.spawn_log).map_err(anyhow::Error::msg)?;
-    let mut children_at_freeze = child_pids(helper_pid).map_err(anyhow::Error::msg)?;
+    let mut children_at_freeze = child_pids(guard.child().id()).map_err(anyhow::Error::msg)?;
     children_at_freeze.sort_unstable();
     std::thread::sleep(Duration::from_millis(250));
     ensure!(
         count_lines(&paths.spawn_log).map_err(anyhow::Error::msg)? == lines_at_freeze,
         "the frozen helper's spawn thread must not launch a sleeper"
     );
-    let mut children_after = child_pids(helper_pid).map_err(anyhow::Error::msg)?;
+    let mut children_after = child_pids(guard.child().id()).map_err(anyhow::Error::msg)?;
     children_after.sort_unstable();
     ensure!(
         children_after == children_at_freeze,
         "the frozen helper's child set changed: {children_at_freeze:?} -> {children_after:?}, \
          threads={}, stopped={}",
-        thread_count(helper_pid).map_err(anyhow::Error::msg)?,
-        pid_is_stopped(helper_pid).map_err(anyhow::Error::msg)?,
+        thread_count(guard.child().id()).map_err(anyhow::Error::msg)?,
+        pid_is_stopped(guard.child().id()).map_err(anyhow::Error::msg)?,
     );
-    kill_and_reap(&mut helper, &leaders)?;
+    let helper_pid = guard.child().id();
+    guard.kill_and_reap();
     wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     Ok(())
 }
@@ -274,24 +282,27 @@ fn a_frozen_helper_starts_no_fixture_from_a_non_leader_thread() -> Result<()> {
 ///
 /// The returned error reports fixture cleanup as unverified, so the test kills
 /// the recorded fixture group itself and verifies its exit before asserting on
-/// the error. Cleanup runs before every assertion, so a failing assertion
-/// cannot leave the separate fixture group alive.
+/// the error. A guard also cleans up if any wait before that point fails.
 #[test]
 fn a_discovery_failure_still_reaps_the_helper() -> Result<()> {
     let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
     let paths = fixture_paths(&sandbox);
     let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
     write_fixtures(&sandbox, Phase::Sync, &holding)?;
-    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
-    let helper_pid = helper.id();
+    let mut guard = TerminationGuard::new(spawn_helper(Phase::Sync, &sandbox)?);
+    let helper_pid = guard.child().id();
     ensure!(
         wait_for_file(&paths.ready, READY_LIMIT),
         "the helper must be running before the freeze"
     );
     let fixture_pid = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    guard.record_fixture(fixture_pid);
     let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
-    let failure =
-        finish_termination(&mut helper, Err(anyhow::anyhow!("simulated scan failure"))).err();
+    let failure = finish_termination(
+        guard.child_mut(),
+        Err(anyhow::anyhow!("simulated scan failure")),
+    )
+    .err();
     let _fixture_killed = kill_group(fixture_pid);
     let fixture_gone = wait_for_pid_gone(fixture_pid);
     let descendant_gone = wait_for_pid_gone(descendant);
@@ -299,6 +310,7 @@ fn a_discovery_failure_still_reaps_the_helper() -> Result<()> {
     fixture_gone.map_err(anyhow::Error::msg)?;
     descendant_gone.map_err(anyhow::Error::msg)?;
     helper_gone.map_err(anyhow::Error::msg)?;
+    guard.disarm();
     let error =
         failure.ok_or_else(|| anyhow::anyhow!("a discovery failure must return an error"))?;
     ensure!(
@@ -325,10 +337,12 @@ fn a_descendant_started_after_discovery_is_killed_with_its_group() -> Result<()>
         paths.child_pid.as_str()
     );
     write_fixtures(&sandbox, Phase::Sync, &slow)?;
-    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
-    let helper_pid = helper.id();
+    let mut guard = TerminationGuard::new(spawn_helper(Phase::Sync, &sandbox)?);
+    let helper_pid = guard.child().id();
     let fixture = wait_for_child_of(helper_pid, READY_LIMIT)?;
-    let leaders = freeze_and_discover(&helper, &paths.leader_pid)?;
+    guard.record_fixture(fixture);
+    let leaders = freeze_and_discover(guard.child(), &paths.leader_pid)?;
+    guard.record_discovered(&leaders);
     ensure!(
         leaders.contains(&fixture),
         "discovery must find the frozen helper's fixture: {leaders:?}"
@@ -342,7 +356,7 @@ fn a_descendant_started_after_discovery_is_killed_with_its_group() -> Result<()>
         "the fixture must start its descendant after discovery"
     );
     let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
-    kill_and_reap(&mut helper, &leaders)?;
+    guard.kill_and_reap();
     wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(fixture).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;

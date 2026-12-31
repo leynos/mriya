@@ -215,7 +215,7 @@ pub(super) fn kill_group(pid: u32) -> Result<()> {
 ///
 /// Returns an error when the helper PID cannot be converted to a signal
 /// target.
-fn signal_helper_stop(child: &Child) -> Result<()> {
+pub(super) fn signal_helper_stop(child: &Child) -> Result<()> {
     let raw = i32::try_from(child.id())?;
     let pid =
         rustix::process::Pid::from_raw(raw).ok_or_else(|| anyhow::anyhow!("invalid pid {raw}"))?;
@@ -326,17 +326,6 @@ pub(super) fn assert_multithread_stopped(child: &Child) -> Result<()> {
 pub(super) fn freeze_and_discover(child: &Child, leader_pid_file: &Utf8Path) -> Result<Vec<u32>> {
     freeze_helper(child)?;
     fixture_leaders(child, leader_pid_file)
-}
-
-/// Kills the helper and every fixture group in `leaders`, then reaps it.
-pub(super) fn kill_and_reap(child: &mut Child, leaders: &[u32]) -> Result<()> {
-    kill_group(child.id())?;
-    for leader in leaders {
-        kill_group(*leader)?;
-    }
-    let _killed = child.kill();
-    let _reaped = child.wait();
-    Ok(())
 }
 
 /// Waits for the fixture ready marker, tearing down the helper if it never
