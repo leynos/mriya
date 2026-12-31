@@ -3,8 +3,9 @@
 //! Tests that freeze or kill a helper part-way through use this guard so an
 //! assertion failure cannot skip cleanup. The guard kills the helper's group
 //! and every recorded fixture group and reaps the helper. When a helper has no
-//! recorded fixture yet, drop stops its threads and scans `/proc` for its
-//! children, so a runner that has not published `leader.pid` is still found.
+//! recorded fixture yet, drop freezes every helper thread before scanning
+//! `/proc` for its children, so a runner that has not published `leader.pid`
+//! is still found and no thread can start a fixture after the scan.
 
 #![cfg(target_os = "linux")]
 
@@ -12,7 +13,7 @@ use std::process::Child;
 
 use super::{
     controlled_helpers::child_pids,
-    controlled_signals_support::{kill_group, signal_helper_stop},
+    controlled_signals_support::{freeze_helper, kill_group},
 };
 
 /// Terminates a helper and its fixture groups when the guard is dropped.
@@ -79,9 +80,14 @@ impl TerminationGuard {
         }
     }
 
-    /// Freezes the helper and records the fixture children seen in `/proc`.
+    /// Freezes the helper completely and records the fixture children seen
+    /// in `/proc`.
+    ///
+    /// `freeze_helper` waits until every helper thread is stopped, so no
+    /// thread can start a new fixture after the scan. If the freeze itself
+    /// fails, the scan still runs so the guard kills whatever it can find.
     fn discover_running_fixtures(&mut self) {
-        let _stopped = signal_helper_stop(&self.child);
+        let _frozen = freeze_helper(&self.child);
         if let Ok(leaders) = child_pids(self.child.id()) {
             self.record_discovered(&leaders);
         }

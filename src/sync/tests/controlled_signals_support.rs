@@ -215,7 +215,7 @@ pub(super) fn kill_group(pid: u32) -> Result<()> {
 ///
 /// Returns an error when the helper PID cannot be converted to a signal
 /// target.
-pub(super) fn signal_helper_stop(child: &Child) -> Result<()> {
+fn signal_helper_stop(child: &Child) -> Result<()> {
     let raw = i32::try_from(child.id())?;
     let pid =
         rustix::process::Pid::from_raw(raw).ok_or_else(|| anyhow::anyhow!("invalid pid {raw}"))?;
@@ -246,7 +246,7 @@ fn await_all_threads_stopped(child: &Child) -> Result<()> {
 /// under `/proc/<pid>/task` stopped, so the process-group discovery that
 /// follows sees a frozen process tree. An already-exited helper is acceptable
 /// here; the caller's kill and reap still run.
-fn freeze_helper(child: &Child) -> Result<()> {
+pub(super) fn freeze_helper(child: &Child) -> Result<()> {
     signal_helper_stop(child)?;
     await_all_threads_stopped(child)
 }
