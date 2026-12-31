@@ -109,11 +109,25 @@ fn signal_holding_script(leader_pid: &Utf8Path, child_pid: &Utf8Path, ready: &Ut
     )
 }
 
-/// Builds a fixture script that records its own PID and then sleeps without
-/// ever writing the ready marker.
-fn never_ready_script(leader_pid: &Utf8Path) -> String {
+/// Builds a fixture script that records its own PID, starts a descendant that
+/// never marks readiness, and sleeps until killed.
+///
+/// The script records its PID before any work, so a readiness timeout still
+/// finds the fixture's process-group leader even though `ready` is never
+/// written.
+fn never_ready_script(leader_pid: &Utf8Path, child_pid: &Utf8Path) -> String {
     let leader = shell_escape::unix::escape(leader_pid.as_str().into());
-    format!("#!/bin/sh\nprintf %s $$ > {leader}\nsleep 60\n")
+    let child = shell_escape::unix::escape(child_pid.as_str().into());
+    format!(
+        concat!(
+            "#!/bin/sh\n",
+            "printf %s $$ > {leader}\n",
+            "sh -c 'printf %s $$ > \"$0\"; sleep 60' {child} &\n",
+            "wait\n",
+        ),
+        leader = leader,
+        child = child,
+    )
 }
 
 /// Writes the fixture scripts for `phase` into `sandbox`.
@@ -241,10 +255,14 @@ fn kill_group(pid: u32) -> Result<()> {
 ///
 /// The helper is its own process-group leader, and the controlled runner puts
 /// the fixture script in a separate process group, so both leaders are killed
-/// explicitly before the helper is reaped.
+/// explicitly before the helper is reaped. The fixture PID is read before the
+/// helper is signalled: once the helper dies, its runner can no longer publish
+/// or clean up the fixture group, and the fixture may be mid-startup when a
+/// readiness timeout fires.
 fn terminate_helper(child: &mut Child, leader_pid_file: &Utf8Path) -> Result<()> {
+    let fixture = read_pid(leader_pid_file).ok();
     kill_group(child.id())?;
-    if let Ok(leader) = read_pid(leader_pid_file) {
+    if let Some(leader) = fixture {
         kill_group(leader)?;
     }
     let _killed = child.kill();
@@ -332,20 +350,22 @@ fn a_timed_out_helper_is_reaped_and_its_fixture_is_gone() -> Result<()> {
 fn a_helper_that_never_becomes_ready_is_reaped_with_its_fixture() -> Result<()> {
     let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
     let paths = fixture_paths(&sandbox);
-    let stuck = never_ready_script(&paths.leader_pid);
+    let stuck = never_ready_script(&paths.leader_pid, &paths.child_pid);
     write_fixtures(&sandbox, Phase::Sync, &stuck)?;
     let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
     let helper_pid = helper.id();
     ensure!(
-        wait_for_file(&paths.leader_pid, READY_LIMIT),
-        "the fixture must start before the readiness timeout"
+        wait_for_file(&paths.child_pid, READY_LIMIT),
+        "the fixture must start its descendant before the readiness timeout"
     );
     let fixture_pid = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
     let error = require_ready(&mut helper, &paths, Duration::from_millis(50))
         .err()
         .ok_or_else(|| anyhow::anyhow!("the helper must time out waiting for readiness"))?;
     ensure!(error.to_string().contains("never became ready"), "{error}");
     wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(fixture_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
     Ok(())
 }
