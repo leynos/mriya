@@ -6,21 +6,27 @@
 //! cancellation and the descendant leaves the Linux process table, so the
 //! signal-to-cleanup path is exercised through real OS signal delivery rather
 //! than an injected stop request.
+//!
+//! The helper is spawned as its own process-group leader, while each fixture
+//! script runs in the process group the controlled runner gives it. The parent
+//! records both group leaders so a timeout can kill the helper and every
+//! fixture process and then reap the helper.
 
 #![cfg(target_os = "linux")]
 
 use std::{
-    process::{Command, Output, Stdio},
+    os::unix::process::CommandExt as _,
+    process::{Child, Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
 use anyhow::{Result, ensure};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use rstest::rstest;
 
 use super::{
     controlled_helpers::{read_pid, wait_for_file, wait_for_pid_gone},
-    controlled_support::{Sandbox, holding_script},
+    controlled_support::Sandbox,
 };
 use crate::{
     backend::InstanceNetworking,
@@ -28,6 +34,11 @@ use crate::{
     run_signal::spawn_signal_supervisor,
     sync::{ControlledCall, ProcessCommandRunner, SyncConfig, SyncError, Syncer},
 };
+
+/// How long the parent waits for the fixture to mark itself ready.
+const READY_LIMIT: Duration = Duration::from_secs(10);
+/// How long the parent waits for the helper to exit after a signal.
+const STOP_LIMIT: Duration = Duration::from_secs(15);
 
 /// The fixture phase a real signal interrupts.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +59,16 @@ impl Phase {
     }
 }
 
+/// Paths written by the fixture scripts inside one sandbox.
+struct FixturePaths {
+    /// PID of the fixture script, which is its process-group leader.
+    leader_pid: Utf8PathBuf,
+    /// PID of the descendant the fixture starts.
+    child_pid: Utf8PathBuf,
+    /// Marker written once the descendant is running.
+    ready: Utf8PathBuf,
+}
+
 /// Builds a sync configuration pointing at the fixture scripts in `root`.
 fn fixture_config(root: &Utf8PathBuf) -> SyncConfig {
     SyncConfig {
@@ -63,6 +84,81 @@ fn fixture_config(root: &Utf8PathBuf) -> SyncConfig {
         route_build_caches: false,
         create_cache_directories: false,
     }
+}
+
+/// Builds a fixture script that records its own PID, starts a descendant
+/// holding the inherited pipe, marks readiness, and waits until killed.
+///
+/// The fixture's own shell is the process-group leader because the controlled
+/// runner spawns it in a new group; recording that PID lets the parent kill
+/// the whole fixture group on timeout.
+fn signal_holding_script(leader_pid: &Utf8Path, child_pid: &Utf8Path, ready: &Utf8Path) -> String {
+    let leader = shell_escape::unix::escape(leader_pid.as_str().into());
+    let child = shell_escape::unix::escape(child_pid.as_str().into());
+    let escaped_ready = shell_escape::unix::escape(ready.as_str().into());
+    format!(
+        concat!(
+            "#!/bin/sh\n",
+            "printf %s $$ > {leader}\n",
+            "sh -c 'printf %s $$ > \"$0\"; printf ready > \"$1\"; sleep 60' {child} {ready} &\n",
+            "wait\n",
+        ),
+        leader = leader,
+        child = child,
+        ready = escaped_ready,
+    )
+}
+
+/// Builds a fixture script that records its own PID and then sleeps without
+/// ever writing the ready marker.
+fn never_ready_script(leader_pid: &Utf8Path) -> String {
+    let leader = shell_escape::unix::escape(leader_pid.as_str().into());
+    format!("#!/bin/sh\nprintf %s $$ > {leader}\nsleep 60\n")
+}
+
+/// Writes the fixture scripts for `phase` into `sandbox`.
+fn write_fixtures(sandbox: &Sandbox, phase: Phase, active: &str) -> Result<()> {
+    let idle = "#!/bin/sh\nexit 0\n";
+    let (rsync_body, ssh_body) = match phase {
+        Phase::Sync => (active, idle),
+        Phase::Workload => (idle, active),
+    };
+    let _rsync = sandbox
+        .write_script("rsync-fixture", rsync_body)
+        .map_err(anyhow::Error::msg)?;
+    let _ssh = sandbox
+        .write_script("ssh-fixture", ssh_body)
+        .map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// Returns the fixture paths inside `sandbox`.
+fn fixture_paths(sandbox: &Sandbox) -> FixturePaths {
+    FixturePaths {
+        leader_pid: sandbox.path("leader.pid"),
+        child_pid: sandbox.path("child.pid"),
+        ready: sandbox.path("ready"),
+    }
+}
+
+/// Spawns the helper test process for `phase` in its own process group.
+fn spawn_helper(phase: Phase, sandbox: &Sandbox) -> Result<Child> {
+    let executable = std::env::current_exe()?;
+    Ok(Command::new(executable)
+        .args([
+            "--exact",
+            "sync::tests::controlled_signals::real_signal_during_phase_helper_process",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("MRIYA_TEST_SANDBOX_ROOT", sandbox.root().as_str())
+        .env("MRIYA_TEST_SIGNAL_PHASE", phase.as_str())
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?)
 }
 
 /// Helper process: registers the real supervisor, runs one controlled phase
@@ -120,8 +216,8 @@ fn real_signal_during_phase_helper_process() {
     wait_for_pid_gone(descendant).expect("the descendant must be gone when the phase returns");
 }
 
-/// Waits for `child` to reach a terminal state, or `None` once `limit` passes.
-fn poll_exit(child: &mut std::process::Child, limit: Duration) -> Result<bool> {
+/// Waits for `child` to reach a terminal state, or `false` once `limit` passes.
+fn poll_exit(child: &mut Child, limit: Duration) -> Result<bool> {
     let started = Instant::now();
     while started.elapsed() < limit {
         if child.try_wait()?.is_some() {
@@ -132,29 +228,47 @@ fn poll_exit(child: &mut std::process::Child, limit: Duration) -> Result<bool> {
     Ok(false)
 }
 
-/// Kills the helper process group and reaps the helper.
+/// Kills the process group led by `pid`, ignoring an already-gone group.
+fn kill_group(pid: u32) -> Result<()> {
+    let raw = i32::try_from(pid)?;
+    let group =
+        rustix::process::Pid::from_raw(raw).ok_or_else(|| anyhow::anyhow!("invalid pid {pid}"))?;
+    let _group_killed = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    Ok(())
+}
+
+/// Kills the helper's group and the fixture's group, then reaps the helper.
 ///
-/// The helper runs its own signal supervisor and fixture descendants, all in
-/// its process group. Killing the group before reaping leaves nothing running
-/// when a test times out.
-fn kill_helper_group(child: &mut std::process::Child) -> Result<()> {
-    let pid = i32::try_from(child.id())?;
-    let process_group =
-        rustix::process::Pid::from_raw(pid).ok_or_else(|| anyhow::anyhow!("invalid helper pid"))?;
-    let _group_killed =
-        rustix::process::kill_process_group(process_group, rustix::process::Signal::KILL);
+/// The helper is its own process-group leader, and the controlled runner puts
+/// the fixture script in a separate process group, so both leaders are killed
+/// explicitly before the helper is reaped.
+fn terminate_helper(child: &mut Child, leader_pid_file: &Utf8Path) -> Result<()> {
+    kill_group(child.id())?;
+    if let Ok(leader) = read_pid(leader_pid_file) {
+        kill_group(leader)?;
+    }
     let _killed = child.kill();
     let _reaped = child.wait();
     Ok(())
 }
 
-/// Waits for `child` to exit, killing the helper group and reaping it if it
-/// outlives `limit`.
-fn wait_for_child(mut child: std::process::Child, limit: Duration) -> Result<Output> {
+/// Waits for the fixture ready marker, tearing down the helper if it never
+/// appears.
+fn require_ready(child: &mut Child, paths: &FixturePaths, limit: Duration) -> Result<()> {
+    if wait_for_file(&paths.ready, limit) {
+        return Ok(());
+    }
+    terminate_helper(child, &paths.leader_pid)?;
+    anyhow::bail!("the fixture script never became ready");
+}
+
+/// Waits for `child` to exit, killing the helper and fixture groups and
+/// reaping the helper if it outlives `limit`.
+fn wait_for_child(mut child: Child, limit: Duration, leader_pid_file: &Utf8Path) -> Result<Output> {
     if poll_exit(&mut child, limit)? {
         return Ok(child.wait_with_output()?);
     }
-    kill_helper_group(&mut child)?;
+    terminate_helper(&mut child, leader_pid_file)?;
     anyhow::bail!("the helper process did not stop within {limit:?}");
 }
 
@@ -165,45 +279,17 @@ fn wait_for_child(mut child: std::process::Child, limit: Duration) -> Result<Out
 #[case::workload(Phase::Workload)]
 fn a_real_signal_stops_the_phase_and_its_descendants(#[case] phase: Phase) -> Result<()> {
     let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
-    let pid_file = sandbox.path("child.pid");
-    let ready = sandbox.path("ready");
-    let holding = holding_script(&pid_file, &ready);
-    let idle = String::from("#!/bin/sh\nexit 0\n");
-    let (rsync_body, ssh_body) = match phase {
-        Phase::Sync => (holding, idle),
-        Phase::Workload => (idle, holding),
-    };
-    let _rsync = sandbox
-        .write_script("rsync-fixture", &rsync_body)
-        .map_err(anyhow::Error::msg)?;
-    let _ssh = sandbox
-        .write_script("ssh-fixture", &ssh_body)
-        .map_err(anyhow::Error::msg)?;
-    let executable = std::env::current_exe()?;
-    let mut child = Command::new(executable)
-        .args([
-            "--exact",
-            "sync::tests::controlled_signals::real_signal_during_phase_helper_process",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env("MRIYA_TEST_SANDBOX_ROOT", sandbox.root().as_str())
-        .env("MRIYA_TEST_SIGNAL_PHASE", phase.as_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    if !wait_for_file(&ready, Duration::from_secs(10)) {
-        let _killed = child.kill();
-        anyhow::bail!("the fixture script never became ready");
-    }
+    let paths = fixture_paths(&sandbox);
+    let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
+    write_fixtures(&sandbox, phase, &holding)?;
+    let mut child = spawn_helper(phase, &sandbox)?;
+    require_ready(&mut child, &paths, READY_LIMIT)?;
     let pid = i32::try_from(child.id())?;
     rustix::process::kill_process(
         rustix::process::Pid::from_raw(pid).ok_or_else(|| anyhow::anyhow!("invalid helper pid"))?,
         rustix::process::Signal::INT,
     )?;
-    let output = wait_for_child(child, Duration::from_secs(15))?;
+    let output = wait_for_child(child, STOP_LIMIT, &paths.leader_pid)?;
     ensure!(
         output.status.success(),
         "the helper must observe a clean cancellation: status {:?}; stdout: {}; stderr: {}",
@@ -211,7 +297,55 @@ fn a_real_signal_stops_the_phase_and_its_descendants(#[case] phase: Phase) -> Re
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let descendant = read_pid(&pid_file).map_err(anyhow::Error::msg)?;
+    let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// A parent timeout kills and reaps the helper and stops the fixture group.
+#[test]
+fn a_timed_out_helper_is_reaped_and_its_fixture_is_gone() -> Result<()> {
+    let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
+    let paths = fixture_paths(&sandbox);
+    let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
+    write_fixtures(&sandbox, Phase::Sync, &holding)?;
+    let helper = spawn_helper(Phase::Sync, &sandbox)?;
+    let helper_pid = helper.id();
+    ensure!(
+        wait_for_file(&paths.ready, READY_LIMIT),
+        "the fixture must become ready before the forced timeout"
+    );
+    let fixture_pid = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
+    let error = wait_for_child(helper, Duration::from_millis(200), &paths.leader_pid)
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the helper must time out"))?;
+    ensure!(error.to_string().contains("did not stop"), "{error}");
+    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(fixture_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// A readiness timeout kills and reaps the helper and stops the fixture group.
+#[test]
+fn a_helper_that_never_becomes_ready_is_reaped_with_its_fixture() -> Result<()> {
+    let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
+    let paths = fixture_paths(&sandbox);
+    let stuck = never_ready_script(&paths.leader_pid);
+    write_fixtures(&sandbox, Phase::Sync, &stuck)?;
+    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
+    let helper_pid = helper.id();
+    ensure!(
+        wait_for_file(&paths.leader_pid, READY_LIMIT),
+        "the fixture must start before the readiness timeout"
+    );
+    let fixture_pid = read_pid(&paths.leader_pid).map_err(anyhow::Error::msg)?;
+    let error = require_ready(&mut helper, &paths, Duration::from_millis(50))
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the helper must time out waiting for readiness"))?;
+    ensure!(error.to_string().contains("never became ready"), "{error}");
+    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(fixture_pid).map_err(anyhow::Error::msg)?;
     Ok(())
 }
