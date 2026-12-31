@@ -18,7 +18,7 @@ use anyhow::Result;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::{
-    controlled_helpers::{child_pids, read_pid, wait_for_file},
+    controlled_helpers::{child_pids, pid_is_stopped, read_pid, wait_for_file},
     controlled_support::Sandbox,
 };
 use crate::sync::SyncConfig;
@@ -188,32 +188,70 @@ pub(super) fn kill_group(pid: u32) -> Result<()> {
     Ok(())
 }
 
+/// Stops the helper process so it cannot spawn a fixture during discovery.
+///
+/// Sends `SIGSTOP` to the helper and waits until Linux reports it stopped, so
+/// the process-group discovery that follows sees a frozen process tree. An
+/// already-exited helper is acceptable here; the caller's kill and reap still
+/// run.
+fn freeze_helper(child: &Child) -> Result<()> {
+    let raw = i32::try_from(child.id())?;
+    let pid =
+        rustix::process::Pid::from_raw(raw).ok_or_else(|| anyhow::anyhow!("invalid pid {raw}"))?;
+    let _stopped = rustix::process::kill_process(pid, rustix::process::Signal::STOP);
+    let started = Instant::now();
+    while !pid_is_stopped(child.id()).map_err(anyhow::Error::msg)? {
+        if started.elapsed() >= STOP_LIMIT {
+            anyhow::bail!("the helper did not stop within {STOP_LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
 /// Finds the fixture process-group leaders started under the helper.
 ///
 /// A readiness timeout can fire before the fixture writes `leader.pid`, so the
 /// recorded PID is preferred when present and `/proc` children of the helper
 /// are used otherwise. Each child the helper started is a fixture group
-/// leader, belonging to a group distinct from the helper's own.
-fn fixture_leaders(child: &Child, leader_pid_file: &Utf8Path) -> Vec<u32> {
+/// leader, belonging to a group distinct from the helper's own. A `/proc`
+/// failure aborts cleanup rather than treating the list as empty.
+fn fixture_leaders(child: &Child, leader_pid_file: &Utf8Path) -> Result<Vec<u32>> {
     if let Ok(leader) = read_pid(leader_pid_file) {
-        return vec![leader];
+        return Ok(vec![leader]);
     }
-    child_pids(child.id()).unwrap_or_default()
+    child_pids(child.id()).map_err(anyhow::Error::msg)
 }
 
-/// Kills the helper's group and the fixture's group, then reaps the helper.
+/// Stops the helper, kills the helper's group and the fixture's groups, then
+/// reaps the helper.
 ///
 /// The helper is its own process-group leader, and the controlled runner puts
 /// the fixture script in a separate process group, so both leaders are killed
-/// explicitly before the helper is reaped. The fixture leader is resolved
-/// before the helper is signalled: once the helper dies, its runner can no
-/// longer publish or clean up the fixture group, and the fixture may be
-/// mid-startup when a readiness timeout fires.
+/// explicitly before the helper is reaped. The helper is frozen first so it
+/// cannot spawn a fixture between discovery and termination: once the helper
+/// dies, its runner can no longer publish or clean up a fixture group, and the
+/// fixture may be mid-startup when a readiness timeout fires.
 pub(super) fn terminate_helper(child: &mut Child, leader_pid_file: &Utf8Path) -> Result<()> {
-    let fixtures = fixture_leaders(child, leader_pid_file);
+    let fixtures = freeze_and_discover(child, leader_pid_file)?;
+    kill_and_reap(child, &fixtures)
+}
+
+/// Splits discovery from termination so a test can observe the window.
+///
+/// Freezes the helper, discovers the fixture groups, and returns both the
+/// helper PID and the discovered leaders without killing anything. The caller
+/// must finish by killing and reaping the helper.
+pub(super) fn freeze_and_discover(child: &Child, leader_pid_file: &Utf8Path) -> Result<Vec<u32>> {
+    freeze_helper(child)?;
+    fixture_leaders(child, leader_pid_file)
+}
+
+/// Kills the helper and every fixture group in `leaders`, then reaps it.
+pub(super) fn kill_and_reap(child: &mut Child, leaders: &[u32]) -> Result<()> {
     kill_group(child.id())?;
-    for leader in fixtures {
-        kill_group(leader)?;
+    for leader in leaders {
+        kill_group(*leader)?;
     }
     let _killed = child.kill();
     let _reaped = child.wait();

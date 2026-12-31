@@ -27,6 +27,8 @@ use super::{
         STOP_LIMIT,
         fixture_config,
         fixture_paths,
+        freeze_and_discover,
+        kill_and_reap,
         never_ready_script,
         require_ready,
         signal_holding_script,
@@ -175,6 +177,47 @@ fn a_helper_that_never_becomes_ready_is_reaped_with_its_fixture() -> Result<()> 
     ensure!(error.to_string().contains("never became ready"), "{error}");
     wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(fixture_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// A fixture descendant started after discovery is still killed with its
+/// process group.
+///
+/// The helper is frozen before discovery so it cannot start a new fixture
+/// while the parent scans. The fixture leader itself stays runnable, delays
+/// its descendant until after discovery, and that descendant inherits the
+/// leader's process group, so killing the group after discovery stops it too.
+#[test]
+fn a_descendant_started_after_discovery_is_killed_with_its_group() -> Result<()> {
+    let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
+    let paths = fixture_paths(&sandbox);
+    let slow = format!(
+        "#!/bin/sh\nprintf %s $$ > {}\nsleep 1\nsh -c 'printf %s $$ > {}; sleep 60' &\nwait\n",
+        paths.leader_pid.as_str(),
+        paths.child_pid.as_str()
+    );
+    write_fixtures(&sandbox, Phase::Sync, &slow)?;
+    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
+    let helper_pid = helper.id();
+    let fixture = wait_for_child_of(helper_pid, READY_LIMIT)?;
+    let leaders = freeze_and_discover(&helper, &paths.leader_pid)?;
+    ensure!(
+        leaders.contains(&fixture),
+        "discovery must find the frozen helper's fixture: {leaders:?}"
+    );
+    ensure!(
+        !path_exists(&paths.child_pid),
+        "the descendant must start after discovery to exercise the window"
+    );
+    ensure!(
+        wait_for_file(&paths.child_pid, READY_LIMIT),
+        "the fixture must start its descendant after discovery"
+    );
+    let descendant = read_pid(&paths.child_pid).map_err(anyhow::Error::msg)?;
+    kill_and_reap(&mut helper, &leaders)?;
+    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
+    wait_for_pid_gone(fixture).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
     Ok(())
 }

@@ -205,6 +205,42 @@ fn parent_of(proc_dir: &Dir, name: &str) -> Result<Option<u32>, String> {
         .map_err(|error| format!("decoding parent in /proc/{name}/stat: {error}"))
 }
 
+/// Reports whether Linux marks `pid` as stopped (`T` or `t` state).
+///
+/// A timeout path stops the helper before discovering its fixture groups, so
+/// the helper cannot start a new fixture in the window between discovery and
+/// termination.
+///
+/// # Parameters
+///
+/// - `pid`: process identifier to inspect.
+///
+/// # Returns
+///
+/// `true` when `/proc` reports the process in a stopped state.
+///
+/// # Errors
+///
+/// Returns a message when `/proc` cannot be read or parsed. A failed probe is
+/// not proof of a stopped process.
+#[cfg(target_os = "linux")]
+pub(super) fn pid_is_stopped(pid: u32) -> Result<bool, String> {
+    let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
+        .map_err(|error| format!("opening /proc: {error}"))?;
+    let name = pid.to_string();
+    let stat = match proc_dir.read_to_string(format!("{name}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("reading /proc/{name}/stat: {error}")),
+    };
+    let state = stat
+        .rfind(')')
+        .and_then(|index| stat.get(index + 1..))
+        .and_then(|rest| rest.split_whitespace().next())
+        .ok_or_else(|| format!("missing state in /proc/{name}/stat"))?;
+    Ok(matches!(state, "T" | "t"))
+}
+
 /// Waits for a stopped descendant to leave the Linux process table.
 ///
 /// The group signal is delivered asynchronously, so a descendant may still be
