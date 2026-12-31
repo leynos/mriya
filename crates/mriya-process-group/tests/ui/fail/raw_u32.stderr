@@ -1,8 +1,8 @@
 error[E0308]: mismatched types
- --> tests/ui/fail/raw_u32.rs:7:26
+ --> tests/ui/fail/raw_u32.rs:6:26
   |
-7 |     drop(send_group_kill(unchecked));
-  |          --------------- ^^^^^^^^^ expected `SignallableGroup`, found `u32`
+6 |     drop(send_group_kill(u32::MAX));
+  |          --------------- ^^^^^^^^ expected `SignallableGroup`, found `u32`
   |          |
   |          arguments to this function are incorrect
   |
