@@ -25,6 +25,8 @@ use super::{
         Phase,
         READY_LIMIT,
         STOP_LIMIT,
+        assert_multithread_stopped,
+        finish_termination,
         fixture_config,
         fixture_paths,
         freeze_and_discover,
@@ -178,6 +180,57 @@ fn a_helper_that_never_becomes_ready_is_reaped_with_its_fixture() -> Result<()> 
     wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(fixture_pid).map_err(anyhow::Error::msg)?;
     wait_for_pid_gone(descendant).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// Freezing waits until every helper thread is stopped.
+///
+/// The helper runs a multi-threaded runtime, so stopping only the group leader
+/// would leave another thread able to start a fixture after discovery. The
+/// freeze waits for every `/proc/<pid>/task` entry to report a stopped state.
+#[test]
+fn freezing_the_helper_waits_for_every_thread_to_stop() -> Result<()> {
+    let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
+    let paths = fixture_paths(&sandbox);
+    let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
+    write_fixtures(&sandbox, Phase::Sync, &holding)?;
+    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
+    let helper_pid = helper.id();
+    ensure!(
+        wait_for_file(&paths.ready, READY_LIMIT),
+        "the helper must be running before the freeze"
+    );
+    let leaders = freeze_and_discover(&helper, &paths.leader_pid)?;
+    assert_multithread_stopped(&helper)?;
+    kill_and_reap(&mut helper, &leaders)?;
+    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
+    Ok(())
+}
+
+/// A discovery failure still terminates and reaps the helper.
+///
+/// The returned error reports fixture cleanup as unverified rather than
+/// leaving the stopped helper and its fixture alive.
+#[test]
+fn a_discovery_failure_still_reaps_the_helper() -> Result<()> {
+    let sandbox = Sandbox::open().map_err(anyhow::Error::msg)?;
+    let paths = fixture_paths(&sandbox);
+    let holding = signal_holding_script(&paths.leader_pid, &paths.child_pid, &paths.ready);
+    write_fixtures(&sandbox, Phase::Sync, &holding)?;
+    let mut helper = spawn_helper(Phase::Sync, &sandbox)?;
+    let helper_pid = helper.id();
+    ensure!(
+        wait_for_file(&paths.ready, READY_LIMIT),
+        "the helper must be running before the freeze"
+    );
+    let error = finish_termination(&mut helper, Err(anyhow::anyhow!("simulated scan failure")))
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a discovery failure must return an error"))?;
+    ensure!(
+        error.to_string().contains("fixture cleanup unverified"),
+        "the error must mark fixture cleanup unverified: {error}"
+    );
+    wait_for_pid_gone(helper_pid).map_err(anyhow::Error::msg)?;
     Ok(())
 }
 

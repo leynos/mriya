@@ -18,7 +18,7 @@ use anyhow::Result;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::{
-    controlled_helpers::{child_pids, pid_is_stopped, read_pid, wait_for_file},
+    controlled_helpers::{child_pids, pid_is_stopped, read_pid, thread_count, wait_for_file},
     controlled_support::Sandbox,
 };
 use crate::sync::SyncConfig;
@@ -188,17 +188,27 @@ pub(super) fn kill_group(pid: u32) -> Result<()> {
     Ok(())
 }
 
-/// Stops the helper process so it cannot spawn a fixture during discovery.
+/// Sends `SIGSTOP` to the helper process.
 ///
-/// Sends `SIGSTOP` to the helper and waits until Linux reports it stopped, so
-/// the process-group discovery that follows sees a frozen process tree. An
-/// already-exited helper is acceptable here; the caller's kill and reap still
-/// run.
-fn freeze_helper(child: &Child) -> Result<()> {
+/// # Errors
+///
+/// Returns an error when the helper PID cannot be converted to a signal
+/// target.
+fn signal_helper_stop(child: &Child) -> Result<()> {
     let raw = i32::try_from(child.id())?;
     let pid =
         rustix::process::Pid::from_raw(raw).ok_or_else(|| anyhow::anyhow!("invalid pid {raw}"))?;
     let _stopped = rustix::process::kill_process(pid, rustix::process::Signal::STOP);
+    Ok(())
+}
+
+/// Waits until Linux reports every helper thread stopped.
+///
+/// # Errors
+///
+/// Returns an error when the `/proc` probe fails or the helper does not stop
+/// within [`STOP_LIMIT`].
+fn await_all_threads_stopped(child: &Child) -> Result<()> {
     let started = Instant::now();
     while !pid_is_stopped(child.id()).map_err(anyhow::Error::msg)? {
         if started.elapsed() >= STOP_LIMIT {
@@ -209,13 +219,25 @@ fn freeze_helper(child: &Child) -> Result<()> {
     Ok(())
 }
 
+/// Stops the helper process so it cannot spawn a fixture during discovery.
+///
+/// Sends `SIGSTOP` to the helper and waits until Linux reports every thread
+/// under `/proc/<pid>/task` stopped, so the process-group discovery that
+/// follows sees a frozen process tree. An already-exited helper is acceptable
+/// here; the caller's kill and reap still run.
+fn freeze_helper(child: &Child) -> Result<()> {
+    signal_helper_stop(child)?;
+    await_all_threads_stopped(child)
+}
+
 /// Finds the fixture process-group leaders started under the helper.
 ///
 /// A readiness timeout can fire before the fixture writes `leader.pid`, so the
 /// recorded PID is preferred when present and `/proc` children of the helper
 /// are used otherwise. Each child the helper started is a fixture group
 /// leader, belonging to a group distinct from the helper's own. A `/proc`
-/// failure aborts cleanup rather than treating the list as empty.
+/// failure is reported, and the caller still terminates and reaps the helper
+/// while marking fixture cleanup as unverified.
 fn fixture_leaders(child: &Child, leader_pid_file: &Utf8Path) -> Result<Vec<u32>> {
     if let Ok(leader) = read_pid(leader_pid_file) {
         return Ok(vec![leader]);
@@ -231,17 +253,55 @@ fn fixture_leaders(child: &Child, leader_pid_file: &Utf8Path) -> Result<Vec<u32>
 /// explicitly before the helper is reaped. The helper is frozen first so it
 /// cannot spawn a fixture between discovery and termination: once the helper
 /// dies, its runner can no longer publish or clean up a fixture group, and the
-/// fixture may be mid-startup when a readiness timeout fires.
+/// fixture may be mid-startup when a readiness timeout fires. When discovery
+/// fails, the helper is still terminated and reaped, and the returned error
+/// reports fixture cleanup as unverified.
 pub(super) fn terminate_helper(child: &mut Child, leader_pid_file: &Utf8Path) -> Result<()> {
-    let fixtures = freeze_and_discover(child, leader_pid_file)?;
-    kill_and_reap(child, &fixtures)
+    let frozen = freeze_helper(child);
+    let fixtures = frozen.and_then(|()| fixture_leaders(child, leader_pid_file));
+    finish_termination(child, fixtures)
+}
+
+/// Terminates and reaps a frozen helper around a discovery step.
+///
+/// `discover` runs after the helper is frozen and returns the fixture group
+/// leaders to kill. The helper is killed and reaped regardless of discovery's
+/// outcome; a discovery error still yields an error naming fixture cleanup as
+/// unverified.
+pub(super) fn finish_termination(child: &mut Child, fixtures: Result<Vec<u32>>) -> Result<()> {
+    for leader in fixtures.as_deref().unwrap_or_default() {
+        let _group_killed = kill_group(*leader);
+    }
+    let _helper_killed = kill_group(child.id());
+    let _killed = child.kill();
+    let _reaped = child.wait();
+    fixtures.map(|_leaders| ()).map_err(|error| {
+        anyhow::anyhow!("helper was terminated and reaped; fixture cleanup unverified: {error}")
+    })
+}
+
+/// Reports whether the helper's threads all stopped and how many exist.
+///
+/// # Errors
+///
+/// Returns an error when the helper has fewer than two threads or is not
+/// stopped, so a test can rely on multi-thread stop detection.
+pub(super) fn assert_multithread_stopped(child: &Child) -> Result<()> {
+    let threads = thread_count(child.id()).map_err(anyhow::Error::msg)?;
+    if threads < 2 {
+        anyhow::bail!("the helper has {threads} thread(s), expected at least two");
+    }
+    if !pid_is_stopped(child.id()).map_err(anyhow::Error::msg)? {
+        anyhow::bail!("the helper's threads are not all stopped");
+    }
+    Ok(())
 }
 
 /// Splits discovery from termination so a test can observe the window.
 ///
-/// Freezes the helper, discovers the fixture groups, and returns both the
-/// helper PID and the discovered leaders without killing anything. The caller
-/// must finish by killing and reaping the helper.
+/// Freezes the helper, discovers the fixture groups, and returns the
+/// discovered leaders without killing anything. The caller must finish by
+/// killing and reaping the helper.
 pub(super) fn freeze_and_discover(child: &Child, leader_pid_file: &Utf8Path) -> Result<Vec<u32>> {
     freeze_helper(child)?;
     fixture_leaders(child, leader_pid_file)

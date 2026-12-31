@@ -205,11 +205,7 @@ fn parent_of(proc_dir: &Dir, name: &str) -> Result<Option<u32>, String> {
         .map_err(|error| format!("decoding parent in /proc/{name}/stat: {error}"))
 }
 
-/// Reports whether Linux marks `pid` as stopped (`T` or `t` state).
-///
-/// A timeout path stops the helper before discovering its fixture groups, so
-/// the helper cannot start a new fixture in the window between discovery and
-/// termination.
+/// Returns how many threads `pid` currently has in `/proc/<pid>/task`.
 ///
 /// # Parameters
 ///
@@ -217,7 +213,49 @@ fn parent_of(proc_dir: &Dir, name: &str) -> Result<Option<u32>, String> {
 ///
 /// # Returns
 ///
-/// `true` when `/proc` reports the process in a stopped state.
+/// The number of task directories under `/proc/<pid>/task`, or zero when the
+/// process is gone.
+///
+/// # Errors
+///
+/// Returns a message when `/proc` cannot be listed.
+#[cfg(target_os = "linux")]
+pub(super) fn thread_count(pid: u32) -> Result<usize, String> {
+    let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
+        .map_err(|error| format!("opening /proc: {error}"))?;
+    let task_dir = match proc_dir.open_dir(format!("{pid}/task")) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(format!("opening /proc/{pid}/task: {error}")),
+    };
+    let mut count = 0;
+    for entry in task_dir
+        .entries()
+        .map_err(|error| format!("listing /proc/{pid}/task: {error}"))?
+    {
+        let _listed = entry.map_err(|error| format!("reading /proc/{pid}/task entry: {error}"))?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Reports whether every thread of `pid` is stopped (`T` or `t` state).
+///
+/// A timeout path stops the helper before discovering its fixture groups, so
+/// the helper cannot start a new fixture in the window between discovery and
+/// termination. Checking every task under `/proc/<pid>/task` confirms the
+/// group-stop completed for all threads, not only the thread-group leader;
+/// another runnable thread could otherwise still start a fixture after
+/// discovery.
+///
+/// # Parameters
+///
+/// - `pid`: process identifier to inspect.
+///
+/// # Returns
+///
+/// `true` when `/proc` reports at least one thread and every live thread is
+/// stopped.
 ///
 /// # Errors
 ///
@@ -228,17 +266,34 @@ pub(super) fn pid_is_stopped(pid: u32) -> Result<bool, String> {
     let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
         .map_err(|error| format!("opening /proc: {error}"))?;
     let name = pid.to_string();
-    let stat = match proc_dir.read_to_string(format!("{name}/stat")) {
-        Ok(stat) => stat,
+    let task_dir = match proc_dir.open_dir(format!("{name}/task")) {
+        Ok(dir) => dir,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("reading /proc/{name}/stat: {error}")),
+        Err(error) => return Err(format!("opening /proc/{name}/task: {error}")),
     };
-    let state = stat
-        .rfind(')')
-        .and_then(|index| stat.get(index + 1..))
-        .and_then(|rest| rest.split_whitespace().next())
-        .ok_or_else(|| format!("missing state in /proc/{name}/stat"))?;
-    Ok(matches!(state, "T" | "t"))
+    let mut checked = false;
+    for entry in task_dir
+        .entries()
+        .map_err(|error| format!("listing /proc/{name}/task: {error}"))?
+    {
+        let listed = entry.map_err(|error| format!("reading /proc/{name}/task entry: {error}"))?;
+        let tid = listed.file_name().map_err(|error| error.to_string())?;
+        let stat = match task_dir.read_to_string(format!("{tid}/stat")) {
+            Ok(stat) => stat,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("reading /proc/{name}/task/{tid}/stat: {error}")),
+        };
+        let state = stat
+            .rfind(')')
+            .and_then(|index| stat.get(index + 1..))
+            .and_then(|rest| rest.split_whitespace().next())
+            .ok_or_else(|| format!("missing state in /proc/{name}/task/{tid}/stat"))?;
+        if !matches!(state, "T" | "t") {
+            return Ok(false);
+        }
+        checked = true;
+    }
+    Ok(checked)
 }
 
 /// Waits for a stopped descendant to leave the Linux process table.
