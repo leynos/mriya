@@ -129,6 +129,82 @@ pub(super) fn read_pid(path: &Utf8Path) -> Result<u32, String> {
         .map_err(|error| format!("decoding PID file {}: {error}", path.as_str()))
 }
 
+/// Lists the direct children of `parent` from Linux `/proc`.
+///
+/// Each process directory under `/proc` exposes its parent PID in `stat`, so a
+/// test can discover the fixture's process-group leader even when the leader
+/// has not published a PID file yet.
+///
+/// # Parameters
+///
+/// - `parent`: process identifier whose children are wanted.
+///
+/// # Returns
+///
+/// The child process identifiers currently parented by `parent`.
+///
+/// # Errors
+///
+/// Returns a message when `/proc` cannot be opened or a process file cannot be
+/// parsed. A failed probe is not proof of absence.
+#[cfg(target_os = "linux")]
+pub(super) fn child_pids(parent: u32) -> Result<Vec<u32>, String> {
+    let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
+        .map_err(|error| format!("opening /proc: {error}"))?;
+    let mut children = Vec::new();
+    for entry in proc_dir
+        .entries()
+        .map_err(|error| format!("listing /proc: {error}"))?
+    {
+        let listed = entry.map_err(|error| format!("reading /proc entry: {error}"))?;
+        let name = listed.file_name().map_err(|error| error.to_string())?;
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if parent_of(&proc_dir, &name)? == Some(parent) {
+            children.push(pid);
+        }
+    }
+    Ok(children)
+}
+
+/// Reads the parent PID of the process named `name` under `proc_dir`.
+///
+/// # Parameters
+///
+/// - `proc_dir`: capability handle on `/proc`.
+/// - `name`: numeric process directory name.
+///
+/// # Returns
+///
+/// The parent PID, or `None` when the process exited between listing and read.
+///
+/// # Errors
+///
+/// Returns a message when the `stat` file cannot be read or parsed.
+#[cfg(target_os = "linux")]
+fn parent_of(proc_dir: &Dir, name: &str) -> Result<Option<u32>, String> {
+    let stat = match proc_dir.read_to_string(format!("{name}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("reading /proc/{name}/stat: {error}")),
+    };
+    let after_name = stat
+        .rfind(')')
+        .and_then(|index| stat.get(index + 1..))
+        .ok_or_else(|| format!("malformed /proc/{name}/stat"))?;
+    let mut fields = after_name.split_whitespace();
+    // The state field follows the command name; the parent PID follows state.
+    let _state = fields.next();
+    let parent = fields
+        .next()
+        .ok_or_else(|| format!("missing parent in /proc/{name}/stat"))?;
+    parent
+        .parse::<u32>()
+        .map(Some)
+        .map_err(|error| format!("decoding parent in /proc/{name}/stat: {error}"))
+}
+
 /// Waits for a stopped descendant to leave the Linux process table.
 ///
 /// The group signal is delivered asynchronously, so a descendant may still be
