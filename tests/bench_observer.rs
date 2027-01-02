@@ -161,6 +161,10 @@ impl CommandRunner for ScriptedRunner {
             stderr_truncated: false,
         })
     }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
 }
 
 /// A temporary workspace and the configuration a run needs.

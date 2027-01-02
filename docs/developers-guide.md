@@ -887,16 +887,21 @@ distinct boundary, and each publishes only what its parent needs:
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
 
-  The port also provides `run_captured` and `run_captured_until`, which
-  delegate to `run`/`run_until` by default. Streaming runners override both to
-  read the child's pipes without forwarding bytes to the process streams:
+  The port also provides `run_captured` and `run_captured_until`. Because the
+  port cannot tell whether a custom runner's `run` forwards output, both
+  defaults refuse with `SyncError::CaptureOnlyUnsupported` without executing
+  the command; `run_captured_until` delegates to `run_captured`. A custom
+  runner whose `run` already captures without forwarding must override
+  `run_captured` explicitly. Streaming runners override both methods to read
+  the child's pipes without forwarding bytes to the process streams:
   `StreamingRequest::forward` selects `ProcessStream` or `io::sink()` in the
   forwarder, while the bounded `TailBuffer` capture and the deadline and
-  cancellation bounds are unchanged. `SshCall::capture_only` selects these
-  methods for collection SSH calls, and collection rsync transfers call
-  `run_captured` directly, so the internal root-identity marker never reaches
-  the workload's stdout. `ConnectTimeout` and other non-collection calls keep
-  forwarding.
+  cancellation bounds are unchanged. `ProcessCommandRunner::run` already
+  captures, so it also overrides `run_captured`, and `ScriptedRunner` overrides
+  both capture-only methods. `SshCall::capture_only` selects these methods for
+  collection SSH calls, and collection rsync transfers call `run_captured`
+  directly, so the internal root-identity marker never reaches the workload's
+  stdout. `ConnectTimeout` and other non-collection calls keep forwarding.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -951,19 +956,21 @@ distinct boundary, and each publishes only what its parent needs:
   rewritten to absolute private paths, and sets `ServerAliveInterval` and
   `ServerAliveCountMax` in a `Host *` fallback.
   `src/sync/ssh_config/directive.rs` parses and renders `Include` lines,
-  `glob/mod.rs` (with `glob/pattern.rs` and `glob/matcher.rs`) expands system
-  include patterns, `tokens.rs` expands `${NAME}` environment references and
-  rewrites runtime tokens for matching, and `system.rs` copies and rewrites the
-  system tree. Token-bearing relative includes copy matching system files into
-  a mirrored private tree and keep the runtime token so OpenSSH still selects
-  the host-specific file while nested relative includes stay anchored below the
-  system base; a known absolute environment expansion is preserved. The tree is
-  created in the platform temporary directory with owner-only permissions and
-  removed when the syncer drops. `src/sync/tests/ssh_config.rs` proves
-  precedence, account-home isolation, relative, token-bearing,
-  absolute-environment and nested relative system include handling, privacy and
-  removal through the real `ssh -G` renderer;
-  `src/sync/tests/ssh_config_dynamic.rs` covers runtime-token,
+  `glob/mod.rs` (with `glob/pattern.rs`, `glob/matcher.rs` and `glob/class.rs`)
+  expands system include patterns; the matcher implements `*`, `?` and `[...]`
+  brackets including POSIX `[:name:]` classes with the ASCII membership
+  `glob(3)` uses, and treats an unknown class name as a non-match. `tokens.rs`
+  expands `${NAME}` environment references and rewrites runtime tokens for
+  matching, and `system.rs` copies and rewrites the system tree. Token-bearing
+  relative includes copy matching system files into a mirrored private tree and
+  keep the runtime token so OpenSSH still selects the host-specific file while
+  nested relative includes stay anchored below the system base; a known
+  absolute environment expansion is preserved. The tree is created in the
+  platform temporary directory with owner-only permissions and removed when the
+  syncer drops. `src/sync/tests/ssh_config.rs` proves precedence, account-home
+  isolation, relative, token-bearing, absolute-environment and nested relative
+  system include handling, privacy and removal through the real `ssh -G`
+  renderer; `src/sync/tests/ssh_config_dynamic.rs` covers runtime-token,
   absolute-environment and nested relative include semantics;
   `src/sync/tests/ssh_config_platform.rs` checks platform temporary-directory
   construction on every target; path fixtures live in

@@ -12,6 +12,7 @@ use std::io;
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 
+mod class;
 mod matcher;
 mod pattern;
 

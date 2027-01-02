@@ -4,6 +4,7 @@
 //! below the 400-line guideline while remaining easy to navigate.
 
 mod capture;
+mod capture_contract;
 mod config;
 pub(super) mod fixtures;
 #[cfg(unix)]

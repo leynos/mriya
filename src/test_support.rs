@@ -235,6 +235,24 @@ impl crate::sync::CommandRunner for ScriptedRunner {
         self.deadlines.borrow_mut().push(deadline);
         self.respond(program, args)
     }
+
+    fn run_captured(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+    ) -> Result<crate::sync::CommandOutput, crate::sync::SyncError> {
+        self.respond(program, args)
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+        deadline: Instant,
+    ) -> Result<crate::sync::CommandOutput, crate::sync::SyncError> {
+        self.deadlines.borrow_mut().push(deadline);
+        self.respond(program, args)
+    }
 }
 
 /// Renders `(id, zone, tags)` triples as comma-separated JSON objects.

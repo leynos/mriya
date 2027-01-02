@@ -57,11 +57,11 @@ pub struct FsRunner {
     pub(super) guest_root: Utf8PathBuf,
     /// Workspace directory inside the guest root.
     pub(super) workspace_root: Utf8PathBuf,
-    /// Scripted failures: the number of rsync calls to fail before succeeding.
+    /// Number of rsync calls to fail before succeeding.
     fail_rsync_for: Arc<AtomicUsize>,
-    /// Scripted failure: fail every digest command.
+    /// Whether every digest command fails.
     fail_digest: Arc<Mutex<bool>>,
-    /// When set, flip one byte of this relative path as it is copied.
+    /// Relative path whose byte is flipped as it is copied.
     corrupt: Arc<Mutex<Option<String>>>,
     /// Artificial delay applied to each digest command.
     digest_delay: Arc<Mutex<Option<Duration>>>,
@@ -375,13 +375,23 @@ impl CommandRunner for FsRunner {
         args: &[OsString],
         deadline: std::time::Instant,
     ) -> Result<CommandOutput, SyncError> {
-        let output = self.dispatch(program, args)?;
-        if std::time::Instant::now() >= deadline {
-            return Err(SyncError::DeadlineExceeded {
-                program: program.to_owned(),
-                stop_note: String::new(),
-            });
-        }
-        Ok(output)
+        super::deadline_dispatch::run_before(program, args, deadline, |target, command_args| {
+            self.dispatch(target, command_args)
+        })
+    }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.dispatch(program, args)
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: std::time::Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        super::deadline_dispatch::run_before(program, args, deadline, |target, command_args| {
+            self.dispatch(target, command_args)
+        })
     }
 }

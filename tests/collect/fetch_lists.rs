@@ -171,6 +171,10 @@ impl CommandRunner for ListCapturingRunner {
             ..CommandOutput::default()
         })
     }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
 }
 
 #[test]

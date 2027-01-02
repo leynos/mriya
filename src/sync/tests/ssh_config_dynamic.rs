@@ -226,3 +226,41 @@ fn absolute_token_bearing_include_keeps_system_semantics_for_nested_includes() -
         ),
     )
 }
+
+/// A POSIX character class in a system include selects the intended file and
+/// not a decoy whose name contains the class text literally, and a nested
+/// include inside the selected file keeps the system base.
+#[rstest]
+fn a_posix_character_class_selects_the_intended_system_include() -> Result<(), String> {
+    let user = FakeHome::with_user_config("Host *\n  IdentitiesOnly yes\n")?;
+    let user_dir = Dir::open_ambient_dir(&user.path, ambient_authority())
+        .map_err(|error| format!("opening fake home: {error}"))?;
+    user_dir
+        .create_dir_all(".ssh/nested")
+        .map_err(|error| format!("creating decoy user nested directory: {error}"))?;
+    user_dir
+        .write(".ssh/nested/inside.conf", "ServerAliveInterval 97\n")
+        .map_err(|error| format!("writing decoy user nested config: {error}"))?;
+    let system = FakeSystem::empty()?;
+    system.write(
+        "ssh_config",
+        "Include ssh_config.d/[[:digit:]]-*.conf\nServerAliveInterval 15\n",
+    )?;
+    system.write("ssh_config.d/1-extra.conf", "Include nested/inside.conf\n")?;
+    system.write("ssh_config.d/d]-extra.conf", "ServerAliveInterval 99\n")?;
+    system.write("nested/inside.conf", "ServerAliveInterval 71\n")?;
+    let generated = generated_for(&system, Some(&user_config_path(&user)))?;
+    let args = vec![
+        std::ffi::OsString::from("-F"),
+        std::ffi::OsString::from(generated.path().as_str()),
+    ];
+
+    let rendered = ssh_effective_config_from_args(&args)?;
+
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("71"),
+        format!(
+            "the digit class must select 1-extra.conf and keep its nested include on the system base: {rendered}"
+        ),
+    )
+}

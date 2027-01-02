@@ -93,6 +93,12 @@ impl CommandRunner for ProcessCommandRunner {
         run_streaming(bounded_request(program, args, deadline, true))
     }
 
+    /// A plain `run` already captures without forwarding, so capture-only
+    /// execution delegates to it explicitly.
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
+
     /// A bounded capture-only call uses the same process-group machinery but
     /// discards output instead of forwarding it to this process's streams.
     fn run_captured_until(

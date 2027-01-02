@@ -203,6 +203,21 @@ pub enum SyncError {
         /// The relative destination that was rejected.
         path: Utf8PathBuf,
     },
+    /// Raised when a runner without capture-only support is asked to run a
+    /// command whose output must not reach the process streams.
+    ///
+    /// The [`CommandRunner`](crate::sync::CommandRunner) default methods return
+    /// this error because the port cannot tell whether `run` forwards output.
+    /// A custom runner whose `run` already captures without forwarding may
+    /// override `run_captured` (and optionally `run_captured_until`) to delegate
+    /// explicitly.
+    #[error(
+        "runner does not support capture-only execution for {program}: override CommandRunner::run_captured"
+    )]
+    CaptureOnlyUnsupported {
+        /// Command the runner was asked to run without forwarding.
+        program: String,
+    },
     /// Raised when a command cannot be spawned.
     #[error("failed to spawn {program}: {message}")]
     Spawn {

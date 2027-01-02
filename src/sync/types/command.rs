@@ -49,34 +49,47 @@ pub trait CommandRunner {
     ///
     /// Collection commands and transfers must capture their output without
     /// writing it to the workload's stdout or stderr, so a caller reading the
-    /// process streams sees only what the workload produced. The provided
-    /// default delegates to [`CommandRunner::run`], which is already captured
-    /// for runners that do not stream; streaming runners override this method
-    /// to stop forwarding.
+    /// process streams sees only what the workload produced. Because this port
+    /// cannot tell whether [`CommandRunner::run`] forwards output, the provided
+    /// default refuses the call with [`SyncError::CaptureOnlyUnsupported`]
+    /// rather than risk leaking internal collection output. A custom runner
+    /// whose `run` already captures without forwarding must override this
+    /// method explicitly; the built-in runners override it to select their
+    /// non-forwarding path.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`CommandRunner::run`].
-    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        self.run(program, args)
+    /// Returns [`SyncError::CaptureOnlyUnsupported`] when the runner relies on
+    /// the default, or the same errors as [`CommandRunner::run`] when the
+    /// runner overrides it.
+    fn run_captured(&self, program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        Err(SyncError::CaptureOnlyUnsupported {
+            program: program.to_owned(),
+        })
     }
 
     /// Runs `program` without forwarding output, stopping it at `deadline`.
     ///
     /// The deadline has the same absolute meaning as
     /// [`CommandRunner::run_until`]. The provided default delegates to
-    /// [`CommandRunner::run_until`], so a fake that records deadlines still
-    /// observes them; streaming runners override both capture-only methods.
+    /// [`CommandRunner::run_captured`], so a runner that supports capture-only
+    /// output without forwarding also supports a best-effort bound; a runner
+    /// that enforces deadlines should override this method and keep the earlier
+    /// of its own bound and `deadline`. A runner that relies on the defaults
+    /// receives [`SyncError::CaptureOnlyUnsupported`] and must not execute the
+    /// command.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`CommandRunner::run_until`].
+    /// Returns [`SyncError::CaptureOnlyUnsupported`] when the runner relies on
+    /// the default, or the same errors as [`CommandRunner::run_until`] when the
+    /// runner overrides it.
     fn run_captured_until(
         &self,
         program: &str,
         args: &[OsString],
-        deadline: Instant,
+        _deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        self.run_until(program, args, deadline)
+        self.run_captured(program, args)
     }
 }

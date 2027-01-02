@@ -10,6 +10,7 @@ mod collect {
 
     pub mod boundary;
     mod deadline;
+    mod deadline_dispatch;
     pub mod digest_probe;
     pub mod double;
     mod double_race;
