@@ -89,42 +89,58 @@ pub(super) fn wildcard_for_tokens(argument: &str) -> String {
     let mut pattern = String::with_capacity(argument.len());
     let mut index = 0;
     while let Some(&character) = characters.get(index) {
-        match character {
-            '$' if characters.get(index + 1) == Some(&'{') => {
-                if let Some(close) = characters
-                    .iter()
-                    .skip(index + 2)
-                    .position(|&candidate| candidate == '}')
-                    .map(|offset| index + 2 + offset)
-                {
-                    pattern.push('*');
-                    index = close + 1;
-                } else {
-                    pattern.push(character);
-                    index += 1;
-                }
-            }
-            '%' => match characters.get(index + 1) {
-                Some('%') => {
-                    pattern.push('%');
-                    index += 2;
-                }
-                Some(next) if next.is_ascii_alphanumeric() => {
-                    pattern.push('*');
-                    index += 2;
-                }
-                _ => {
-                    pattern.push('%');
-                    index += 1;
-                }
-            },
-            _ => {
-                pattern.push(character);
-                index += 1;
-            }
-        }
+        let (replacement, next) = wildcard_step(&characters, index, character);
+        push_piece(&mut pattern, replacement, character);
+        index = next;
     }
     pattern
+}
+
+/// Appends the wildcard replacement, or the literal character when the step
+/// has no replacement.
+fn push_piece(pattern: &mut String, replacement: Option<&'static str>, character: char) {
+    match replacement {
+        Some(text) => pattern.push_str(text),
+        None => pattern.push(character),
+    }
+}
+
+/// Returns the wildcard replacement for the character at `index`, when a
+/// token or environment reference starts there, and the next index to visit.
+fn wildcard_step(
+    characters: &[char],
+    index: usize,
+    character: char,
+) -> (Option<&'static str>, usize) {
+    match character {
+        '$' => environment_wildcard(characters, index),
+        '%' => percent_wildcard(characters, index),
+        _ => (None, index + 1),
+    }
+}
+
+/// Replacement for a `$` at `index`: `*` for a complete `${NAME}` reference,
+/// otherwise no replacement and the literal character.
+fn environment_wildcard(characters: &[char], index: usize) -> (Option<&'static str>, usize) {
+    if characters.get(index + 1) != Some(&'{') {
+        return (None, index + 1);
+    }
+    let close = characters
+        .iter()
+        .skip(index + 2)
+        .position(|&candidate| candidate == '}')
+        .map(|offset| index + 2 + offset);
+    close.map_or_else(|| (None, index + 1), |end| (Some("*"), end + 1))
+}
+
+/// Replacement for a `%` at `index`: `%` for `%%`, `*` for an alphabetic
+/// token, otherwise no replacement.
+fn percent_wildcard(characters: &[char], index: usize) -> (Option<&'static str>, usize) {
+    match characters.get(index + 1) {
+        Some('%') => (Some("%"), index + 2),
+        Some(next) if next.is_ascii_alphanumeric() => (Some("*"), index + 2),
+        _ => (None, index + 1),
+    }
 }
 
 #[cfg(test)]

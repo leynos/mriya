@@ -88,6 +88,7 @@ fn a_failed_deadline_stop_keeps_the_leader_registered_after_the_runner_returns()
             deadline: Some(Instant::now() + Duration::from_millis(50)),
             scope: None,
             capture_limit: super::DEFAULT_CAPTURE_LIMIT,
+            forward: true,
         },
         &|id| {
             observed_id.set(Some(id));

@@ -5,7 +5,15 @@ use std::time::Duration;
 use camino::Utf8PathBuf;
 use tempfile::TempDir;
 
-use super::super::{CollectPath, CollectionPolicy, CollectionRequest};
+use super::super::{
+    CollectPath,
+    CollectStatus,
+    CollectionPolicy,
+    CollectionReport,
+    CollectionRequest,
+    Collector,
+    PathReport,
+};
 use crate::{
     backend::InstanceNetworking,
     sync::{SyncConfig, Syncer},
@@ -67,4 +75,56 @@ pub(super) fn fast_policy(attempts: u32) -> CollectionPolicy {
         retry_delay: Duration::ZERO,
         digest_timeout: super::super::DEFAULT_COLLECTION_DIGEST_TIMEOUT,
     }
+}
+
+/// Returns the single path report from `report`.
+pub(super) fn single_path(report: &CollectionReport) -> &PathReport {
+    let Some(path) = report.paths.first() else {
+        panic!("expected one path report in {report:?}");
+    };
+    path
+}
+
+/// The expected outcome of one collected path.
+pub(super) struct ExpectedOutcome {
+    /// Expected status word.
+    pub(super) status: CollectStatus,
+    /// Expected attempt count.
+    pub(super) attempts: u32,
+    /// Expected substring of the last error.
+    pub(super) fragment: &'static str,
+}
+
+/// Asserts `path` reported `expected`, naming the scenario in `message`.
+pub(super) fn assert_path_outcome(path: &PathReport, expected: &ExpectedOutcome, message: &str) {
+    assert_eq!(path.status, expected.status, "{message}: {path:?}");
+    assert_eq!(path.attempts, expected.attempts, "{message}: {path:?}");
+    assert!(
+        path.last_error
+            .as_deref()
+            .is_some_and(|reason| reason.contains(expected.fragment)),
+        "{message}: {:?}",
+        path.last_error
+    );
+}
+
+/// Asserts `fx` made exactly `expected` invocations, as the message names.
+pub(super) fn assert_invocations(fx: &Fixture, expected: usize, context: &str) {
+    let invocations = fx.runner.invocations();
+    assert_eq!(invocations.len(), expected, "{context}: {invocations:?}");
+}
+
+/// Pushes `count` successful responses onto `fx`'s scripted runner.
+pub(super) fn push_successes(fx: &Fixture, count: usize) {
+    for _ in 0..count {
+        fx.runner.push_success();
+    }
+}
+
+/// Builds a collector for `fx` with `policy`.
+pub(super) fn collector_for(
+    fx: &Fixture,
+    policy: super::super::CollectionPolicy,
+) -> Collector<'_, ScriptedRunner> {
+    Collector::new(&fx.syncer, &fx.networking, &fx.request).with_policy(policy)
 }

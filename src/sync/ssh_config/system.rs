@@ -2,16 +2,18 @@
 //!
 //! Passing a generated configuration with `ssh -F` makes OpenSSH parse every
 //! included file in user-configuration context, so a relative `Include` in
-//! `/etc/ssh/ssh_config` would resolve below `~/.ssh`. Copying the system
-//! tree into a private directory and rewriting each `Include` to an absolute
-//! private path keeps the system include base while preserving option and
-//! `Match` order. Relative includes reached through `%` tokens or environment
-//! references are copied by matching their concrete system files and rewriting
-//! their contents recursively; an environment reference that resolves to an
-//! absolute path is kept absolute rather than being prefixed with `/etc/ssh`.
+//! `/etc/ssh/ssh_config` would resolve below `~/.ssh`. Every included file is
+//! therefore copied into a private directory and rewritten so its own includes
+//! become absolute private paths. Relative includes keep the system include
+//! base, and token-bearing or environment-bearing includes that match
+//! filesystem entries are mirrored under a private root that preserves the
+//! original absolute path shape. Nested includes inside those mirrored files
+//! are rewritten recursively, so an absolute token-bearing include outside the
+//! system base keeps system include semantics instead of falling back to
+//! user-configuration context.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read as _, Write as _},
 };
 
@@ -25,10 +27,14 @@ use cap_std::{
 use mockable::Env;
 
 use super::{
-    directive::{parse_include, render_include},
+    directive::{DirectiveArgument, parse_include, render_include},
     glob,
     tokens::{expand_environment, has_runtime_token, wildcard_for_tokens},
 };
+
+/// Relative directory below the private root holding mirrored token-bearing
+/// include trees.
+const MIRROR_PREFIX: &str = "mirror";
 
 /// A private copy of one system configuration file.
 struct Copier<'a, E: Env + ?Sized> {
@@ -42,10 +48,12 @@ struct Copier<'a, E: Env + ?Sized> {
     env: &'a E,
     /// Next private file sequence number.
     next_index: usize,
-    /// Map from original source path to its private copy.
-    copies: BTreeMap<String, Utf8PathBuf>,
-    /// Relative private path prefix for token-bearing system directory trees.
-    tree_prefix: String,
+    /// Map from original source path to its first private relative copy.
+    copies: BTreeMap<Utf8PathBuf, String>,
+    /// Sources whose contents are currently being rewritten, guarding cycles.
+    in_progress: BTreeSet<String>,
+    /// Private relative paths already written by this copier.
+    written: BTreeSet<String>,
 }
 
 /// The directory handles and base paths used to copy a system tree.
@@ -82,34 +90,62 @@ pub(super) fn prepare<E: Env + ?Sized>(
         env,
         next_index: 0,
         copies: BTreeMap::new(),
-        tree_prefix: String::from("tree"),
+        in_progress: BTreeSet::new(),
+        written: BTreeSet::new(),
     };
-    let copy = copier.copy_file(entry.as_str())?;
+    let copy = copier.copy_file(entry)?;
     Ok(Some(copy))
 }
 
 impl<E: Env + ?Sized> Copier<'_, E> {
     /// Copies one source file, rewriting its `Include` lines into a numbered
     /// private file.
-    fn copy_file(&mut self, source: &str) -> io::Result<Utf8PathBuf> {
-        if let Some(copy) = self.copies.get(source) {
-            return Ok(copy.clone());
+    fn copy_file(&mut self, source: &Utf8Path) -> io::Result<Utf8PathBuf> {
+        if let Some(canonical) = self.copies.get(source) {
+            return Ok(self.private_root.join(canonical.as_str()));
         }
         let name = format!("{:04}.conf", self.next_index);
         self.next_index += 1;
-        self.copy_file_to(source, &name)
+        self.copy_file_to(source, Utf8Path::new(&name))
     }
 
     /// Copies one source file into `relative` below the private root.
-    fn copy_file_to(&mut self, source: &str, relative: &str) -> io::Result<Utf8PathBuf> {
-        if let Some(copy) = self.copies.get(source) {
-            return Ok(copy.clone());
-        }
+    ///
+    /// Every requested destination is materialized even when the source was
+    /// copied earlier under another name, so a mirrored path emitted for a
+    /// later token-bearing include always exists.
+    fn copy_file_to(&mut self, source: &Utf8Path, relative: &Utf8Path) -> io::Result<Utf8PathBuf> {
         let private = self.private_root.join(relative);
-        self.copies.insert(source.to_owned(), private.clone());
-        let content = read_text(source)?;
-        let rewritten = self.rewrite(&content)?;
-        if let Some(parent) = Utf8Path::new(relative).parent()
+        let relative_text = relative.as_str().to_owned();
+        if self.written.contains(&relative_text) {
+            return Ok(private);
+        }
+        if self.in_progress.contains(source.as_str())
+            && let Some(canonical) = self.copies.get(source)
+        {
+            // A cyclic include reaches the file being rewritten. Its canonical
+            // copy is written by the outer call, so emitting that path avoids
+            // recursing forever while keeping the emitted path present.
+            return Ok(self.private_root.join(canonical.as_str()));
+        }
+        let content = if let Some(canonical) = self.copies.get(source) {
+            self.private_dir.read_to_string(canonical.as_str())?
+        } else {
+            let source_text = read_text(source)?;
+            self.copies.insert(source.to_owned(), relative_text.clone());
+            self.in_progress.insert(source.as_str().to_owned());
+            let rewritten = self.rewrite(&source_text)?;
+            self.in_progress.remove(source.as_str());
+            rewritten
+        };
+        self.write_private(relative, &content)?;
+        self.written.insert(relative_text);
+        Ok(private)
+    }
+
+    /// Writes `content` to `relative` below the private root.
+    fn write_private(&self, relative: &Utf8Path, content: &str) -> io::Result<()> {
+        if let Some(parent) = relative.parent()
             && !parent.as_str().is_empty()
         {
             self.private_dir.create_dir_all(parent)?;
@@ -119,8 +155,8 @@ impl<E: Env + ?Sized> Copier<'_, E> {
         #[cfg(unix)]
         options.mode(0o600);
         let mut file = self.private_dir.open_with(relative, &options)?;
-        file.write_all(rewritten.as_bytes())?;
-        Ok(private)
+        file.write_all(content.as_bytes())?;
+        Ok(())
     }
 
     /// Rewrites every `Include` line in `content`.
@@ -138,10 +174,18 @@ impl<E: Env + ?Sized> Copier<'_, E> {
             return Ok(line.to_owned());
         };
         let mut rewritten = Vec::new();
-        for argument in parsed.arguments {
-            self.rewrite_argument(&argument, &mut rewritten)?;
+        for argument in &parsed.arguments {
+            self.rewrite_argument(argument.as_str(), &mut rewritten)?;
         }
-        Ok(render_include(&parsed.indent, &parsed.ending, &rewritten))
+        let rendered_arguments: Vec<DirectiveArgument> = rewritten
+            .into_iter()
+            .map(DirectiveArgument::from_text)
+            .collect();
+        Ok(render_include(
+            &parsed.indent,
+            parsed.ending,
+            &rendered_arguments,
+        ))
     }
 
     /// Reports whether `argument` is a `~user` path OpenSSH rejects in system
@@ -154,15 +198,15 @@ impl<E: Env + ?Sized> Copier<'_, E> {
     }
 
     /// Anchors an include argument below the system base when it is relative.
-    fn anchor_system_path(&self, argument: &str) -> String {
+    fn anchor_system_path(&self, argument: &str) -> Utf8PathBuf {
         if argument == "~" {
-            self.system_root.to_string()
+            self.system_root.to_path_buf()
         } else if let Some(relative) = argument.strip_prefix("~/") {
-            self.system_root.join(relative).to_string()
+            self.system_root.join(relative)
         } else if argument.starts_with('/') {
-            argument.to_owned()
+            Utf8PathBuf::from(argument)
         } else {
-            self.system_root.join(argument).to_string()
+            self.system_root.join(argument)
         }
     }
 
@@ -172,11 +216,12 @@ impl<E: Env + ?Sized> Copier<'_, E> {
     /// Known `${NAME}` references are expanded before anchoring, so an
     /// absolute expansion keeps its path while a relative expansion still
     /// resolves below the system base. Runtime tokens and unresolved references
-    /// are matched against concrete system files under a mirrored private tree,
-    /// and the token-bearing argument is rewritten to that tree so OpenSSH
-    /// still selects only the file matching the runtime host or environment.
-    /// A missing leading environment reference is left unchanged so an absolute
-    /// expansion is not prefixed with the system base.
+    /// are matched against concrete system files under a mirrored private tree
+    /// that preserves the absolute path shape, and the token-bearing argument
+    /// is rewritten to that tree so OpenSSH still selects only the file
+    /// matching the runtime host or environment. A missing leading environment
+    /// reference is left unchanged so an absolute expansion is not prefixed
+    /// with the system base.
     fn rewrite_argument(&mut self, argument: &str, out: &mut Vec<String>) -> io::Result<()> {
         if Self::is_named_user_home(argument) {
             // OpenSSH rejects `~user` in system configuration. Keeping it
@@ -198,69 +243,83 @@ impl<E: Env + ?Sized> Copier<'_, E> {
     }
 
     /// Rewrites a concrete include argument that has no runtime tokens.
-    fn rewrite_concrete(&mut self, resolved: &str, out: &mut Vec<String>) -> io::Result<()> {
-        let matches = glob::expand(resolved)?;
+    fn rewrite_concrete(&mut self, resolved: &Utf8Path, out: &mut Vec<String>) -> io::Result<()> {
+        let matches = glob::expand(resolved.as_str())?;
         if matches.is_empty() {
-            out.push(resolved.to_owned());
+            out.push(resolved.to_string());
             return Ok(());
         }
         for source in matches {
-            out.push(self.copy_file(&source)?.to_string());
+            let copied = self.copy_file(Utf8Path::new(&source))?;
+            out.push(copied.to_string());
         }
         Ok(())
     }
 
     /// Rewrites a token-bearing include argument to a mirrored private pattern.
     ///
-    /// Matching system files are copied into the private tree and their nested
-    /// relative includes are rewritten recursively. A pattern outside the
-    /// system base cannot be mirrored, so the anchored expression is kept for
-    /// OpenSSH to expand against its real location.
-    fn rewrite_dynamic_pattern(&mut self, resolved: &str, out: &mut Vec<String>) -> io::Result<()> {
-        let pattern = wildcard_for_tokens(resolved);
+    /// Every matching file is copied into the private mirror at the same
+    /// absolute path shape and its nested relative includes are rewritten
+    /// recursively, so nested includes keep system base semantics whether the
+    /// original pattern named a file below the system base or outside it.
+    fn rewrite_dynamic_pattern(
+        &mut self,
+        resolved: &Utf8Path,
+        out: &mut Vec<String>,
+    ) -> io::Result<()> {
+        let pattern = wildcard_for_tokens(resolved.as_str());
         let matches = glob::expand(&pattern)?;
-        let Some(relative_pattern) = self.pattern_relative(resolved) else {
-            out.push(resolved.to_owned());
+        let Some(relative_pattern) = mirror_relative(resolved.as_str()) else {
+            out.push(resolved.to_string());
             return Ok(());
         };
         if matches.is_empty() {
-            out.push(resolved.to_owned());
+            out.push(resolved.to_string());
             return Ok(());
         }
         for source in &matches {
-            self.mirror_source(source, out)?;
+            self.mirror_source(Utf8Path::new(source))?;
         }
-        let private_pattern = self
-            .private_root
-            .join(&self.tree_prefix)
-            .join(relative_pattern);
+        let private_pattern = self.private_root.join(MIRROR_PREFIX).join(relative_pattern);
         out.push(private_pattern.to_string());
         Ok(())
     }
 
-    /// Copies one token-matched source below the mirrored tree when possible.
-    fn mirror_source(&mut self, source: &str, out: &mut Vec<String>) -> io::Result<()> {
-        if let Some(relative) = self.tree_relative(source) {
-            let mirrored = format!("{}/{}", self.tree_prefix, relative);
-            drop(self.copy_file_to(source, &mirrored)?);
-            Ok(())
-        } else {
-            out.push(self.copy_file(source)?.to_string());
-            Ok(())
+    /// Copies one token-matched source below the mirrored tree.
+    fn mirror_source(&mut self, source: &Utf8Path) -> io::Result<()> {
+        let Some(relative) = mirror_relative(source.as_str()) else {
+            return Ok(());
+        };
+        let destination = Utf8PathBuf::from(MIRROR_PREFIX).join(relative);
+        drop(self.copy_file_to(source, &destination)?);
+        Ok(())
+    }
+}
+
+/// Returns `path` as a safe relative path preserving its absolute shape.
+///
+/// The result keeps wildcard components for patterns and concrete names for
+/// matched files, while lexically removing empty and `.` components and
+/// resolving `..`: the private mirror is only a storage layout, and no path
+/// may escape the private root.
+fn mirror_relative(path: &str) -> Option<Utf8PathBuf> {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let mut components: Vec<&str> = Vec::new();
+    for component in path.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            other => components.push(other),
         }
     }
-
-    /// Returns `source` relative to the system base when it lies below it.
-    fn tree_relative(&self, source: &str) -> Option<String> {
-        let prefix = format!("{}/", self.system_root.as_str());
-        source.strip_prefix(&prefix).map(str::to_owned)
+    if components.is_empty() {
+        return None;
     }
-
-    /// Returns an anchored pattern relative to the system base when possible.
-    fn pattern_relative(&self, pattern: &str) -> Option<String> {
-        let prefix = format!("{}/", self.system_root.as_str());
-        pattern.strip_prefix(&prefix).map(str::to_owned)
-    }
+    Some(Utf8PathBuf::from(components.join("/")))
 }
 
 /// Returns whether `path` exists and can be opened as a file.
@@ -271,7 +330,7 @@ fn file_exists(path: &Utf8Path) -> bool {
 }
 
 /// Reads an ambient text file, following symlinks such as crypto-policy files.
-fn read_text(path: &str) -> io::Result<String> {
+fn read_text(path: &Utf8Path) -> io::Result<String> {
     let mut file = File::open_ambient(path, ambient_authority())?;
     let mut content = String::new();
     file.read_to_string(&mut content)?;

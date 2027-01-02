@@ -16,15 +16,17 @@ use std::{
 use camino::{Utf8Path, Utf8PathBuf};
 use mriya::{
     AllocationScope,
+    Backend,
     Cancellation,
     CollectionReporter,
     InstanceRequest,
     RunOrchestrator,
-    ScalewayBackend,
+    ScalewayBackendError,
     StderrReporter,
     StreamingCommandRunner,
     SyncConfig,
     Syncer,
+    VolumeBackend,
     bench::observe::{Observation, RecordedObservation, RecordingObserver, RunObserver},
     collect::{
         CollectionReport,
@@ -41,6 +43,7 @@ use mriya::{
         write_manifest,
     },
     ownership::ResourceLedger,
+    sync::CommandRunner,
 };
 
 use crate::{
@@ -136,6 +139,20 @@ struct RunRequest<'a> {
     cancellation: &'a Cancellation,
 }
 
+/// The backend, request, and syncer a prepared run executes with.
+///
+/// Grouping the three construction products keeps the prepared entry point
+/// within the repository's argument budget and gives a test a single place to
+/// substitute its doubles while the CLI pipeline stays unchanged.
+struct PreparedRun<B, R: CommandRunner> {
+    /// Backend that provisions and cleans up the instance.
+    backend: B,
+    /// Instance request the backend provisions.
+    request: InstanceRequest,
+    /// Syncer used for transfers, remote commands, and collection.
+    syncer: Syncer<R>,
+}
+
 /// Runs the validated `mriya run` command and returns the process exit code.
 ///
 /// # Errors
@@ -157,6 +174,44 @@ pub(crate) async fn execute_run(
         StreamingCommandRunner::new(cancellation.scope()),
     )
     .map_err(|err| CliError::Sync(err.to_string()))?;
+
+    execute_prepared_run(
+        args,
+        cancellation,
+        PreparedRun {
+            backend,
+            request,
+            syncer,
+        },
+    )
+    .await
+}
+
+/// Runs the CLI pipeline with a prepared backend, request, and syncer.
+///
+/// This is the real `mriya run` pipeline after construction, separated from
+/// [`execute_run`] so a test can drive the same validation, journal, summary
+/// printing, and manifest writing with a local backend and runner.
+///
+/// # Errors
+///
+/// Returns the first failure from validation, journal setup, the remote run,
+/// or the exit-status check. Collection and manifest failures are reported on
+/// stderr and never replace the run's exit status.
+async fn execute_prepared_run<B, R>(
+    args: RunCommand,
+    cancellation: &Cancellation,
+    prepared: PreparedRun<B, R>,
+) -> Result<i32, CliError>
+where
+    B: Backend<Error = ScalewayBackendError> + VolumeBackend,
+    R: CommandRunner,
+{
+    let PreparedRun {
+        backend,
+        request,
+        syncer,
+    } = prepared;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let source = Utf8PathBuf::from_path_buf(cwd)
@@ -257,11 +312,15 @@ fn finish_run(completion: RunCompletion<'_>) {
 }
 
 /// Runs the owned lifecycle once and records the manifest facts it produced.
-async fn run_owned(
-    orchestrator: &RunOrchestrator<ScalewayBackend, StreamingCommandRunner>,
+async fn run_owned<B, R>(
+    orchestrator: &RunOrchestrator<B, R>,
     source: &Utf8Path,
     request: &RunRequest<'_>,
-) -> (Result<i32, CliError>, RunFacts) {
+) -> (Result<i32, CliError>, RunFacts)
+where
+    B: Backend<Error = ScalewayBackendError> + VolumeBackend,
+    R: CommandRunner,
+{
     let inputs = mriya::run::RunInputs {
         request: request.request,
         ledger: request.ledger,
@@ -313,3 +372,7 @@ fn success_result(exit_status: Option<i32>) -> (Result<i32, CliError>, RunFacts)
         },
     )
 }
+
+#[cfg(test)]
+#[path = "cli_run_tests.rs"]
+mod tests;

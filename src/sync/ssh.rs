@@ -53,6 +53,9 @@ pub(super) struct SshCall<'a> {
     pub(super) deadline: Option<Instant>,
     /// Additional SSH options appended after the shared option set.
     pub(super) extra_options: &'a [String],
+    /// Whether the child's output is captured without being forwarded to the
+    /// process streams.
+    pub(super) capture_only: bool,
 }
 
 impl<'a> SshCall<'a> {
@@ -81,7 +84,17 @@ impl<'a> SshCall<'a> {
             command,
             deadline,
             extra_options,
+            capture_only: false,
         }
+    }
+
+    /// Marks this call's output as captured without forwarding.
+    ///
+    /// Collection commands emit internal metadata, such as the workspace root
+    /// identity, that must not reach the workload's stdout.
+    pub(super) const fn capture_only(mut self) -> Self {
+        self.capture_only = true;
+        self
     }
 }
 
@@ -258,10 +271,13 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args_for_call(call, env)?;
-        let output = call.deadline.map_or_else(
-            || self.runner.run(&self.config.ssh_bin, &args),
-            |deadline| self.runner.run_until(&self.config.ssh_bin, &args, deadline),
-        )?;
+        let program = self.config.ssh_bin.as_str();
+        let output = match (call.capture_only, call.deadline) {
+            (true, None) => self.runner.run_captured(program, &args),
+            (true, Some(deadline)) => self.runner.run_captured_until(program, &args, deadline),
+            (false, None) => self.runner.run(program, &args),
+            (false, Some(deadline)) => self.runner.run_until(program, &args, deadline),
+        }?;
 
         Ok(RemoteCommandOutput::from(output))
     }

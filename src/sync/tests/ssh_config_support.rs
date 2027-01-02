@@ -42,10 +42,18 @@ impl FakeHome {
 pub(super) fn ssh_effective_config_from_args(
     args: &[std::ffi::OsString],
 ) -> Result<String, String> {
+    ssh_effective_config_for_host(args, "mriya-precedence.invalid")
+}
+
+/// Runs `ssh -G` for `host` with `args` and returns the rendered options.
+pub(super) fn ssh_effective_config_for_host(
+    args: &[std::ffi::OsString],
+    host: &str,
+) -> Result<String, String> {
     let output = Command::new("ssh")
         .args(args)
         .arg("-G")
-        .arg("mriya-precedence.invalid")
+        .arg(host)
         .output()
         .map_err(|error| {
             format!(

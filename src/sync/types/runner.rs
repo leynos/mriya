@@ -76,27 +76,42 @@ impl Default for StreamingCommandRunner {
     fn default() -> Self { Self::new(None) }
 }
 
+/// Deadline and forwarding choice for one streaming run.
+#[derive(Clone, Copy, Debug)]
+struct SpawnMode {
+    /// Absolute deadline, when the run is bounded.
+    deadline: Option<Instant>,
+    /// Whether output is forwarded to the process streams.
+    forward: bool,
+}
+
+impl SpawnMode {
+    /// Builds a mode with `deadline` and `forward`.
+    const fn new(deadline: Option<Instant>, forward: bool) -> Self { Self { deadline, forward } }
+}
+
 impl StreamingCommandRunner {
     /// Runs one child through the shared streaming path.
     fn spawn(
         &self,
         program: &str,
         args: &[OsString],
-        deadline: Option<Instant>,
+        mode: SpawnMode,
     ) -> Result<CommandOutput, SyncError> {
         run_streaming(StreamingRequest {
             program,
             args,
-            deadline,
+            deadline: mode.deadline,
             scope: self.scope,
             capture_limit: self.capture_limit,
+            forward: mode.forward,
         })
     }
 }
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        self.spawn(program, args, None)
+        self.spawn(program, args, SpawnMode::new(None, true))
     }
 
     fn run_until(
@@ -105,7 +120,20 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        self.spawn(program, args, Some(deadline))
+        self.spawn(program, args, SpawnMode::new(Some(deadline), true))
+    }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.spawn(program, args, SpawnMode::new(None, false))
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.spawn(program, args, SpawnMode::new(Some(deadline), false))
     }
 }
 
@@ -174,5 +202,20 @@ impl CommandRunner for DeadlineCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.streaming
             .run_until(program, args, self.deadline.min(deadline))
+    }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.streaming
+            .run_captured_until(program, args, self.deadline)
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.streaming
+            .run_captured_until(program, args, self.deadline.min(deadline))
     }
 }

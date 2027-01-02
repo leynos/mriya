@@ -6,6 +6,8 @@ use super::{
     super::{
         RemoteCommandOutput,
         remote_command::{
+            DeclaredPath,
+            RootGuard,
             build_guarded_remote_command_with_identity,
             release_cache_command,
             remote_status_detail,
@@ -53,7 +55,7 @@ fn remote_status_detail_describes_every_outcome(
 
 #[rstest]
 fn workspace_rsync_path_runs_the_guard_anchored_on_an_open_descriptor() {
-    let wrapper = workspace_rsync_path("/srv/workspace", None, None);
+    let wrapper = workspace_rsync_path(&RootGuard::new("/srv/workspace", None), None);
 
     assert_eq!(
         wrapper,
@@ -71,7 +73,7 @@ fn workspace_rsync_path_runs_the_guard_anchored_on_an_open_descriptor() {
 
 #[rstest]
 fn workspace_rsync_path_escapes_a_difficult_root() {
-    let wrapper = workspace_rsync_path("/tmp/we ird'ws", None, None);
+    let wrapper = workspace_rsync_path(&RootGuard::new("/tmp/we ird'ws", None), None);
 
     assert!(
         wrapper.ends_with(" mriya '/tmp/we ird'\\''ws'"),
@@ -81,7 +83,7 @@ fn workspace_rsync_path_escapes_a_difficult_root() {
 
 #[rstest]
 fn workspace_rsync_path_runs_the_same_guard_before_rsync() {
-    let wrapper = workspace_rsync_path("/remote", None, None);
+    let wrapper = workspace_rsync_path(&RootGuard::new("/remote", None), None);
 
     assert!(
         wrapper.starts_with("sh -c 'root=$1; shift; if [ -L \"$root\" ]"),
@@ -95,7 +97,10 @@ fn workspace_rsync_path_runs_the_same_guard_before_rsync() {
 
 #[rstest]
 fn workspace_rsync_path_checks_identity_and_declared_path_before_rsync() {
-    let wrapper = workspace_rsync_path("/remote", Some("12:34"), Some("results link/file"));
+    let wrapper = workspace_rsync_path(
+        &RootGuard::new("/remote", Some("12:34")),
+        Some(DeclaredPath::new("results link/file")),
+    );
 
     for fragment in [
         "expected_root_identity=",
@@ -129,8 +134,11 @@ fn guarded_remote_commands_keep_cache_routing_before_the_root_guard(
         ..config_base
     };
 
-    let command =
-        build_guarded_remote_command_with_identity(&config, "/remote/path", None, "find . -type f");
+    let command = build_guarded_remote_command_with_identity(
+        &config,
+        &RootGuard::new("/remote/path", None),
+        "find . -type f",
+    );
 
     let mount = command
         .find("mountpoint -q /mriya")

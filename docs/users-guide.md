@@ -306,6 +306,15 @@ manifest's `timed_out` hint is true when a timeout was set and the status is
 deadline, but status 137 can also come from `SIGKILL` for another reason, so
 the hint is not proof either way.
 
+### Output isolation
+
+Only the workload's own output is forwarded to the terminal's standard output
+and standard error. Collection commands and transfers capture their output
+internally: the workspace boundary check's internal root-identity marker and
+any rsync digest output stay out of the workload streams, so a caller capturing
+`mriya run`'s stdout receives exactly the workload's output. The collection
+summary is printed on stderr after the run, and the manifest records the report.
+
 ### Exit-status policy
 
 Collection and manifest failures never change the exit status of a completed

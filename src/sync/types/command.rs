@@ -44,4 +44,39 @@ pub trait CommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.run(program, args)
     }
+
+    /// Runs `program` without forwarding its output to the process streams.
+    ///
+    /// Collection commands and transfers must capture their output without
+    /// writing it to the workload's stdout or stderr, so a caller reading the
+    /// process streams sees only what the workload produced. The provided
+    /// default delegates to [`CommandRunner::run`], which is already captured
+    /// for runners that do not stream; streaming runners override this method
+    /// to stop forwarding.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`CommandRunner::run`].
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
+
+    /// Runs `program` without forwarding output, stopping it at `deadline`.
+    ///
+    /// The deadline has the same absolute meaning as
+    /// [`CommandRunner::run_until`]. The provided default delegates to
+    /// [`CommandRunner::run_until`], so a fake that records deadlines still
+    /// observes them; streaming runners override both capture-only methods.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`CommandRunner::run_until`].
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.run_until(program, args, deadline)
+    }
 }

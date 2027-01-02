@@ -4,7 +4,17 @@ use rstest::rstest;
 
 use super::{
     super::{CollectStatus, CollectionRequest, Collector},
-    fixture::{Fixture, fast_policy, fixture},
+    fixture::{
+        ExpectedOutcome,
+        Fixture,
+        assert_invocations,
+        assert_path_outcome,
+        collector_for,
+        fast_policy,
+        fixture,
+        push_successes,
+        single_path,
+    },
 };
 use crate::test_support::ScriptedRunner;
 
@@ -33,8 +43,7 @@ fn the_staging_directory_is_removed_after_the_digest_step(
     #[case] staged_listing: Option<&[u8]>,
 ) -> Result<(), std::io::Error> {
     let fx = fixture(&["results"]);
-    let collector =
-        Collector::new(&fx.syncer, &fx.networking, &fx.request).with_policy(fast_policy(1));
+    let collector = collector_for(&fx, fast_policy(1));
     if let Some(listing) = staged_listing {
         stage_listing(&fx.request, collector.guest_directory(), listing)?;
     }
@@ -50,17 +59,12 @@ fn assert_staging_cleaned(
 ) {
     // Guest directory setup, boundary check, digest command, digest fetch,
     // transfer and cleanup.
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
+    push_successes(fx, 6);
 
     let report = collector.run(&mockable::DefaultEnv);
     assert_eq!(report.paths.len(), 1);
 
-    let path = report.paths.first().expect("one path report");
+    let path = single_path(&report);
     let expected = if has_listing {
         CollectStatus::Collected
     } else {
@@ -76,14 +80,11 @@ fn assert_staging_cleaned(
 #[test]
 fn the_guest_directory_is_created_exclusively_and_removed_after_collection() {
     let fx = fixture(&["results"]);
-    fx.runner.push_success();
-    fx.runner.push_success();
+    push_successes(&fx, 2);
     fx.runner.push_exit_code(1);
-    fx.runner.push_success();
-    fx.runner.push_success();
+    push_successes(&fx, 2);
 
-    let collector =
-        Collector::new(&fx.syncer, &fx.networking, &fx.request).with_policy(fast_policy(1));
+    let collector = collector_for(&fx, fast_policy(1));
     let guest_directory = collector.guest_directory().to_owned();
     drop(collector.run(&mockable::DefaultEnv));
 
@@ -119,43 +120,32 @@ fn a_dropped_digest_connection_is_retried_and_reported() {
     fx.runner.push_success();
     fx.runner.push_success();
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(2))
-        .run(&mockable::DefaultEnv);
+    let report = collector_for(&fx, fast_policy(2)).run(&mockable::DefaultEnv);
 
-    let path = report.paths.first().expect("one path report");
-    assert_eq!(path.status, CollectStatus::Unverified);
-    assert!(
-        path.last_error
-            .as_deref()
-            .is_some_and(|reason| reason.contains("status 255")),
-        "the dropped-connection reason must be reported: {:?}",
-        path.last_error
+    let path = single_path(&report);
+    assert_path_outcome(
+        path,
+        &ExpectedOutcome {
+            status: CollectStatus::Unverified,
+            attempts: 1,
+            fragment: "status 255",
+        },
+        "the dropped-connection reason must be reported",
     );
-    assert_eq!(
-        fx.runner.invocations().len(),
+    assert_invocations(
+        &fx,
         6,
-        "setup, boundary check, two dropped digest connections, the transfer and cleanup: {:?}",
-        fx.runner.invocations()
+        "setup, boundary check, two dropped digest connections, the transfer and cleanup",
     );
 }
 
 #[test]
 fn the_digest_command_and_short_commands_have_independent_deadlines() {
     let fx = fixture(&["results"]);
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
+    push_successes(&fx, 6);
     let before = std::time::Instant::now();
 
-    drop(
-        Collector::new(&fx.syncer, &fx.networking, &fx.request)
-            .with_policy(fast_policy(1))
-            .run(&mockable::DefaultEnv),
-    );
+    drop(collector_for(&fx, fast_policy(1)).run(&mockable::DefaultEnv));
 
     let deadlines = fx.runner.deadlines();
     assert_eq!(
@@ -187,21 +177,16 @@ fn the_digest_command_and_short_commands_have_independent_deadlines() {
 #[test]
 fn a_custom_digest_timeout_sets_the_digest_deadline() {
     let fx = fixture(&["results"]);
-    for _ in 0..6 {
-        fx.runner.push_success();
-    }
+    push_successes(&fx, 6);
     let custom = std::time::Duration::from_secs(123);
     let before = std::time::Instant::now();
 
-    drop(
-        Collector::new(&fx.syncer, &fx.networking, &fx.request)
-            .with_policy(super::super::CollectionPolicy {
-                max_attempts: 1,
-                retry_delay: std::time::Duration::ZERO,
-                digest_timeout: custom,
-            })
-            .run(&mockable::DefaultEnv),
-    );
+    let policy = super::super::CollectionPolicy {
+        max_attempts: 1,
+        retry_delay: std::time::Duration::ZERO,
+        digest_timeout: custom,
+    };
+    drop(collector_for(&fx, policy).run(&mockable::DefaultEnv));
 
     let deadlines = fx.runner.deadlines();
     let digest = deadlines.get(2).expect("digest deadline");
@@ -225,24 +210,22 @@ fn a_digest_deadline_expiry_is_not_retried() {
     fx.runner.push_success();
     fx.runner.push_success();
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(3))
-        .run(&mockable::DefaultEnv);
+    let report = collector_for(&fx, fast_policy(3)).run(&mockable::DefaultEnv);
 
-    let path = report.paths.first().expect("one path report");
-    assert_eq!(path.status, CollectStatus::Unverified, "{path:?}");
-    assert!(
-        path.last_error
-            .as_deref()
-            .is_some_and(|reason| reason.contains("timed out")),
-        "deadline expiry must be reported as a digest timeout: {:?}",
-        path.last_error
+    let path = single_path(&report);
+    assert_path_outcome(
+        path,
+        &ExpectedOutcome {
+            status: CollectStatus::Unverified,
+            attempts: 1,
+            fragment: "timed out",
+        },
+        "deadline expiry must be reported as a digest timeout",
     );
-    assert_eq!(
-        fx.runner.invocations().len(),
+    assert_invocations(
+        &fx,
         5,
-        "setup, boundary check, one timed-out digest, transfer and cleanup: {:?}",
-        fx.runner.invocations()
+        "setup, boundary check, one timed-out digest, transfer and cleanup",
     );
 }
 
@@ -258,26 +241,26 @@ fn a_digest_boundary_rejection_fails_the_path_without_transfer() {
     );
     fx.runner.push_success();
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(1))
-        .run(&mockable::DefaultEnv);
+    let report = collector_for(&fx, fast_policy(1)).run(&mockable::DefaultEnv);
 
-    let path = report.paths.first().expect("one path report");
-    assert_eq!(path.status, CollectStatus::Failed);
-    assert_eq!(path.attempts, 0);
-    assert!(path.verification.is_none());
-    assert!(
-        path.last_error
-            .as_deref()
-            .is_some_and(|reason| reason.contains("symbolic link component")),
-        "the digest rejection must be reported: {:?}",
-        path.last_error
+    let path = single_path(&report);
+    assert_path_outcome(
+        path,
+        &ExpectedOutcome {
+            status: CollectStatus::Failed,
+            attempts: 0,
+            fragment: "symbolic link component",
+        },
+        "the digest rejection must be reported",
     );
-    assert_eq!(
-        fx.runner.invocations().len(),
+    assert!(
+        path.verification.is_none(),
+        "a rejected digest has no verification"
+    );
+    assert_invocations(
+        &fx,
         4,
-        "setup, boundary check, rejected digest and cleanup only: {:?}",
-        fx.runner.invocations()
+        "setup, boundary check, rejected digest and cleanup only",
     );
 }
 
@@ -292,27 +275,24 @@ fn a_symbolic_link_component_fails_the_path_without_digest_or_transfer() {
     );
     fx.runner.push_success();
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(1))
-        .run(&mockable::DefaultEnv);
+    let report = collector_for(&fx, fast_policy(1)).run(&mockable::DefaultEnv);
 
-    let path = report.paths.first().expect("one path report");
-    assert_eq!(path.status, CollectStatus::Failed);
-    assert_eq!(path.attempts, 0);
-    assert!(path.verification.is_none());
+    let path = single_path(&report);
+    assert_path_outcome(
+        path,
+        &ExpectedOutcome {
+            status: CollectStatus::Failed,
+            attempts: 0,
+            fragment: "symbolic link component",
+        },
+        "the symlink rejection must be reported",
+    );
     assert!(
-        path.last_error
-            .as_deref()
-            .is_some_and(|reason| reason.contains("symbolic link component")),
-        "the symlink rejection must be reported: {:?}",
-        path.last_error
+        path.verification.is_none(),
+        "a rejected path has no verification"
     );
     let invocations = fx.runner.invocations();
-    assert_eq!(
-        invocations.len(),
-        3,
-        "setup, boundary check and cleanup only: {invocations:?}"
-    );
+    assert_invocations(&fx, 3, "setup, boundary check and cleanup only");
     assert!(
         !invocations.iter().any(|invocation| {
             invocation.command_string().contains("sha256sum") || invocation.program == "rsync"
@@ -331,54 +311,53 @@ fn a_failed_boundary_check_is_retried_then_reported() {
     }
     fx.runner.push_success();
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(2))
-        .run(&mockable::DefaultEnv);
+    let report = collector_for(&fx, fast_policy(2)).run(&mockable::DefaultEnv);
 
-    let path = report.paths.first().expect("one path report");
-    assert_eq!(path.status, CollectStatus::Failed);
-    assert_eq!(path.attempts, 0);
-    assert!(path.verification.is_none());
+    let path = single_path(&report);
+    assert_path_outcome(
+        path,
+        &ExpectedOutcome {
+            status: CollectStatus::Failed,
+            attempts: 0,
+            fragment: "boundary check",
+        },
+        "the boundary-check failure must be reported",
+    );
     assert!(
-        path.last_error.as_deref().is_some_and(
-            |reason| reason.contains("boundary check") && reason.contains("status 255")
-        ),
-        "the boundary-check failure must be reported: {:?}",
+        path.last_error
+            .as_deref()
+            .is_some_and(|reason| reason.contains("status 255")),
+        "the failure status must be reported: {:?}",
         path.last_error
     );
-    assert_eq!(
-        fx.runner.invocations().len(),
-        4,
-        "setup, two boundary checks and cleanup: {:?}",
-        fx.runner.invocations()
+    assert!(
+        path.verification.is_none(),
+        "a failed check has no verification"
     );
+    assert_invocations(&fx, 4, "setup, two boundary checks and cleanup");
 }
 
 #[test]
 fn a_setup_failure_still_transfers_but_marks_verification_unavailable() {
     let fx = fixture(&["results"]);
     fx.runner.push_exit_code(1);
-    fx.runner.push_success();
-    fx.runner.push_success();
-    fx.runner.push_success();
+    push_successes(&fx, 3);
 
-    let report = Collector::new(&fx.syncer, &fx.networking, &fx.request)
-        .with_policy(fast_policy(1))
-        .run(&mockable::DefaultEnv);
+    let report = collector_for(&fx, fast_policy(1)).run(&mockable::DefaultEnv);
 
-    let path = report.paths.first().expect("one path report");
-    assert_eq!(path.status, CollectStatus::Unverified);
-    assert!(
-        path.last_error
-            .as_deref()
-            .is_some_and(|reason| reason.contains("guest digest directory")),
-        "the setup failure must be reported: {:?}",
-        path.last_error
+    let path = single_path(&report);
+    assert_path_outcome(
+        path,
+        &ExpectedOutcome {
+            status: CollectStatus::Unverified,
+            attempts: 1,
+            fragment: "guest digest directory",
+        },
+        "the setup failure must be reported",
     );
-    assert_eq!(
-        fx.runner.invocations().len(),
+    assert_invocations(
+        &fx,
         4,
-        "setup, boundary check, transfer and cleanup run; the digest step is skipped: {:?}",
-        fx.runner.invocations()
+        "setup, boundary check, transfer and cleanup run; the digest step is skipped",
     );
 }

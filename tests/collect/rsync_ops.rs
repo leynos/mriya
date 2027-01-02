@@ -195,28 +195,38 @@ fn reject_missing_declared(source_root: &Utf8Path, declared: &str) -> Option<Com
 
 /// Emulates the wrapper's cumulative prefix symlink checks for a declared path.
 fn reject_symlink_prefix(source_root: &Utf8Path, declared: Option<&str>) -> Option<CommandOutput> {
-    let path = declared?;
     let root =
         cap_std::fs_utf8::Dir::open_ambient_dir(source_root, cap_std::ambient_authority()).ok()?;
+    let prefix = first_symlink_prefix(&root, declared?)?;
+    Some(CommandOutput {
+        code: Some(42),
+        stderr: format!("mriya: symbolic link component: ./{prefix}"),
+        ..CommandOutput::default()
+    })
+}
+
+/// Returns the first cumulative prefix of `path` that is a symbolic link.
+///
+/// The walk stops at the first component that cannot be inspected, treating
+/// it as the absence the wrapper's own prefix check reports separately.
+fn first_symlink_prefix(root: &cap_std::fs_utf8::Dir, path: &str) -> Option<String> {
     let mut prefix = String::new();
     for component in path.split('/').filter(|part| !part.is_empty()) {
-        if !prefix.is_empty() {
-            prefix.push('/');
-        }
-        prefix.push_str(component);
-        match root.symlink_metadata(&prefix) {
-            Ok(metadata) if metadata.is_symlink() => {
-                return Some(CommandOutput {
-                    code: Some(42),
-                    stderr: format!("mriya: symbolic link component: ./{prefix}"),
-                    ..CommandOutput::default()
-                });
-            }
-            Ok(_) => {}
-            Err(_) => break,
+        push_component(&mut prefix, component);
+        let metadata = root.symlink_metadata(&prefix).ok()?;
+        if metadata.is_symlink() {
+            return Some(prefix);
         }
     }
     None
+}
+
+/// Appends one path component to `prefix`, separating components with `/`.
+fn push_component(prefix: &mut String, component: &str) {
+    if !prefix.is_empty() {
+        prefix.push('/');
+    }
+    prefix.push_str(component);
 }
 
 /// Consumes one scripted rsync failure for a declared-path call.

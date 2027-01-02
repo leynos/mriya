@@ -47,6 +47,70 @@ pub(crate) enum CacheReleaseError {
     },
 }
 
+/// The workspace root and optional captured identity for guarded commands.
+///
+/// Collection commands and reverse transfers anchor at the same root and
+/// verify the same identity, so grouping the two values keeps the builders
+/// from taking a growing list of string arguments.
+pub(crate) struct RootGuard<'a> {
+    /// Workspace root path the guard opens and anchors to.
+    root: &'a str,
+    /// Root identity captured by an earlier boundary check, when known.
+    identity: Option<&'a str>,
+}
+
+impl<'a> RootGuard<'a> {
+    /// Builds a guard for `root`, verifying `expected_identity` when present.
+    pub(crate) const fn new(root: &'a str, expected_identity: Option<&'a str>) -> Self {
+        Self {
+            root,
+            identity: expected_identity,
+        }
+    }
+
+    /// Returns the shell-escaped root assignment prefix.
+    fn root_assignment(&self) -> String {
+        let escaped_root = escape(self.root.into());
+        format!("root={escaped_root}; ")
+    }
+
+    /// Returns the identity check for the captured root identity, when known.
+    fn identity_check(&self) -> String {
+        self.identity.map_or_else(String::new, |identity| {
+            let escaped = escape(identity.into());
+            format!(
+                concat!(
+                    "expected_root_identity={escaped}; ",
+                    "actual_root_identity=$(stat -L -c '%d:%i' /proc/self/fd/9) || exit 1; ",
+                    "if [ \"$actual_root_identity\" != \"$expected_root_identity\" ]; then ",
+                    "printf 'mriya: workspace root changed: %s\\n' \"$root\" >&2; exit 42; fi; "
+                ),
+                escaped = escaped
+            )
+        })
+    }
+}
+
+/// A declared relative path selected by a collection transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DeclaredPath<'a>(&'a str);
+
+impl<'a> DeclaredPath<'a> {
+    /// Wraps the declared path text.
+    pub(crate) const fn new(path: &'a str) -> Self { Self(path) }
+
+    /// Returns the declared path text.
+    const fn as_str(self) -> &'a str { self.0 }
+}
+
+/// The declared path's split into normalized form and escaped shell operand.
+fn normalize_declared_path<'a>(path: &DeclaredPath<'a>) -> (&'a str, String) {
+    let trimmed = path.as_str().trim_end_matches('/');
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let escaped = escape(normalized.into()).into_owned();
+    (normalized, escaped)
+}
+
 /// Builds the shell command that flushes and unmounts the cache volume.
 ///
 /// The mount path is shell-escaped because it is interpolated into the remote
@@ -98,29 +162,6 @@ const WORKSPACE_ROOT_CHECKS: &str = concat!(
     "cd /proc/self/fd/9 || exit 1; "
 );
 
-/// Returns the shell check that verifies the opened root matches an earlier
-/// collection command's root identity.
-///
-/// The identity is `stat`'s `%d:%i` pair for the descriptor-anchored root. A
-/// replaced directory has a different identity even when the path resolves to
-/// a real directory, so this catches replacement between collection commands
-/// that the per-command symlink and `-ef` checks cannot see. Exit status 42 is
-/// the collection boundary sentinel.
-fn root_identity_check(expected_identity: Option<&str>) -> String {
-    expected_identity.map_or_else(String::new, |identity| {
-        let escaped = escape(identity.into());
-        format!(
-            concat!(
-                "expected_root_identity={escaped}; ",
-                "actual_root_identity=$(stat -L -c '%d:%i' /proc/self/fd/9) || exit 1; ",
-                "if [ \"$actual_root_identity\" != \"$expected_root_identity\" ]; then ",
-                "printf 'mriya: workspace root changed: %s\\n' \"$root\" >&2; exit 42; fi; "
-            ),
-            escaped = escaped
-        )
-    })
-}
-
 /// Builds the `--rsync-path` wrapper that anchors the remote sender at `root`.
 ///
 /// rsync appends its server arguments after the wrapper, so the wrapper reads
@@ -132,17 +173,16 @@ fn root_identity_check(expected_identity: Option<&str>) -> String {
 /// and declared path are shell-escaped, so a workspace path containing spaces
 /// or metacharacters is one literal operand.
 pub(crate) fn workspace_rsync_path(
-    root: &str,
-    expected_identity: Option<&str>,
-    declared_path: Option<&str>,
+    guard: &RootGuard<'_>,
+    declared_path: Option<DeclaredPath<'_>>,
 ) -> String {
-    let identity_check = root_identity_check(expected_identity);
+    let identity_check = guard.identity_check();
     let declared_check = declared_path.map_or_else(String::new, declared_path_check);
     let script = format!(
         "root=$1; shift; {WORKSPACE_ROOT_CHECKS}{identity_check}{declared_check}exec rsync \"$@\""
     );
     let escaped_script = escape(script.into());
-    let escaped_root = escape(root.into());
+    let escaped_root = escape(guard.root.into());
     format!("sh -c {escaped_script} mriya {escaped_root}")
 }
 
@@ -154,9 +194,8 @@ pub(crate) fn workspace_rsync_path(
 /// reports rsync's own `link_stat` failure text and status 23, preserving the
 /// transfer error callers already surface. The path is shell-escaped because
 /// it comes from the collection request.
-fn declared_path_check(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+fn declared_path_check(path: DeclaredPath<'_>) -> String {
+    let (normalized, escaped) = normalize_declared_path(&path);
     let mut check = String::new();
     let mut prefix = String::new();
     for component in normalized.split('/').filter(|part| !part.is_empty()) {
@@ -176,7 +215,6 @@ fn declared_path_check(path: &str) -> String {
         );
         check.push_str(&segment);
     }
-    let escaped = escape(normalized.into());
     let segment = format!(
         concat!(
             "declared_path={escaped}; ",
@@ -194,15 +232,14 @@ fn declared_path_check(path: &str) -> String {
 /// and verifies the supplied root identity when one was captured earlier.
 pub(crate) fn build_guarded_remote_command_with_identity(
     config: &SyncConfig,
-    root: &str,
-    expected_identity: Option<&str>,
+    guard: &RootGuard<'_>,
     remote_command: &str,
 ) -> String {
     let cache_preamble = cache_routing_preamble(config);
-    let escaped_root = escape(root.into());
-    let identity_check = root_identity_check(expected_identity);
+    let root_assignment = guard.root_assignment();
+    let identity_check = guard.identity_check();
     format!(
-        "{cache_preamble}root={escaped_root}; {WORKSPACE_ROOT_CHECKS}{identity_check}cd . || exit 1; {remote_command}"
+        "{cache_preamble}{root_assignment}{WORKSPACE_ROOT_CHECKS}{identity_check}cd . || exit 1; {remote_command}"
     )
 }
 

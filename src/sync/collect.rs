@@ -175,10 +175,10 @@ impl<R: CommandRunner> Syncer<R> {
         ensure_destination_available(local_destination)?;
         let workspace_root = collection_workspace_root(&self.config().remote_path);
         let declared_path = relative_path.strip_prefix("./").unwrap_or(relative_path);
+        let guard = super::remote_command::RootGuard::new(&workspace_root, context.root_identity);
         let remote_rsync_path = super::remote_command::workspace_rsync_path(
-            &workspace_root,
-            context.root_identity,
-            Some(declared_path),
+            &guard,
+            Some(super::remote_command::DeclaredPath::new(declared_path)),
         );
         let spec = TransferSpec {
             remote_operand: ".",
@@ -271,10 +271,10 @@ impl<R: CommandRunner> Syncer<R> {
         env: &E,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let workspace_root = collection_workspace_root(&self.config().remote_path);
+        let guard = super::remote_command::RootGuard::new(&workspace_root, call.root_identity);
         let wrapped = super::remote_command::build_guarded_remote_command_with_identity(
             self.config(),
-            &workspace_root,
-            call.root_identity,
+            &guard,
             call.command,
         );
         self.run_collection_raw_until_with_env(
@@ -314,7 +314,8 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<RemoteCommandOutput, SyncError> {
         let extra = collection_ssh_options();
         self.run_ssh(
-            &SshCall::with_extra_options(networking, call.command, Some(call.deadline), &extra),
+            &SshCall::with_extra_options(networking, call.command, Some(call.deadline), &extra)
+                .capture_only(),
             env,
         )
     }
@@ -332,7 +333,7 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<(), SyncError> {
         let escaped = escape_remote_glob(spec.remote_operand);
         let args = self.build_fetch_args(context, &escaped, spec)?;
-        let output = self.runner.run(&self.config().rsync_bin, &args)?;
+        let output = self.runner.run_captured(&self.config().rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
         }

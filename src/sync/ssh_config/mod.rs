@@ -173,12 +173,17 @@ fn platform_temp_dir() -> std::io::Result<Utf8PathBuf> {
 ///
 /// The tree is owner-only on Unix so another local user cannot read SSH
 /// configuration copies, while non-Unix targets keep the default builder.
+#[cfg(unix)]
 fn private_dir_builder() -> DirBuilder {
     let mut builder = DirBuilder::new();
-    #[cfg(unix)]
     builder.mode(0o700);
     builder
 }
+
+/// Builds the directory builder for the private configuration tree on
+/// platforms without Unix permission bits.
+#[cfg(not(unix))]
+fn private_dir_builder() -> DirBuilder { DirBuilder::new() }
 
 /// Builds the generated configuration contents.
 ///

@@ -6,14 +6,65 @@
 //! untouched, so a rewritten system configuration keeps every option,
 //! `Host`/`Match` block and comment exactly where it was.
 
+/// Leading whitespace before an `Include` keyword.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct Indent(String);
+
+impl Indent {
+    /// Wraps the run of spaces and tabs before the keyword.
+    fn new(text: &str) -> Self { Self(text.to_owned()) }
+
+    /// Returns the whitespace text.
+    pub(super) const fn as_str(&self) -> &str { self.0.as_str() }
+}
+
+/// End-of-line sequence of one configuration line.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum LineEnding {
+    /// Unix newline (`\n`).
+    #[default]
+    Unix,
+    /// Windows newline (`\r\n`).
+    Windows,
+    /// No terminating newline at end of file.
+    None,
+}
+
+impl LineEnding {
+    /// Returns the exact characters this ending contributes to a line.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unix => "\n",
+            Self::Windows => "\r\n",
+            Self::None => "",
+        }
+    }
+}
+
+/// One argument of an `Include` directive with OpenSSH quoting removed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct DirectiveArgument(String);
+
+impl DirectiveArgument {
+    /// Wraps one unquoted argument text.
+    const fn new(text: String) -> Self { Self(text) }
+
+    /// Builds an argument from already-unquoted text, such as a rewritten
+    /// include path.
+    pub(super) const fn from_text(text: String) -> Self { Self(text) }
+
+    /// Returns the argument text.
+    pub(super) const fn as_str(&self) -> &str { self.0.as_str() }
+}
+
 /// A parsed `Include` directive from one configuration line.
 pub(super) struct IncludeLine {
     /// Leading whitespace before the keyword.
-    pub(super) indent: String,
+    pub(super) indent: Indent,
     /// End-of-line sequence (`\n`, `\r\n`, or empty at end of file).
-    pub(super) ending: String,
+    pub(super) ending: LineEnding,
     /// Arguments after `Include`, with OpenSSH quoting removed.
-    pub(super) arguments: Vec<String>,
+    pub(super) arguments: Vec<DirectiveArgument>,
 }
 
 /// Parses one complete line, returning its `Include` arguments when the line
@@ -25,7 +76,7 @@ pub(super) struct IncludeLine {
 pub(super) fn parse_include(line: &str) -> Option<IncludeLine> {
     let (content, ending) = split_ending(line);
     let (indent_len, remainder) = leading_whitespace(content);
-    let indent = content.get(..indent_len)?.to_owned();
+    let indent = Indent::new(content.get(..indent_len)?);
     let trimmed = remainder.trim_end_matches([' ', '\t', '\r']);
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
@@ -40,29 +91,35 @@ pub(super) fn parse_include(line: &str) -> Option<IncludeLine> {
     }
     Some(IncludeLine {
         indent,
-        ending: ending.to_owned(),
+        ending,
         arguments,
     })
 }
 
 /// Renders an `Include` directive with every argument quoted for OpenSSH.
-pub(super) fn render_include(indent: &str, ending: &str, arguments: &[String]) -> String {
-    let mut line = format!("{indent}Include");
+pub(super) fn render_include(
+    indent: &Indent,
+    ending: LineEnding,
+    arguments: &[DirectiveArgument],
+) -> String {
+    let mut line = format!("{}Include", indent.as_str());
     for argument in arguments {
         line.push(' ');
         line.push_str(&quote_argument(argument));
     }
-    line.push_str(ending);
+    line.push_str(ending.as_str());
     line
 }
 
 /// Splits a line into content and line ending.
-fn split_ending(line: &str) -> (&str, &str) {
+fn split_ending(line: &str) -> (&str, LineEnding) {
     if let Some(content) = line.strip_suffix("\r\n") {
-        return (content, "\r\n");
+        return (content, LineEnding::Windows);
     }
     line.strip_suffix('\n')
-        .map_or((line, ""), |content| (content, "\n"))
+        .map_or((line, LineEnding::None), |content| {
+            (content, LineEnding::Unix)
+        })
 }
 
 /// Returns the byte length and remainder after leading spaces and tabs.
@@ -104,7 +161,7 @@ fn split_keyword(line: &str) -> Option<(String, &str)> {
 ///
 /// Returns `None` when a quote is left open, matching OpenSSH's rejection of
 /// an invalid line.
-fn argv_split(text: &str) -> Option<Vec<String>> {
+fn argv_split(text: &str) -> Option<Vec<DirectiveArgument>> {
     let chars: Vec<char> = text.chars().collect();
     let mut arguments = Vec::new();
     let mut index = 0;
@@ -118,7 +175,7 @@ fn argv_split(text: &str) -> Option<Vec<String>> {
             break;
         }
         let (argument, next) = split_argument(&chars, index)?;
-        arguments.push(argument);
+        arguments.push(DirectiveArgument::new(argument));
         index = next;
     }
     Some(arguments)
@@ -207,10 +264,11 @@ const fn is_escapable(value: char, unquoted: bool) -> bool {
 }
 
 /// Quotes one argument so OpenSSH's `argv_split` reads it back verbatim.
-fn quote_argument(argument: &str) -> String {
-    let mut quoted = String::with_capacity(argument.len() + 2);
+fn quote_argument(argument: &DirectiveArgument) -> String {
+    let text = argument.as_str();
+    let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('"');
-    for ch in argument.chars() {
+    for ch in text.chars() {
         if matches!(ch, '\\' | '"') {
             quoted.push('\\');
         }
@@ -224,14 +282,30 @@ fn quote_argument(argument: &str) -> String {
 mod tests {
     //! Unit tests for the directive parser.
 
-    use super::{parse_include, render_include};
+    use super::{DirectiveArgument, Indent, LineEnding, parse_include, render_include};
+
+    /// Parses a test line, panicking with `line` when it is not an include.
+    fn parsed(line: &str) -> super::IncludeLine {
+        parse_include(line).expect("the line is an include")
+    }
 
     #[test]
     fn parses_case_insensitive_include_with_quoted_arguments() {
-        let parsed = parse_include("  Include \"conf.d/*.conf\" 'a b'\n").expect("include");
-        assert_eq!(parsed.indent, "  ");
-        assert_eq!(parsed.arguments, vec!["conf.d/*.conf", "a b"]);
-        assert_eq!(parsed.ending, "\n");
+        let include = parsed("  Include \"conf.d/*.conf\" 'a b'\n");
+        assert_eq!(include.indent.as_str(), "  ");
+        let arguments: Vec<&str> = include
+            .arguments
+            .iter()
+            .map(DirectiveArgument::as_str)
+            .collect();
+        assert_eq!(arguments, vec!["conf.d/*.conf", "a b"]);
+        assert_eq!(include.ending, LineEnding::Unix);
+    }
+
+    #[test]
+    fn parses_crlf_and_unterminated_line_endings() {
+        assert_eq!(parsed("Include a.conf\r\n").ending, LineEnding::Windows);
+        assert_eq!(parsed("Include a.conf").ending, LineEnding::None);
     }
 
     #[test]
@@ -242,13 +316,12 @@ mod tests {
 
     #[test]
     fn rendered_arguments_round_trip_through_the_parser() {
-        let arguments = vec![
-            String::from("a b"),
-            String::from("q\"uote"),
-            String::from("#hash"),
-        ];
-        let rendered = render_include("", "\n", &arguments);
-        let parsed = parse_include(&rendered).expect("rendered line parses");
-        assert_eq!(parsed.arguments, arguments);
+        let arguments = vec![argument("a b"), argument("q\"uote"), argument("#hash")];
+        let rendered = render_include(&Indent::default(), LineEnding::Unix, &arguments);
+        let include = parsed(&rendered);
+        assert_eq!(include.arguments, arguments);
     }
+
+    /// Builds one test argument.
+    fn argument(text: &str) -> DirectiveArgument { DirectiveArgument::new(text.to_owned()) }
 }

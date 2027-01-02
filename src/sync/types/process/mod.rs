@@ -90,13 +90,18 @@ impl CommandRunner for ProcessCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(StreamingRequest {
-            program,
-            args,
-            deadline: Some(deadline),
-            scope: None,
-            capture_limit: DEFAULT_CAPTURE_LIMIT,
-        })
+        run_streaming(bounded_request(program, args, deadline, true))
+    }
+
+    /// A bounded capture-only call uses the same process-group machinery but
+    /// discards output instead of forwarding it to this process's streams.
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming(bounded_request(program, args, deadline, false))
     }
 }
 
@@ -113,6 +118,25 @@ pub(super) struct StreamingRequest<'a> {
     pub(super) scope: Option<u64>,
     /// Maximum bytes retained for each captured stream.
     pub(super) capture_limit: usize,
+    /// Whether each chunk is forwarded to this process's matching stream.
+    pub(super) forward: bool,
+}
+
+/// Builds a bounded streaming request with no cancellation scope.
+const fn bounded_request<'a>(
+    program: &'a str,
+    args: &'a [OsString],
+    deadline: Instant,
+    forward: bool,
+) -> StreamingRequest<'a> {
+    StreamingRequest {
+        program,
+        args,
+        deadline: Some(deadline),
+        scope: None,
+        capture_limit: DEFAULT_CAPTURE_LIMIT,
+        forward,
+    }
 }
 
 /// Runs a child, forwarding its streams, and waits for it.
@@ -140,6 +164,7 @@ fn run_streaming_with_stop(
         deadline,
         scope,
         capture_limit,
+        forward,
     } = request;
     ensure_before_deadline(program, deadline)?;
     let mut command = Command::new(program);
@@ -154,19 +179,15 @@ fn run_streaming_with_stop(
     let stdout_handle = child.stdout.take().map(|stdout| {
         forward_stream(
             stdout,
-            ProcessStream { is_stderr: false },
+            stream_writer(forward, false),
             program,
             capture_limit,
         )
     });
-    let stderr_handle = child.stderr.take().map(|stderr| {
-        forward_stream(
-            stderr,
-            ProcessStream { is_stderr: true },
-            program,
-            capture_limit,
-        )
-    });
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|stderr| forward_stream(stderr, stream_writer(forward, true), program, capture_limit));
 
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
@@ -203,6 +224,16 @@ fn run_streaming_with_stop(
         },
         cancelled_stop_note,
     )
+}
+
+/// Returns the writer that forwards one child stream, or discards it in
+/// capture-only mode.
+fn stream_writer(forward: bool, is_stderr: bool) -> Box<dyn std::io::Write + Send + 'static> {
+    if forward {
+        Box::new(ProcessStream { is_stderr })
+    } else {
+        Box::new(std::io::sink())
+    }
 }
 
 /// The two forwarder handles a streaming child produced.

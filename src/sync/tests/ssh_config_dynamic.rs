@@ -17,6 +17,7 @@ use super::ssh_config_support::{
     generated_for,
     generated_for_env,
     option_value,
+    ssh_effective_config_for_host,
     ssh_effective_config_from_args,
     ssh_effective_config_with_env,
     user_config_path,
@@ -146,6 +147,82 @@ fn nested_relative_include_reached_through_a_host_token_keeps_the_system_base() 
         option_value(&rendered, "serveraliveinterval").as_deref() == Some("64"),
         format!(
             "the nested system include reached through %h must keep the system base: {rendered}"
+        ),
+    )
+}
+
+/// A file copied once by an inactive static include is still materialized when
+/// a later active token-bearing include selects the same file.
+#[rstest]
+fn a_previously_copied_include_is_materialized_for_a_later_token_bearing_include()
+-> Result<(), String> {
+    let user = FakeHome::with_user_config("Host *\n  IdentitiesOnly yes\n")?;
+    let system = FakeSystem::empty()?;
+    system.write(
+        "ssh_config",
+        concat!(
+            "Host other.invalid\n",
+            "  Include ssh_config.d/target.conf\n",
+            "Host *\n",
+            "  Include ssh_config.d/%h.conf\n",
+            "ServerAliveInterval 15\n",
+        ),
+    )?;
+    system.write("ssh_config.d/target.conf", "ServerAliveInterval 69\n")?;
+    let generated = generated_for(&system, Some(&user_config_path(&user)))?;
+    let args = vec![
+        std::ffi::OsString::from("-F"),
+        std::ffi::OsString::from(generated.path().as_str()),
+    ];
+
+    let rendered = ssh_effective_config_for_host(&args, "target")?;
+
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("69"),
+        format!(
+            "the active token-bearing include must load the previously copied file: {rendered}"
+        ),
+    )
+}
+
+/// An absolute token-bearing include outside the system base keeps system
+/// include semantics for its nested relative includes.
+#[rstest]
+fn absolute_token_bearing_include_keeps_system_semantics_for_nested_includes() -> Result<(), String>
+{
+    let user = FakeHome::with_user_config("Host *\n  IdentitiesOnly yes\n")?;
+    let user_dir = Dir::open_ambient_dir(&user.path, ambient_authority())
+        .map_err(|error| format!("opening fake home: {error}"))?;
+    user_dir
+        .write(".ssh/nested.conf", "ServerAliveInterval 99\n")
+        .map_err(|error| format!("writing decoy user nested config: {error}"))?;
+    let system = FakeSystem::empty()?;
+    system.write("nested.conf", "ServerAliveInterval 64\n")?;
+    let external = tempfile::TempDir::new()
+        .map_err(|error| format!("creating the external include tree: {error}"))?;
+    let external_root = Utf8PathBuf::from_path_buf(external.path().to_path_buf())
+        .map_err(|path| format!("external tree is not UTF-8: {}", path.display()))?;
+    let external_dir = Dir::open_ambient_dir(&external_root, ambient_authority())
+        .map_err(|error| format!("opening the external tree: {error}"))?;
+    external_dir
+        .write("target.conf", "Include nested.conf\n")
+        .map_err(|error| format!("writing external include: {error}"))?;
+    system.write(
+        "ssh_config",
+        &format!("Include {external_root}/%h.conf\nServerAliveInterval 15\n"),
+    )?;
+    let generated = generated_for(&system, Some(&user_config_path(&user)))?;
+    let args = vec![
+        std::ffi::OsString::from("-F"),
+        std::ffi::OsString::from(generated.path().as_str()),
+    ];
+
+    let rendered = ssh_effective_config_for_host(&args, "target")?;
+
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("64"),
+        format!(
+            "the nested include from the external token-bearing include must use system semantics: {rendered}"
         ),
     )
 }
