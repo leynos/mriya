@@ -119,24 +119,54 @@ fn ssh_option_strings(cfg: SyncConfig) -> Result<Vec<String>, SyncError> {
         .collect())
 }
 
-/// Emits the opt-out flag only when strict host-key checking is disabled.
+/// A boolean SSH option that `common_ssh_options` toggles by configuration.
+#[derive(Clone, Copy, Debug)]
+enum SshOptionToggle {
+    /// `StrictHostKeyChecking=no` follows `ssh_strict_host_key_checking`.
+    StrictHostKeyChecking,
+    /// `IdentitiesOnly=yes` follows `ssh_identities_only`.
+    IdentitiesOnly,
+}
+
+impl SshOptionToggle {
+    /// Applies `enabled` to the matching configuration field.
+    fn apply(self, cfg: &mut SyncConfig, enabled: bool) {
+        match self {
+            Self::StrictHostKeyChecking => cfg.ssh_strict_host_key_checking = enabled,
+            Self::IdentitiesOnly => cfg.ssh_identities_only = enabled,
+        }
+    }
+
+    /// Returns the option name emitted when the toggle is enabled.
+    fn option(self) -> &'static str {
+        match self {
+            Self::StrictHostKeyChecking => "StrictHostKeyChecking=no",
+            Self::IdentitiesOnly => "IdentitiesOnly=yes",
+        }
+    }
+}
+
+/// Emits each toggled option only when its setting is enabled, so the default
+/// argument list is unchanged.
 #[rstest]
-#[case(false, true)]
-#[case(true, false)]
-fn common_ssh_options_toggles_strict_host_key_checking(
+#[case::strict_host_key_checking(SshOptionToggle::StrictHostKeyChecking, false, true)]
+#[case::strict_host_key_checking_on(SshOptionToggle::StrictHostKeyChecking, true, false)]
+#[case::identities_only(SshOptionToggle::IdentitiesOnly, false, false)]
+#[case::identities_only_on(SshOptionToggle::IdentitiesOnly, true, true)]
+fn common_ssh_options_toggles_flags(
     base_config: SyncConfig,
-    #[case] strict: bool,
+    #[case] toggle: SshOptionToggle,
+    #[case] enabled: bool,
     #[case] expect_flag: bool,
 ) {
-    let cfg = SyncConfig {
-        ssh_strict_host_key_checking: strict,
-        ..base_config
-    };
+    let mut cfg = base_config;
+    toggle.apply(&mut cfg, enabled);
     let args = ssh_option_strings(cfg).expect("config should validate");
     assert_eq!(
-        args.contains(&String::from("StrictHostKeyChecking=no")),
+        args.contains(&String::from(toggle.option())),
         expect_flag,
-        "strict={strict} produced unexpected options: {args:?}"
+        "{}={enabled} produced unexpected options: {args:?}",
+        toggle.option()
     );
 }
 
@@ -172,5 +202,76 @@ fn common_ssh_options_omits_blank_known_hosts_file(
             .iter()
             .any(|arg| arg.starts_with("UserKnownHostsFile=")),
         "blank known-hosts path must not emit an option: {args:?}"
+    );
+}
+
+/// Emits `IdentitiesOnly=yes` only when the setting is enabled, so the default
+/// argument list is unchanged.
+#[rstest]
+#[case(false, false)]
+#[case(true, true)]
+fn common_ssh_options_toggles_identities_only(
+    base_config: SyncConfig,
+    #[case] identities_only: bool,
+    #[case] expect_flag: bool,
+) {
+    let cfg = SyncConfig {
+        ssh_identities_only: identities_only,
+        ..base_config
+    };
+    let args = ssh_option_strings(cfg).expect("config should validate");
+    assert_eq!(
+        args.contains(&String::from("IdentitiesOnly=yes")),
+        expect_flag,
+        "identities_only={identities_only} produced unexpected options: {args:?}"
+    );
+}
+
+/// The syncer exposes the configured access mode for the orchestrators.
+#[rstest]
+fn syncer_reports_the_configured_ssh_access_mode(base_config: SyncConfig) {
+    let syncer = Syncer::new(
+        SyncConfig {
+            ssh_access: SshAccessSetting::External,
+            ..base_config
+        },
+        ScriptedRunner::new(),
+    )
+    .expect("config should validate");
+
+    assert_eq!(
+        syncer.ssh_access(),
+        crate::ssh_access::SshAccessMode::External
+    );
+}
+
+/// The rsync remote shell carries the identities-only flag when enabled, with
+/// the generated key path still delivered as one token.
+#[rstest]
+fn rsync_remote_shell_includes_identities_only_for_an_ephemeral_key(base_config: SyncConfig) {
+    let cfg = SyncConfig {
+        ssh_identity_file: Some(String::from("/tmp/mriya key/id_ed25519")),
+        ssh_identities_only: true,
+        ..base_config
+    };
+    let syncer = Syncer::new(cfg, ScriptedRunner::new()).expect("config should validate");
+    let env = crate::test_helpers::mock_env(&[("HOME", "/home/tester")]);
+
+    let shell = syncer
+        .build_remote_shell(22, &env)
+        .expect("the injected HOME is decodable");
+    let decoded = decode_remote_shell(&shell).expect("the remote shell should parse");
+
+    assert!(
+        decoded
+            .windows(2)
+            .any(|pair| pair.iter().eq(["-o", "IdentitiesOnly=yes"])),
+        "the remote shell should pass IdentitiesOnly=yes: {decoded:?}"
+    );
+    assert!(
+        decoded
+            .windows(2)
+            .any(|pair| pair.iter().eq(["-i", "/tmp/mriya key/id_ed25519"])),
+        "the identity path with a space must stay one token: {decoded:?}"
     );
 }

@@ -2,100 +2,29 @@
 //!
 //! The documentation style guide requires every tested fence to carry a stable
 //! `tested-example` identifier and to be exercised from the shipped text. This
-//! module is the loader for the user guide: it extracts each marked fence,
-//! rejects a duplicate or unterminated one, and exercises the examples instead
-//! of trusting copied fixtures.
+//! module is the loader for the user guide: it extracts each marked fence and
+//! exercises the examples instead of trusting copied fixtures.
 
-use std::collections::BTreeSet;
+use std::{
+    io::Write as _,
+    process::{Command, Stdio},
+};
 
 use anyhow::{Context as _, bail, ensure};
 use mriya::{InitConfig, ScalewayConfig, sync::SyncConfig};
 use ortho_config::MergeComposer;
 
+#[path = "common/marked_example.rs"]
+mod marked_example;
+
+use marked_example::{marked_example, marked_examples};
+
 /// The user guide as shipped.
 const USER_GUIDE: &str = include_str!("../docs/users-guide.md");
 
-/// One fenced example preceded by a `tested-example` marker.
-struct Example {
-    /// Stable identifier from the marker comment.
-    identifier: String,
-    /// Language tag after the opening fence.
-    language: String,
-    /// Fence contents, one line per element.
-    body: String,
-}
-
-/// Returns the identifier when `line` is a tested-example marker.
-fn marker_identifier(line: &str) -> Option<&str> {
-    line.strip_prefix("<!-- tested-example: ")
-        .and_then(|rest| rest.strip_suffix(" -->"))
-}
-
-/// Reads the opening fence, skipping the blank line Markdown requires.
-fn opening_fence<'a, I>(lines: &mut I, identifier: &str) -> anyhow::Result<&'a str>
-where
-    I: Iterator<Item = &'a str>,
-{
-    loop {
-        let candidate = lines
-            .next()
-            .with_context(|| format!("marker {identifier} should be followed by a fence"))?;
-        if !candidate.trim().is_empty() {
-            return Ok(candidate);
-        }
-    }
-}
-
-/// Reads a fenced body until the closing fence.
-fn fenced_body<'a, I>(lines: &mut I, identifier: &str) -> anyhow::Result<String>
-where
-    I: Iterator<Item = &'a str>,
-{
-    let mut body = String::new();
-    for content in lines {
-        if content == "```" {
-            return Ok(body);
-        }
-        body.push_str(content);
-        body.push('\n');
-    }
-    bail!("unterminated fence for {identifier}")
-}
-
-/// Extracts every marked fence, rejecting duplicates and unterminated fences.
-fn marked_examples(markdown: &str) -> anyhow::Result<Vec<Example>> {
-    let mut examples = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut lines = markdown.lines();
-    while let Some(line) = lines.next() {
-        let Some(identifier) = marker_identifier(line) else {
-            continue;
-        };
-        ensure!(
-            seen.insert(identifier.to_owned()),
-            "duplicate tested-example identifier {identifier}"
-        );
-        let fence = opening_fence(&mut lines, identifier)?;
-        let language = fence.strip_prefix("```").with_context(|| {
-            format!("marker {identifier} should be followed by a fence, got {fence:?}")
-        })?;
-        let body = fenced_body(&mut lines, identifier)?;
-        examples.push(Example {
-            identifier: identifier.to_owned(),
-            language: language.to_owned(),
-            body,
-        });
-    }
-    Ok(examples)
-}
-
-/// Finds one marked example by identifier.
-fn example<'a>(examples: &'a [Example], identifier: &str) -> anyhow::Result<&'a Example> {
-    examples
-        .iter()
-        .find(|candidate| candidate.identifier == identifier)
-        .with_context(|| format!("missing tested-example {identifier}"))
-}
+/// Placeholder public key used by the documented shell example.
+const EXAMPLE_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyMaterial mriya-ephemeral-1234";
 
 /// The documented sync defaults, so a one-key fragment can be merged.
 ///
@@ -115,6 +44,8 @@ fn sync_defaults() -> serde_json::Value {
         "volume_mount_path": mriya::sync::DEFAULT_VOLUME_MOUNT_PATH,
         "route_build_caches": true,
         "create_cache_directories": true,
+        "ssh_access": "project-key",
+        "ssh_identities_only": false,
     })
 }
 
@@ -139,13 +70,14 @@ fn blank_secret_key_config() -> ScalewayConfig {
 
 #[test]
 fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
-    let examples = marked_examples(USER_GUIDE)?;
+    let examples = marked_examples(USER_GUIDE).map_err(anyhow::Error::msg)?;
     ensure!(
         !examples.is_empty(),
         "the guide should carry marked examples"
     );
 
-    let missing = example(&examples, "users-config-missing-field")?;
+    let missing =
+        marked_example(USER_GUIDE, "users-config-missing-field").map_err(anyhow::Error::msg)?;
     ensure!(
         missing.language == "text",
         "the missing-field example should be text, got {:?}",
@@ -161,7 +93,7 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
         err.to_string().trim()
     );
 
-    let size = example(&examples, "users-init-volume-size")?;
+    let size = marked_example(USER_GUIDE, "users-init-volume-size").map_err(anyhow::Error::msg)?;
     ensure!(
         size.language == "toml",
         "the volume-size example should be TOML, got {:?}",
@@ -179,7 +111,8 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
         "the documented size should validate"
     );
 
-    let known_hosts = example(&examples, "ssh-known-hosts-quoted-path")?;
+    let known_hosts =
+        marked_example(USER_GUIDE, "ssh-known-hosts-quoted-path").map_err(anyhow::Error::msg)?;
     ensure!(
         known_hosts.language == "toml",
         "the known-hosts example should be TOML, got {:?}",
@@ -196,6 +129,44 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
         sync.ssh_known_hosts_file == "\"/home/me/known hosts/mriya_known_hosts\"",
         "the example should keep the inner quotes OpenSSH needs, got {:?}",
         sync.ssh_known_hosts_file
+    );
+    Ok(())
+}
+
+/// The documented key-installation shell script matches the renderer for the
+/// placeholder key and recommended `root` user, and parses as POSIX shell.
+#[test]
+fn the_documented_key_script_matches_the_renderer_and_parses() -> anyhow::Result<()> {
+    let example =
+        marked_example(USER_GUIDE, "ssh-key-script-example").map_err(anyhow::Error::msg)?;
+    ensure!(
+        example.language == "sh",
+        "the key-script example should be shell, got {:?}",
+        example.language
+    );
+    let rendered = mriya::ssh_access::render_install_script(
+        EXAMPLE_KEY,
+        &mriya::ssh_access::KeyAccounts::for_user("root"),
+    );
+    ensure!(
+        example.body == rendered,
+        "the documented script must match the renderer output"
+    );
+
+    let mut child = Command::new("sh")
+        .arg("-n")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("sh should start")?;
+    let mut stdin = child.stdin.take().context("sh stdin should be piped")?;
+    stdin.write_all(example.body.as_bytes())?;
+    drop(stdin);
+    let output = child.wait_with_output().context("sh -n should finish")?;
+    ensure!(
+        output.status.success(),
+        "sh -n rejected the documented script: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
     Ok(())
 }

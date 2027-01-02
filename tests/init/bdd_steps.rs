@@ -27,6 +27,7 @@ use super::{
         InitTestError,
     },
 };
+use crate::ssh_access_support::access_env;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StepError {
@@ -180,6 +181,20 @@ fn short_ssh_readiness_policy(
     Ok(Ok(init_context))
 }
 
+#[given("SSH authentication is refused with a publickey denial")]
+fn ssh_authentication_publickey_denied(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    const FAILURES: u32 = 64;
+    for _ in 0..FAILURES {
+        init_context
+            .runner
+            .push_front_output(Some(255), "", "Permission denied (publickey).\n");
+    }
+    Ok(Ok(init_context))
+}
+
 #[given("SSH authentication always fails")]
 fn ssh_authentication_always_fails(
     init_context_result: InitContextResult,
@@ -196,8 +211,29 @@ fn ssh_authentication_always_fails(
 
 #[when("I prepare the cache volume")]
 fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextResult, StepError> {
-    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let init_context = init_context_result?;
+    let syncer = Syncer::new(
+        init_context.sync_config.clone(),
+        init_context.runner.clone(),
+    )
+    .map_err(InitTestError::from)
+    .map_err(StepError::from)?;
+    execute_init(init_context, syncer, false)
+}
+
+/// Runs the init orchestrator over `init_context` with `syncer` and records the
+/// outcome on the returned context.
+///
+/// Shared by the ordinary preparation step and the prepared-SSH-access step,
+/// so both paths assert against the same failure mapping and context shape.
+/// `ssh_access_checked` marks a caller whose gated preparation already queried
+/// the project key status, so the orchestrator does not repeat the query.
+pub(super) fn execute_init(
+    init_context: InitContext,
+    syncer: Syncer<mriya::test_support::ScriptedRunner>,
+    ssh_access_checked: bool,
+) -> Result<InitContextResult, StepError> {
+    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let InitContext {
         backend,
         runner,
@@ -205,15 +241,22 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         request,
         config_store,
         access_readiness,
+        key_generation_fails,
+        ephemeral_key_path,
+        identity_home,
+        identity_home_tmp,
+        workspace,
+        workspace_tmp,
         ..
     } = init_context;
 
-    let syncer = Syncer::new(sync_config.clone(), runner.clone())
-        .map_err(InitTestError::from)
-        .map_err(StepError::from)?;
-    let mut orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone());
+    let mut orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone())
+        .with_env(access_env(&identity_home));
     if let Some(readiness) = access_readiness {
         orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
+    }
+    if ssh_access_checked {
+        orchestrator = orchestrator.with_ssh_access_checked();
     }
 
     let request_clone = request.clone();
@@ -231,7 +274,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         Ok(_) => InitResult::Success,
         Err(err) => InitResult::Failure(InitFailure {
             kind: map_failure_kind(&err),
-            message: err.to_string(),
+            message: mriya::presentation::init::render_init_error(&err),
         }),
     };
 
@@ -242,15 +285,22 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         request,
         config_store,
         access_readiness,
+        key_generation_fails,
+        ephemeral_key_path,
+        identity_home,
+        identity_home_tmp,
+        workspace,
+        workspace_tmp,
         outcome: Some(outcome),
     }))
 }
 
-const fn map_failure_kind(
+pub(super) const fn map_failure_kind(
     err: &InitError<super::test_doubles::ScriptedVolumeBackendError>,
 ) -> InitFailureKind {
     match err.kind() {
         InitErrorKind::Config => InitFailureKind::Config,
+        InitErrorKind::SshAccess => InitFailureKind::SshAccess,
         InitErrorKind::Volume => InitFailureKind::Volume,
         InitErrorKind::Provision => InitFailureKind::Provision,
         InitErrorKind::Wait => InitFailureKind::Wait,

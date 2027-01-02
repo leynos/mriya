@@ -13,6 +13,8 @@ use mriya::{
     RemoteCommandOutput,
     RunError,
     RunWarning,
+    SshAccessError,
+    SshAccessRefusal,
     presentation::run::render_run_error,
     sync::SyncError,
 };
@@ -44,6 +46,12 @@ fn readiness_cases() -> Vec<(RunError<StubError>, &'static str)> {
     );
 
     vec![
+        (
+            RunError::SshAccess {
+                error: SshAccessError::Refused(SshAccessRefusal::NoProjectKeys),
+            },
+            "no project SSH key is registered",
+        ),
         (
             RunError::Provision(StubError::Stub),
             "failed to create instance",

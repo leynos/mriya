@@ -8,7 +8,7 @@ use std::fmt::{self, Write as _};
 
 use crate::{
     ownership::JournalRef,
-    presentation::cleanup::render_cleanup_failure,
+    presentation::{cleanup::render_cleanup_failure, ssh_access::render_ssh_access_error},
     run::{ObservedRun, RunCancellation, RunCleanupFailure, RunError, RunWarning},
     sync::RemoteCommandOutput,
 };
@@ -129,6 +129,7 @@ where
             status = teardown_status_note(completed.as_deref()),
             notes = teardown_warnings_note(warnings),
         ),
+        RunError::SshAccess { error: cause } => render_ssh_access_error(cause),
         other => other.to_string(),
     }
 }

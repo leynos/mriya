@@ -172,3 +172,119 @@ fn remote_destination_builds_expected_values(
     assert_eq!(port, 2222);
     assert_eq!(path, Utf8PathBuf::from("/dst"));
 }
+
+/// Loads `SyncConfig` from an injected environment, isolated from the
+/// process environment and the checkout's own configuration files.
+fn load_sync_from_vars(vars: &[(&str, &str)]) -> Result<SyncConfig, String> {
+    use std::sync::Arc;
+
+    use ortho_config::{MapEnv, OrthoConfig as _, SharedEnvSource, SharedScanEnvSource};
+
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let home = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf())
+        .expect("temp path should be utf8");
+    let mut env = MapEnv::new()
+        .with_current_dir(&home)
+        .with_var("HOME", home.as_str())
+        .with_var("XDG_CONFIG_HOME", home.as_str())
+        .with_var("XDG_CONFIG_DIRS", home.as_str())
+        .with_var("MRIYA_CONFIG_PATH", "");
+    for (key, value) in vars {
+        env = env.with_var(*key, *value);
+    }
+    let shared = Arc::new(env);
+    let discovery: SharedEnvSource = shared.clone();
+    let merge: SharedScanEnvSource = shared;
+    SyncConfig::load_from_iter_with_sources(["mriya"], discovery, merge)
+        .map_err(|err| err.to_string())
+}
+
+/// Each documented mode loads through the real environment route.
+#[rstest]
+#[case::default("project-key", SshAccessSetting::ProjectKey)]
+#[case::ephemeral("ephemeral", SshAccessSetting::Ephemeral)]
+#[case::external("external", SshAccessSetting::External)]
+fn ssh_access_mode_loads_from_the_environment(
+    #[case] raw: &str,
+    #[case] expected: SshAccessSetting,
+) {
+    let config = load_sync_from_vars(&[("MRIYA_SYNC_SSH_ACCESS", raw)])
+        .expect("a documented mode should load");
+
+    assert_eq!(config.ssh_access, expected);
+    assert_eq!(config.ssh_access.as_str(), raw);
+}
+
+/// An unset mode defaults to `project-key`, and identities-only stays false.
+#[test]
+fn ssh_access_defaults_to_project_key_and_identities_only_off() {
+    let config = load_sync_from_vars(&[]).expect("defaults should load");
+
+    assert_eq!(config.ssh_access, SshAccessSetting::ProjectKey);
+    assert!(!config.ssh_identities_only);
+}
+
+/// The identities-only flag loads through the real environment route.
+#[test]
+fn ssh_identities_only_loads_from_the_environment() {
+    let config = load_sync_from_vars(&[("MRIYA_SYNC_SSH_IDENTITIES_ONLY", "true")])
+        .expect("the flag should load");
+
+    assert!(config.ssh_identities_only);
+}
+
+/// An unknown mode value is rejected by the loader rather than defaulted.
+#[test]
+fn an_invalid_ssh_access_mode_is_rejected() {
+    let error = load_sync_from_vars(&[("MRIYA_SYNC_SSH_ACCESS", "sometimes")])
+        .expect_err("an unknown mode must not load");
+
+    assert!(
+        error.contains("ssh_access") || error.contains("sometimes"),
+        "the failure should name the setting or value: {error}"
+    );
+}
+
+/// `ephemeral` with an identity file is refused, naming both settings.
+#[test]
+fn ephemeral_with_an_identity_file_is_refused_naming_both_settings() {
+    let config = load_sync_from_vars(&[
+        ("MRIYA_SYNC_SSH_ACCESS", "ephemeral"),
+        ("MRIYA_SYNC_SSH_IDENTITY_FILE", "/keys/id_ed25519"),
+    ])
+    .expect("the conflicting values still parse");
+
+    let error = config
+        .validate()
+        .expect_err("ephemeral with an identity file must not validate");
+
+    assert_eq!(error, SyncError::SshAccessConflict);
+    let message = error.to_string();
+    for expected in [
+        "ssh_access = ephemeral",
+        "ssh_identity_file",
+        "MRIYA_SYNC_SSH_IDENTITY_FILE",
+        "MRIYA_SYNC_SSH_ACCESS",
+    ] {
+        assert!(
+            message.contains(expected),
+            "`{expected}` should appear in the conflict message: {message}"
+        );
+    }
+}
+
+/// `project-key` and `external` may still carry an identity file.
+#[rstest]
+#[case::project_key(SshAccessSetting::ProjectKey)]
+#[case::external(SshAccessSetting::External)]
+fn non_ephemeral_modes_accept_an_identity_file(#[case] mode: SshAccessSetting) {
+    let config = SyncConfig {
+        ssh_access: mode,
+        ssh_identity_file: Some(String::from("/keys/id_ed25519")),
+        ..load_sync_from_vars(&[]).expect("defaults should load")
+    };
+
+    config
+        .validate()
+        .expect("the mode and identity file are compatible");
+}

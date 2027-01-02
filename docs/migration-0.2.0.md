@@ -129,6 +129,47 @@ that matches the old message text.
 `ssh_identity_file` is optional. When it is absent, SSH uses its default key
 locations; blank values remain rejected.
 
+## SSH access gate and identity checks
+
+The default SSH access mode is now `project-key`, and both `mriya run` and
+`mriya init` check it before any billable operation. `mriya` asks the Scaleway
+IAM API to list the project's enabled SSH keys. A project with no enabled key
+is refused before allocation. A listing that cannot be read, including one
+refused with `permissions_denied`, is also refused before allocation with a
+distinct "cannot confirm" message; it is never reported as an empty list.
+
+**Restricted API keys are affected.** A key that previously worked with a
+registered project SSH key now needs `SSHKeysReadOnly` to pass the default
+gate. The alternatives are:
+
+- grant the API key the `SSHKeysReadOnly` permission set;
+- set `MRIYA_SYNC_SSH_ACCESS=ephemeral` (or `ssh_access = "ephemeral"` in
+  `mriya.toml`) to generate and install a per-invocation key with no
+  project-key IAM permission; or
+- set `MRIYA_SYNC_SSH_ACCESS=external` when keys are installed another way,
+  which skips the listing.
+
+The `ephemeral` mode cannot be combined with `ssh_identity_file`; such a
+configuration is rejected before allocation. The new `ssh_identities_only`
+setting (environment `MRIYA_SYNC_SSH_IDENTITIES_ONLY`) adds
+`-o IdentitiesOnly=yes` when true and defaults to false; `ephemeral` enables it
+for the generated key and also passes `-F none` so OpenSSH configuration files
+cannot add another identity. When an operator payload is combined with the key
+script, each accepted prefix gets the MIME type cloud-init routes to its
+handler; a payload that is already a MIME document is refused with guidance to
+use `external` with a matching local identity.
+
+A configured `ssh_identity_file` is now expanded through `HOME` and checked for
+readability before allocation as well, for both commands. A missing or
+unreadable file is refused with a message naming it and suggesting
+`MRIYA_SYNC_SSH_ACCESS=ephemeral`.
+
+The readiness timeout now distinguishes a publickey denial from a connection
+failure and includes the last stderr line and actionable guidance, including
+the restricted-API-key note. See [SSH access](users-guide.md#ssh-access) for
+the modes, gate messages, IAM permission table, project-ID discovery, and user
+recommendation.
+
 ## Library API changes
 
 - `mriya::init::InitRequest` can no longer be built with a struct literal
@@ -217,6 +258,48 @@ locations; blank values remain rejected.
   unresolved reconciliation returns `AllocationOutcomeUnknown` and emits
   `AllocationUncertain`. Tests comparing full message values must update their
   expected text.
+- `RunError` and `InitError` gain `SshAccess { error: SshAccessError }` for a
+  pre-allocation SSH access prerequisite or gate failure. Add match arms to
+  exhaustive matches.
+- `Backend` gains `project_ssh_key_status(&self, project_id: &str)`,
+  returning the new `ProjectKeyStatus` (`Present { count }`, `Empty`, or
+  `Unknown { cause, detail }`) for the project the request targets, where
+  `cause` is a `ProjectKeyUnknownCause` (`Forbidden`, `Unavailable`,
+  `Undecodable`, `Inconsistent`, or `Unsupported`). The provided implementation
+  returns `Unknown` with the `Unsupported` cause and the detail "not supported
+  by this backend", so an implementation that does not override it is treated
+  as unconfirmed by the gate. `mriya::ProjectKeyStatus` and
+  `mriya::ProjectKeyUnknownCause` are re-exported at the crate root.
+- `mriya::ssh_access` is new. It exposes `SshAccessError`, `SshAccessRefusal`,
+  `SshAccessCause`, `UserDataCompositionCause`, `classify_project_key_status`,
+  `EphemeralKey`, `KeyAccounts`, `PreparedAccess`, `SshAccessMode`, `prepare`,
+  `prepare_with`, `AccessContext`, `prepare_access`, `prepare_run_request`,
+  `prepare_init_request`, `prepare_gated_request`, `render_install_script`,
+  `compose_user_data`, `check_identity_file`, and `check_project_keys`. The
+  gated preparation entry point takes a preparation closure, checks the local
+  identity file before the project-key query, and maps a gate refusal to
+  `SshAccessError::Refused`; `RunOrchestrator` and `InitOrchestrator` gain
+  `with_ssh_access_checked` for callers that already ran that gate, so the
+  provider is not queried twice. `SshAccessMode` moved from `mriya::sync` to
+  the domain module and is re-exported at the crate root;
+  `sync::SshAccessSetting` now owns the serialized `ssh_access` configuration
+  spelling and maps onto `SshAccessMode` at the boundary.
+  `prepare(config, workspace)` and `EphemeralKey::generate(comment, workspace)`
+  take the synchronized workspace path so the generated private key directory
+  is created outside it, even when `TMPDIR` or a symbolic link resolves inside.
+  `prepare_with` keeps its two-argument shape and receives an injected
+  generator. `SshAccessError::UserDataComposition` now carries `cause` and
+  `detail`, and `SshAccessRefusal::AccessUnconfirmed` carries `cause` and
+  `detail`; operator remedies for SSH access failures render through
+  `mriya::presentation::ssh_access`.
+- `SyncConfig` gains `ssh_access: SshAccessSetting` and
+  `ssh_identities_only: bool`; `SyncError` gains `SshAccessConflict`. `Syncer`
+  gains `from_prepared(config, runner)` and `ssh_access()`. `InitRequest` gains
+  the `helper_user_data: Option<String>` field.
+- `ProbeFailureKind` and `classify_probe` are exported from `mriya::sync`.
+  `SshReadinessTimeout` gains `last_stderr_line` and `kind` fields, and its
+  message adds the classification and guidance. Add fields to exhaustive
+  destructuring of the struct.
 
 ### Structural teardown changes `RunError`
 

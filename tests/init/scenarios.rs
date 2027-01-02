@@ -131,3 +131,59 @@ fn scenario_format_and_teardown_failure(init_context_result: InitContextResult) 
 fn scenario_format_and_detach_failure(init_context_result: InitContextResult) {
     drop(init_context_result);
 }
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Refuse an init when the project has no SSH keys"
+)]
+fn scenario_init_refuses_empty_project_keys(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Refuse an init when the key listing is forbidden"
+)]
+fn scenario_init_refuses_forbidden_key_listing(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Refuse an init before allocation when the identity file is missing"
+)]
+fn scenario_init_refuses_missing_identity(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Refuse an ephemeral init before allocation when key generation fails"
+)]
+fn scenario_init_refuses_key_generation_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "External SSH access skips the project-key query for init"
+)]
+fn scenario_init_external_access(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Ephemeral init gives the helper only the key script"
+)]
+fn scenario_init_ephemeral_helper_payload(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Give actionable guidance when helper SSH authentication times out"
+)]
+fn scenario_init_ssh_readiness_guidance(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}

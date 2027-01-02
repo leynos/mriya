@@ -3,6 +3,8 @@
 //! Provides a scripted backend that records teardown attempts and allows
 //! controlled failure of the destroy phase to exercise teardown handling.
 
+mod access;
+
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
@@ -21,6 +23,7 @@ use mriya::{
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ProjectKeyStatus,
     ResourceKind,
     ResourceLedger,
     RootVolume,
@@ -79,6 +82,8 @@ struct State {
     failures: Failures,
     wait_delay: Option<Duration>,
     preflight_calls: u32,
+    status_calls: u32,
+    instance_creates: u32,
     destroy_calls: u32,
     /// Destroys that returned success, as opposed to merely being attempted.
     successful_destroy_calls: u32,
@@ -89,6 +94,9 @@ struct State {
     /// Cancellation handle fired when cleanup starts, modelling a signal
     /// arriving after work failed but during teardown.
     cleanup_signal: Option<CancelHandle>,
+    status: Option<ProjectKeyStatus>,
+    status_project: Option<String>,
+    created_request: Option<InstanceRequest>,
 }
 
 impl ScriptedBackend {
@@ -187,10 +195,18 @@ impl Backend for ScriptedBackend {
 
     fn create<'a>(
         &'a self,
-        _request: &'a InstanceRequest,
+        request: &'a InstanceRequest,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
+            {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.instance_creates += 1;
+                state.created_request = Some(request.clone());
+            }
             let record = self
                 .state
                 .lock()
@@ -246,6 +262,22 @@ impl Backend for ScriptedBackend {
 
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async move { self.record_destroy(handle.id) })
+    }
+
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        let target_project = project_id.to_owned();
+        Box::pin(async move {
+            let mut state = self.lock();
+            state.status_calls += 1;
+            state.status_project = Some(target_project);
+            Ok(state
+                .status
+                .clone()
+                .unwrap_or(ProjectKeyStatus::Present { count: 1 }))
+        })
     }
 
     fn cleanup<'a>(

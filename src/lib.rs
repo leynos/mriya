@@ -28,6 +28,7 @@ pub mod provisioning;
 pub mod readiness;
 pub mod run;
 pub mod scaleway;
+pub mod ssh_access;
 pub mod sync;
 mod teardown;
 #[cfg(test)]
@@ -41,6 +42,8 @@ pub use backend::{
     InstanceNetworking,
     InstanceRequest,
     InstanceRequestBuilder,
+    ProjectKeyStatus,
+    ProjectKeyUnknownCause,
 };
 pub use boot_volume::{
     BootVolumeAllocation,
@@ -114,6 +117,14 @@ pub use scaleway::{
     ScalewayBackend,
     ScalewayBackendError,
     UnreadableCreateResponseDetails,
+};
+pub use ssh_access::{
+    EphemeralKey,
+    KeyAccounts,
+    PreparedAccess,
+    SshAccessError,
+    SshAccessMode,
+    SshAccessRefusal,
 };
 pub use sync::{
     CommandOutput,

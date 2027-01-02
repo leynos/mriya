@@ -1,5 +1,7 @@
 //! Run module behavioural test suite.
 
+mod access_assertions;
+mod access_steps;
 mod auth_steps;
 mod bdd_steps;
 mod cache_steps;

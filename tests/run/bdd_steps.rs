@@ -24,6 +24,7 @@ use super::{
         RunTestError,
     },
 };
+use crate::ssh_access_support::access_env;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StepError {
@@ -177,6 +178,10 @@ fn outcome(
         cloud_init_poll_interval_override,
         cloud_init_wait_timeout_override,
         access_readiness,
+        key_generation_fails,
+        ephemeral_key_path,
+        identity_home,
+        identity_home_tmp,
         source_tmp,
         ..
     } = run_context;
@@ -184,7 +189,7 @@ fn outcome(
         .map_err(RunTestError::from)
         .map_err(StepError::from)?;
     let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
-        RunOrchestrator::new(backend.clone(), syncer);
+        RunOrchestrator::new(backend.clone(), syncer).with_env(access_env(&identity_home));
     if let Some(interval) = cloud_init_poll_interval_override {
         orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
     }
@@ -217,6 +222,10 @@ fn outcome(
         access_readiness,
         outcome: Some(result_enum),
         requested_command: Some(requested_command),
+        key_generation_fails,
+        ephemeral_key_path,
+        identity_home,
+        identity_home_tmp,
         source_tmp,
     }))
 }
@@ -236,7 +245,7 @@ fn run_result(
 }
 
 /// Maps a run error to the scenario-level failure kind.
-fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
+pub(super) fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
     if let mriya::RunError::Cleanup { failure } = err {
         // Cleanup keeps the primary failure inside its report. A scenario
         // that failed at a specific step still names that step, while a run
@@ -247,6 +256,7 @@ fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKi
         return RunFailureKind::Cleanup;
     }
     match err {
+        mriya::RunError::SshAccess { .. } => RunFailureKind::SshAccess,
         mriya::RunError::Provision(_) => RunFailureKind::Provision,
         mriya::RunError::Wait { .. } | mriya::RunError::BootstrapTimeout { .. } => {
             RunFailureKind::Wait

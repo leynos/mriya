@@ -7,12 +7,52 @@
 
 use std::fmt::{self, Write as _};
 
-use crate::init::{InitCancelState, InitCancellation, InitNote, InitRecovery, InitWarning};
+use crate::{
+    init::{InitCancelState, InitCancellation, InitNote, InitRecovery, InitWarning},
+    presentation::ssh_access::render_ssh_access_error,
+};
 
 mod recovery;
 
 use recovery::location;
 pub use recovery::render_init_recovery;
+
+/// Renders an init failure for the operator.
+///
+/// The init domain error owns its display text except for the SSH access
+/// variant, whose operator remedies live in the presentation layer.
+///
+/// # Parameters
+///
+/// - `error`: the init failure to render.
+///
+/// # Returns
+///
+/// The operator-facing failure sentence.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::{
+///     presentation::init::render_init_error,
+///     ssh_access::{SshAccessError, SshAccessRefusal},
+/// };
+///
+/// let error: mriya::InitError<std::io::Error> = mriya::InitError::SshAccess {
+///     error: SshAccessError::Refused(SshAccessRefusal::NoProjectKeys),
+/// };
+/// assert!(render_init_error(&error).contains("MRIYA_SYNC_SSH_ACCESS=ephemeral"));
+/// ```
+#[must_use]
+pub fn render_init_error<BackendError>(error: &crate::InitError<BackendError>) -> String
+where
+    BackendError: std::error::Error + 'static,
+{
+    match error {
+        crate::InitError::SshAccess { error: cause } => render_ssh_access_error(cause),
+        other => other.to_string(),
+    }
+}
 
 /// Configuration key that holds the cache volume identifier.
 pub const VOLUME_KEY: &str = "default_volume_id";

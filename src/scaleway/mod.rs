@@ -8,6 +8,7 @@ mod cleanup_support;
 mod cleanup_volumes;
 mod create_flow;
 mod error;
+mod iam_keys;
 mod image_storage_details;
 mod inventory;
 mod lifecycle;
@@ -49,6 +50,9 @@ pub struct ScalewayBackend {
     /// Base URL for the Block Storage API, used to read an SBS root volume's
     /// size. Overridable within the crate for the same reason.
     block_api_base: String,
+    /// Base URL for the IAM API, used to list the project's SSH keys before
+    /// allocation. Overridable within the crate for the same reason.
+    iam_api_base: String,
     /// Validated configuration; supplies the secret key and default request
     /// values.
     config: ScalewayConfig,
@@ -118,6 +122,7 @@ impl ScalewayBackend {
         Ok(Self {
             instance_api_base: lifecycle::SCALEWAY_INSTANCE_API_BASE.to_owned(),
             block_api_base: lifecycle::SCALEWAY_BLOCK_API_BASE.to_owned(),
+            iam_api_base: lifecycle::SCALEWAY_IAM_API_BASE.to_owned(),
             config,
             test_run_id,
             ssh_port: DEFAULT_SSH_PORT,

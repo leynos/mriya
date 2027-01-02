@@ -9,6 +9,7 @@ use crate::{
     config::ConfigError,
     config_store::ConfigStoreError,
     readiness::AccessReadinessFailure,
+    ssh_access::SshAccessError,
     sync::SyncError,
 };
 
@@ -55,6 +56,8 @@ pub enum InitErrorKind {
     Volume,
     /// Helper-instance creation failed.
     Provision,
+    /// Pre-allocation SSH access was refused.
+    SshAccess,
     /// Readiness polling failed.
     Wait,
     /// SSH did not authenticate as the configured user.
@@ -120,6 +123,14 @@ where
          volume ID; build it with InitRequest::from_config_with_source or record the environment source"
     )]
     FileVolumeIdSourceWithoutId,
+    /// Raised when the configured SSH access route cannot be prepared or
+    /// confirmed before any billable operation.
+    #[error("{error}")]
+    SshAccess {
+        /// Why the pre-allocation SSH access prerequisite or gate refused the
+        /// route.
+        error: SshAccessError,
+    },
     /// Raised when volume creation fails.
     #[error("failed to create volume: {0}")]
     Volume(#[source] BackendError),
@@ -229,6 +240,7 @@ where
             | Self::FileVolumeIdSourceWithoutId => InitErrorKind::Config,
             Self::Volume(_) => InitErrorKind::Volume,
             Self::Provision(_) => InitErrorKind::Provision,
+            Self::SshAccess { .. } => InitErrorKind::SshAccess,
             Self::Wait { .. } | Self::BootstrapTimeout { .. } => InitErrorKind::Wait,
             Self::SshReadiness { .. } => InitErrorKind::SshReadiness,
             Self::Format { .. } => InitErrorKind::Format,

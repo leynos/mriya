@@ -12,6 +12,7 @@ use super::ObservedRun;
 pub use super::cancel_error::RunCancellation;
 use crate::{
     readiness::AccessReadinessFailure,
+    ssh_access::SshAccessError,
     sync::{RemoteCommandOutput, SyncError},
 };
 
@@ -73,6 +74,14 @@ pub enum RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
+    /// Raised when the configured SSH access route cannot be prepared or
+    /// confirmed before any billable operation.
+    #[error("{error}")]
+    SshAccess {
+        /// Why the pre-allocation SSH access prerequisite or gate refused the
+        /// route.
+        error: SshAccessError,
+    },
     /// Raised when provisioning a new instance fails.
     #[error("failed to create instance: {0}")]
     Provision(#[source] BackendError),

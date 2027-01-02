@@ -4,11 +4,15 @@
 //! then hand the work to an orchestrator. Keeping them out of `main.rs` leaves
 //! the entry point focused on dispatch, exit codes, and error reporting.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
 
 use camino::Utf8PathBuf;
 use mriya::{
     AllocationScope,
+    Backend,
     Cancellation,
     ConfigStore,
     InitConfig,
@@ -17,6 +21,7 @@ use mriya::{
     RunOrchestrator,
     ScalewayBackend,
     ScalewayConfig,
+    StderrReporter,
     StreamingCommandRunner,
     SyncConfig,
     Syncer,
@@ -27,6 +32,7 @@ use crate::test_backdoors::{run_fake_outcome, select_fake_outcome};
 use crate::{
     CliError,
     cli::{InitCommand, RunCommand},
+    cli_access,
     cli_args::{parse_override, render_remote_command, validate_command_args},
     cli_state,
 };
@@ -46,8 +52,8 @@ use crate::{
 ///
 /// In a unit-test build only, environment-selected fake modes can
 /// short-circuit everything below; that branch is compiled out of every other
-/// build. Command arguments are validated after the backend and syncer have
-/// been constructed.
+/// build. Command arguments are validated after the backend is constructed
+/// and before the gated SSH access preparation can query the provider.
 pub(crate) async fn run_command(
     args: RunCommand,
     cancellation: &Cancellation,
@@ -61,19 +67,37 @@ pub(crate) async fn run_command(
         }
     }
 
-    let (backend, request) = build_backend_and_request(&args)?;
-
+    let env = cli_access::default_env();
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let syncer = Syncer::new(
-        sync_config,
-        StreamingCommandRunner::new(cancellation.scope()),
-    )
-    .map_err(|err| CliError::Sync(err.to_string()))?;
-
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let source = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
+
+    let (backend, mut request) = build_backend_and_request(&args)?;
+    // Command arguments are local input, so they are checked before the gated
+    // preparation can query the provider.
+    validate_command_args(&args.command)?;
+    // Access preparation runs before the syncer exists and before any billable
+    // call. The request is fully overridden first so the ephemeral key script
+    // composes with the operator's final user-data. The gated preparation
+    // checks the local identity file before it queries the project key state.
+    let project_id = request.project_id.clone();
+    let prepared = cli_access::prepare_gated_run_request(
+        mriya::ssh_access::AccessContext {
+            config: &sync_config,
+            env: &env,
+            workspace: &source,
+        },
+        &mut request,
+        || backend.project_ssh_key_status(&project_id),
+    )
+    .await?;
+    let syncer = Syncer::from_prepared(
+        prepared.config().clone(),
+        StreamingCommandRunner::new(cancellation.scope()),
+    )
+    .map_err(|err| CliError::Sync(err.to_string()))?;
 
     report_pending_journals();
     let ledger = cli_state::open_ledger(
@@ -81,10 +105,11 @@ pub(crate) async fn run_command(
         &mockable::DefaultEnv,
     )?;
 
-    let orchestrator = RunOrchestrator::new(backend, syncer);
-    validate_command_args(&args.command)?;
+    let orchestrator = RunOrchestrator::new(backend, syncer)
+        .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
+        .with_ssh_access_checked();
     let remote_command = render_remote_command(&args.command);
-    let outcome = orchestrator
+    let result = orchestrator
         .execute_owned(mriya::run::RunInputs {
             request: &request,
             ledger: &ledger,
@@ -92,7 +117,9 @@ pub(crate) async fn run_command(
             remote_command: &remote_command,
             cancellation,
         })
-        .await?;
+        .await;
+    cli_access::close_access(prepared, &mut io::stderr());
+    let outcome = result?;
 
     report_warnings(&outcome.warnings);
     outcome.output.exit_code.ok_or(CliError::MissingExitCode)
@@ -147,24 +174,20 @@ pub(crate) async fn init_command(
         InitConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-
-    let backend = ScalewayBackend::new(scaleway_config.clone())
-        .map_err(|err| CliError::Backend(err.to_string()))?;
-    let syncer = Syncer::new(
-        sync_config,
-        StreamingCommandRunner::new(cancellation.scope()),
-    )
-    .map_err(|err| CliError::Sync(err.to_string()))?;
-
+    let env = cli_access::default_env();
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let cwd_path = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
+
+    let backend = ScalewayBackend::new(scaleway_config.clone())
+        .map_err(|err| CliError::Backend(err.to_string()))?;
+
     let project_name = cwd_path.file_name().unwrap_or("mriya");
 
     // The environment overrides any file value on every run, so the request
     // records it separately; `init` refuses to replace it even with `--force`.
     let scan = ortho_config::process_scan_env_source();
-    let request = mriya::request_from_loaded_config(
+    let mut request = mriya::request_from_loaded_config(
         mriya::InitRequestInputs {
             scaleway: &scaleway_config,
             init_config: &init_config,
@@ -174,6 +197,22 @@ pub(crate) async fn init_command(
         scan.as_ref(),
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
+    let project_id = request.instance_request.project_id.clone();
+    let prepared = cli_access::prepare_gated_init_request(
+        mriya::ssh_access::AccessContext {
+            config: &sync_config,
+            env: &env,
+            workspace: &cwd_path,
+        },
+        &mut request,
+        || backend.project_ssh_key_status(&project_id),
+    )
+    .await?;
+    let syncer = Syncer::from_prepared(
+        prepared.config().clone(),
+        StreamingCommandRunner::new(cancellation.scope()),
+    )
+    .map_err(|err| CliError::Sync(err.to_string()))?;
 
     report_pending_journals();
     let ledger = cli_state::open_ledger(
@@ -184,10 +223,12 @@ pub(crate) async fn init_command(
         &mockable::DefaultEnv,
     )?;
 
-    let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new());
-    let outcome = orchestrator
-        .execute(&request, &ledger, cancellation)
-        .await?;
+    let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new())
+        .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
+        .with_ssh_access_checked();
+    let result = orchestrator.execute(&request, &ledger, cancellation).await;
+    cli_access::close_access(prepared, &mut io::stderr());
+    let outcome = result?;
 
     report_warnings(&outcome.warnings);
     writeln!(

@@ -201,6 +201,7 @@ pub(crate) fn backend_fixture() -> ScalewayBackend {
     ScalewayBackend {
         instance_api_base: String::from("http://127.0.0.1:9/instance/v1"),
         block_api_base: String::from("http://127.0.0.1:9/block/v1"),
+        iam_api_base: String::from("http://127.0.0.1:9/iam/v1alpha1"),
         config: dummy_config(),
         test_run_id: None,
         ssh_port: DEFAULT_SSH_PORT,

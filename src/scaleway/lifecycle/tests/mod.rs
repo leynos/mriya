@@ -175,6 +175,10 @@ mod instances_observation;
 
 mod instances_sbs;
 
+mod iam_keys;
+
+mod iam_keys_inconsistent;
+
 mod inventory;
 
 mod inventory_reads;

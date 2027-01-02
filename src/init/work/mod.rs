@@ -14,11 +14,14 @@ use super::{
     InitWork,
     StepFailure,
     finish::{InitContext, finish_cancelled_after, finish_failure_after_volume},
+    format::{format_failure_message, format_spawn_failure},
+    helpers::format_command,
     teardown::{TeardownOutcome, TeardownScope, take_cleanup_outcome, take_completed},
 };
 use crate::{
-    backend::{Backend, InstanceHandle},
-    cancel::until_cancelled,
+    backend::{Backend, InstanceHandle, InstanceNetworking},
+    bootstrap::BootstrapFailure,
+    cancel::{Cancellation, until_cancelled},
     config_store::ConfigWriter,
     provisioned::{self, ProvisionedFailure, TeardownCause},
     sync::{CommandRunner, SyncError},
@@ -52,7 +55,9 @@ where
         } = *context;
         let mut instance_request = request.instance_request.clone();
         instance_request.volume_id = Some(volume.id.clone());
-        instance_request.cloud_init_user_data = None;
+        // Caller-supplied user-data is never forwarded to the formatter helper;
+        // only Mriya's own access payload may travel on this request.
+        instance_request.cloud_init_user_data = request.helper_user_data.clone();
 
         let created = self.backend.create(&instance_request, ledger);
         let handle = match until_cancelled(created, cancellation).await {
@@ -164,6 +169,69 @@ where
                 Err(StepFailure::Error(error))
             }
         }
+    }
+
+    /// Waits for the helper to accept authenticated SSH.
+    pub(super) async fn wait_for_ready(
+        &self,
+        handle: &InstanceHandle,
+        cancellation: &Cancellation,
+    ) -> Result<InstanceNetworking, StepFailure<B::Error>> {
+        let readiness = crate::bootstrap::wait_for_readiness(
+            crate::bootstrap::BootstrapInputs {
+                backend: &self.backend,
+                syncer: &self.syncer,
+                handle,
+                readiness: self.access_readiness,
+            },
+            self.env.as_ref(),
+        );
+        match until_cancelled(readiness, cancellation).await {
+            None => Err(StepFailure::Cancelled),
+            Some(Ok(networking)) => Ok(networking),
+            Some(Err(stop)) => Err(StepFailure::Error(match stop.failure {
+                BootstrapFailure::Backend(source) => InitError::Wait {
+                    message: stop.message,
+                    source,
+                },
+                BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
+                    message: stop.message,
+                },
+                BootstrapFailure::Authentication(source) => InitError::SshReadiness {
+                    message: stop.message,
+                    source,
+                },
+            })),
+        }
+    }
+
+    /// Formats the volume on the helper instance, failing when the command
+    /// cannot be run or exits with anything other than 0.
+    pub(super) fn format_volume(
+        &self,
+        networking: &InstanceNetworking,
+        volume_id: &str,
+    ) -> Result<(), InitError<B::Error>> {
+        let device = self.backend.device_ref(volume_id);
+        let output = self
+            .syncer
+            .run_remote_raw_with_env(networking, &format_command(&device), self.env.as_ref())
+            .map_err(|err| {
+                let failure = format_spawn_failure(err);
+                InitError::Format {
+                    message: failure.message,
+                    source: failure.source,
+                }
+            })?;
+
+        if output.exit_code == Some(0) {
+            return Ok(());
+        }
+
+        Err(InitError::Format {
+            message: format_failure_message(&output),
+            source: None,
+        })
     }
 }
 

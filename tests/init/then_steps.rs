@@ -279,6 +279,23 @@ fn assert_init_failure_contains(
     }
 }
 
+#[then("the init error gives authentication guidance")]
+fn init_error_gives_authentication_guidance(
+    init_context_result: &InitContextResult,
+) -> Result<(), StepError> {
+    assert_init_failure_contains(
+        init_context_result,
+        &[
+            "Permission denied (publickey",
+            "matching private key is available locally",
+            "MRIYA_SYNC_SSH_ACCESS=ephemeral",
+            "check `ssh_user`",
+            "restricted API key cannot list or add project keys",
+        ],
+        "actionable authentication guidance",
+    )
+}
+
 #[then("the init error mentions the cache detach failure")]
 fn init_error_mentions_cache_detach_failure(
     init_context_result: &InitContextResult,
@@ -344,6 +361,7 @@ fn instance_retained(init_context_result: &InitContextResult) -> Result<(), Step
 fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
     match kind {
         "config" => Ok(InitFailureKind::Config),
+        "ssh-access" => Ok(InitFailureKind::SshAccess),
         "volume" => Ok(InitFailureKind::Volume),
         "provision" => Ok(InitFailureKind::Provision),
         "wait" => Ok(InitFailureKind::Wait),

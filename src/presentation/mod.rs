@@ -9,3 +9,4 @@ pub mod cleanup;
 pub mod init;
 pub mod recovery;
 pub mod run;
+pub mod ssh_access;

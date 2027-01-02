@@ -22,7 +22,7 @@ mod probe;
 // names these entry points.
 #[cfg(test)]
 pub(crate) use deadline::{attempt_pause_at, next_attempt_deadline_at};
-pub use diagnostics::{SshReadinessError, SshReadinessTimeout};
+pub use diagnostics::{ProbeFailureKind, SshReadinessError, SshReadinessTimeout, classify_probe};
 #[cfg(test)]
 pub(crate) use identity::DEFAULT_IDENTITY_DESCRIPTION;
 use mockable::{DefaultEnv, Env};

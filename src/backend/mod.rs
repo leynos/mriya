@@ -10,8 +10,10 @@ use crate::{
     ownership::ResourceLedger,
 };
 
+mod contract;
 mod request;
 
+pub use contract::{ProjectKeyStatus, ProjectKeyUnknownCause};
 pub use request::{InstanceRequest, InstanceRequestBuilder};
 
 /// Handle returned by a backend once an instance has been created.
@@ -192,4 +194,43 @@ pub trait Backend {
         &'a self,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure>;
+
+    /// Reports whether the provider holds an enabled SSH key for the project.
+    ///
+    /// This is a read-only advisory query used by the pre-allocation SSH
+    /// access gate in `project-key` mode. `Present` proves only that the
+    /// provider holds at least one enabled key; `Empty` must be reported only
+    /// when the provider confirmed zero enabled keys; any failure to establish
+    /// the state becomes `Unknown { cause, detail }` and is never treated as
+    /// empty.
+    ///
+    /// # Parameters
+    ///
+    /// - `project_id`: the project the create request targets.
+    ///
+    /// # Returns
+    ///
+    /// The three-state key status for the project.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's error when the adapter cannot perform the query
+    /// at all; a provider refusal, transport failure, decoding failure or
+    /// unsupported query is reported as `Ok(ProjectKeyStatus::Unknown { .. })`.
+    ///
+    /// For example, a backend with read permission returns
+    /// `Present { count: 1 }` for a project with one enabled key and `Empty`
+    /// for a project with none, while a restricted API key returns `Unknown`.
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        let _ = project_id;
+        Box::pin(async {
+            Ok(ProjectKeyStatus::Unknown {
+                cause: ProjectKeyUnknownCause::Unsupported,
+                detail: String::from("not supported by this backend"),
+            })
+        })
+    }
 }

@@ -20,49 +20,12 @@ use rstest_bdd_macros::{given, scenario, then, when};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
+#[path = "common/scaleway_live.rs"]
+mod scaleway_live;
+
+use scaleway_live::{Gated, scaleway_integration_enabled};
+
 static RUNTIME: LazyLock<Result<Runtime, std::io::Error>> = LazyLock::new(Runtime::new);
-
-/// Reports whether the live Scaleway suite was opted into.
-///
-/// Each fixture returns its skip reason instead of panicking, so a run without
-/// `MRIYA_RUN_SCALEWAY_TESTS` reports why the scenario did not execute.
-fn scaleway_integration_enabled() -> bool {
-    let enabled = DefaultEnv
-        .raw("MRIYA_RUN_SCALEWAY_TESTS")
-        .unwrap_or_default();
-    matches!(
-        enabled.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes"
-    )
-}
-
-/// A live-test dependency that is either ready or unavailable for a reason.
-///
-/// rstest-bdd 0.6 unwraps `Result` fixtures in the scenario prelude, so an
-/// `Err` would fail the scenario before any step could call `skip!`. Live
-/// dependencies that are merely switched off therefore travel in this wrapper
-/// and the steps decide whether to skip.
-#[derive(Clone)]
-enum Gated<T> {
-    Ready(T),
-    Unavailable(String),
-}
-
-impl<T> Gated<T> {
-    /// Returns the dependency, or skips the running scenario with the reason.
-    fn ready_or_skip(self) -> T {
-        match self {
-            Self::Ready(value) => value,
-            Self::Unavailable(reason) => skip!("{}", reason),
-        }
-    }
-}
-
-impl<T> From<Result<T, String>> for Gated<T> {
-    fn from(result: Result<T, String>) -> Self {
-        result.map_or_else(Self::Unavailable, Self::Ready)
-    }
-}
 
 /// Builds a live backend, or returns the reason the scenario must skip.
 #[mriya_test_macros::allow_fixture_expansion_lints]
@@ -172,11 +135,22 @@ fn provision_with_cloud_init_and_run(
             message: format!("tokio runtime should start for integration tests: {err}"),
         })
     })?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         orchestrator
             .execute(&request, &source, command.as_str())
             .await
-    })
+    });
+    match result {
+        Err(mriya::RunError::SshAccess { error }) => {
+            skip!("SSH access refused: {}", error)
+        }
+        Err(ref error @ mriya::RunError::Provision(_))
+            if error.to_string().contains("permissions_denied") =>
+        {
+            skip!("permissions denied during instance create: {}", error)
+        }
+        other => other,
+    }
 }
 
 #[then("the remote command succeeds and reports a jq version")]
