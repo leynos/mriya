@@ -203,6 +203,62 @@ fn real_rsync_collects_and_verifies_a_normal_path() -> Result<(), String> {
 }
 
 #[test]
+fn real_rsync_collects_a_declared_path_with_closing_brackets() -> Result<(), String> {
+    require_rsync()?;
+    let scenario = scenario(&["results]/file].txt"]).expect("scenario builds");
+    scenario.runner.use_real_rsync();
+    scenario
+        .runner
+        .write_file("results]/file].txt", b"bracket payload")
+        .map_err(|error| error.to_string())?;
+    scenario
+        .runner
+        .write_file("results]/other.txt", b"other")
+        .map_err(|error| error.to_string())?;
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    ensure(path.status == CollectStatus::Collected, format!("{path:?}"))?;
+    let received = scenario
+        .read_destination("results]/file].txt")
+        .map_err(|error| error.to_string())?;
+    ensure(
+        received == b"bracket payload",
+        "the closing-bracket file must be copied intact",
+    )?;
+    ensure(
+        scenario.read_destination("results]/other.txt").is_err(),
+        "sibling files must remain excluded",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_large_file_digest_streams_without_a_file_sized_guest_temporary() -> Result<(), String> {
+    let scenario = scenario(&["results"]).expect("scenario builds");
+    scenario.runner.set_digest_prelude("ulimit -f 4; ");
+    let content = vec![b'a'; 8192];
+    scenario
+        .runner
+        .write_file("results/large.bin", &content)
+        .map_err(|error| error.to_string())?;
+
+    let report = scenario.collect(1);
+
+    let path = report.paths.first().expect("one path");
+    ensure(path.status == CollectStatus::Collected, format!("{path:?}"))?;
+    ensure(
+        scenario
+            .read_destination("results/large.bin")
+            .map_err(|error| error.to_string())?
+            == content,
+        "the large file must be copied intact",
+    )?;
+    Ok(())
+}
+
+#[test]
 fn real_rsync_never_runs_for_a_rejected_symlink_component() -> Result<(), String> {
     require_rsync()?;
     let (_outside_temp, outside) = outside_directory()?;

@@ -592,15 +592,17 @@ distinct boundary, and each publishes only what its parent needs:
   identity captured by the boundary check, and change directory through
   `/proc/self/fd/9`; `src/collect/digest.rs` walks from that anchored root,
   rejects a symlink prefix in the same command that hashes, and hashes each
-  regular file through a no-follow `find -execdir` helper that rechecks the
-  leaf for replacement; and the reverse transfer in `src/sync/collect.rs` uses
-  `.` with anchored include rules that select the declared path and exclude
-  everything else, so rsync never follows an intermediate symlink component.
-  `src/collect/digest_step.rs` owns digest fetching, retries and verification.
-  The digest command runs under `CollectionPolicy::digest_timeout` (default 30
-  minutes, or `mriya run --collect-digest-timeout`) and a deadline expiry is
-  terminal for the path, while setup, the early boundary check and cleanup
-  remain bounded at 60 seconds.
+  regular file through a no-follow `find -execdir` helper that streams the
+  bytes into `sha256sum` through a pipe without a file-sized temporary copy and
+  rechecks the leaf for replacement; and the reverse transfer in
+  `src/sync/collect.rs` uses `.` with anchored include rules that select the
+  declared path and exclude everything else, so rsync never follows an
+  intermediate symlink component. `src/collect/digest_step.rs` owns digest
+  fetching, retries and verification. The digest command runs under
+  `CollectionPolicy::digest_timeout` (default 30 minutes, or
+  `mriya run --collect-digest-timeout`) and a deadline expiry is terminal for
+  the path, while setup, the early boundary check and cleanup remain bounded at
+  60 seconds.
 
 - `tests/collect/double.rs` holds `FsRunner`, the filesystem double that maps
   the guest workspace to a temporary directory and answers boundary checks,
@@ -933,11 +935,21 @@ distinct boundary, and each publishes only what its parent needs:
   rewritten to absolute private paths, and sets `ServerAliveInterval` and
   `ServerAliveCountMax` in a `Host *` fallback.
   `src/sync/ssh_config/directive.rs` parses and renders `Include` lines,
-  `glob.rs` expands system include patterns, and `system.rs` copies and
-  rewrites the system tree. The tree is created with owner-only permissions and
-  removed when the syncer drops. `src/sync/tests/ssh_config.rs` proves
-  precedence, account-home isolation, relative system include handling, privacy
-  and removal through the real `ssh -G` renderer; path fixtures live in
+  `glob.rs` expands system include patterns, `tokens.rs` expands `${NAME}`
+  environment references and rewrites runtime tokens for matching, and
+  `system.rs` copies and rewrites the system tree. Token-bearing relative
+  includes copy matching system files into a mirrored private tree and keep the
+  runtime token so OpenSSH still selects the host-specific file while nested
+  relative includes stay anchored below the system base; a known absolute
+  environment expansion is preserved. The tree is created in the platform
+  temporary directory with owner-only permissions and removed when the syncer
+  drops. `src/sync/tests/ssh_config.rs` proves precedence, account-home
+  isolation, relative, token-bearing, absolute-environment and nested relative
+  system include handling, privacy and removal through the real `ssh -G`
+  renderer; `src/sync/tests/ssh_config_dynamic.rs` covers runtime-token,
+  absolute-environment and nested relative include semantics;
+  `src/sync/tests/ssh_config_platform.rs` checks platform temporary-directory
+  construction on every target; path fixtures live in
   `src/sync/tests/ssh_config_support.rs`.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns

@@ -60,6 +60,35 @@ fn fetch_preserves_difficult_names_in_anchored_filter_rules() {
 }
 
 #[test]
+fn fetch_keeps_a_lone_closing_bracket_literal_in_filter_rules() {
+    let runner = ListCapturingRunner::default();
+    let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
+    let (_temp, destination) = temp_destination();
+
+    syncer
+        .fetch(&networking(), "results]/file].txt", &destination)
+        .expect("the capturing fetch succeeds");
+
+    let arguments = runner
+        .arguments
+        .lock()
+        .expect("argument capture lock")
+        .clone();
+    let args = arguments.first().expect("one rsync argument vector");
+    for rule in [
+        "--include=/results]",
+        "--include=/results]/file].txt",
+        "--include=/results]/file].txt/***",
+        "--exclude=*",
+    ] {
+        assert!(
+            args.iter().any(|arg| arg == rule),
+            "expected `{rule}` in {args:?}"
+        );
+    }
+}
+
+#[test]
 fn fetch_reports_a_missing_destination_before_running_rsync() {
     let runner = ScriptedRunner::new();
     let syncer = Syncer::new(config(), runner.clone()).expect("config validates");

@@ -17,6 +17,8 @@ mod rsh;
 mod rsync;
 mod ssh;
 mod ssh_config;
+mod ssh_config_dynamic;
+mod ssh_config_platform;
 #[cfg(unix)]
 mod ssh_config_support;
 mod ssh_home;

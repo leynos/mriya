@@ -80,9 +80,21 @@ pub(super) fn collection_filter_rules(relative_path: &str) -> Vec<String> {
 
 /// Escapes rsync filter wildcard metacharacters in one path component.
 ///
-/// `CollectPath` rejects backslashes, but escaping one here as well keeps the
-/// helper correct for the public `fetch` API.
+/// Rsync enables backslash escaping in a filter rule only when the pattern
+/// contains `*`, `?` or `[`. A lone `]` is literal in both wildcard and
+/// non-wildcard rules, so escaping it would produce a literal backslash that
+/// excludes a valid name such as `results]`. A component with a wildcard
+/// therefore escapes every metacharacter, including `]`; a component without
+/// one is already literal. `CollectPath` rejects backslashes, but escaping a
+/// backslash inside a wildcard component keeps the helper correct for the
+/// public `fetch` API.
 fn escape_filter_pattern(component: &str) -> String {
+    let has_wildcard = component
+        .chars()
+        .any(|character| matches!(character, '*' | '?' | '['));
+    if !has_wildcard {
+        return component.to_owned();
+    }
     let mut escaped = String::with_capacity(component.len());
     for character in component.chars() {
         if matches!(character, '\\' | '*' | '?' | '[' | ']') {

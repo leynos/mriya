@@ -249,13 +249,14 @@ directory through an open descriptor. The first successful boundary check also
 reports the opened root's device and inode identity, and later digest and
 transfer commands reject a root that no longer has that identity, so replacing
 the root between commands is detected. The digest walks from that anchored root
-with GNU `find`; each regular file is opened with a no-follow descriptor and
-rechecked for replacement while it is hashed, and any symlink component fails
-the path. The reverse transfer uses `.` with anchored include rules that select
-the declared path and exclude everything else, so rsync never follows an
-intermediate symlink component. On a guest without the digest tools the digest
-step fails, verification is reported as `unavailable`, and the transfer still
-runs.
+with GNU `find`; each regular file is opened with a no-follow descriptor,
+streamed directly into `sha256sum` through a pipe without a file-sized guest
+temporary copy, and rechecked for replacement while it is hashed, and any
+symlink component fails the path. The reverse transfer uses `.` with anchored
+include rules that select the declared path and exclude everything else, so
+rsync never follows an intermediate symlink component. On a guest without the
+digest tools the digest step fails, verification is reported as `unavailable`,
+and the transfer still runs.
 
 ### Verification and retries
 
@@ -278,19 +279,25 @@ exclusively under `/tmp` for the run and removed afterwards.
 
 ### Timeout and connection drops
 
-Mriya passes SSH a private generated configuration file with `-F`. That file
-includes your account home's `.ssh/config` through `%d/.ssh/config` (the same
-account-home lookup OpenSSH uses, independent of `HOME`) and a privately copied
-system configuration whose includes are rewritten to keep their `/etc/ssh`
-base. It then sets `ServerAliveInterval 15` and `ServerAliveCountMax 4` in a
-`Host *` fallback, so a dropped connection ends SSH and collection can start
-while any value you set for those options still takes precedence. The private
-tree is created with owner-only permissions and removed when the syncer is
-dropped. The guest digest command is bounded at 30 minutes by default so a
-digest blocked on a guest filesystem cannot hold teardown open while `sshd`
-still answers keepalives; a healthy hash of a large artefact fits that budget,
-and callers can raise it with `--collect-digest-timeout` or library callers can
-change `CollectionPolicy::digest_timeout`. The guest directory setup, workspace
+Mriya passes SSH a private generated configuration file with `-F` in the
+platform temporary directory (not a hard-coded `/tmp`, so Windows hosts without
+a rooted `/tmp` still construct a syncer). That file includes your account
+home's `.ssh/config` through `%d/.ssh/config` (the same account-home lookup
+OpenSSH uses, independent of `HOME`) and a privately copied system
+configuration whose includes are rewritten to keep their `/etc/ssh` base.
+Relative token- and environment-bearing system includes copy the matching
+system files into a private mirrored tree so nested relative includes keep the
+system base, while a known absolute `${NAME}` expansion is preserved rather
+than prefixed. It then sets `ServerAliveInterval 15` and
+`ServerAliveCountMax 4` in a `Host *` fallback, so a dropped connection ends
+SSH and collection can start while any value you set for those options still
+takes precedence. The private tree is created with owner-only permissions and
+removed when the syncer is dropped. The guest digest command is bounded at 30
+minutes by default so a digest blocked on a guest filesystem cannot hold
+teardown open while `sshd` still answers keepalives; a healthy hash of a large
+artefact fits that budget, and callers can raise it with
+`--collect-digest-timeout` or library callers can change
+`CollectionPolicy::digest_timeout`. The guest directory setup, workspace
 boundary check and cleanup commands are bounded at 60 seconds. With
 `--timeout`, a workload that exceeds the deadline exits 124 from `timeout`, and
 one that ignores `SIGTERM` is killed after 30 seconds and exits 137. The

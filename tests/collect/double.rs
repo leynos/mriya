@@ -34,7 +34,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use mriya::sync::{CommandOutput, CommandRunner, SyncError};
 
 use super::{
-    guest_command::{GuestCommandContext, run_guest_command, run_guest_command_with_prelude},
+    guest_command::{GuestCommandContext, run_guest_command},
     guest_tree::{
         guest_error,
         is_boundary_check,
@@ -52,11 +52,11 @@ use super::{
 #[derive(Clone)]
 pub struct FsRunner {
     /// Remote workspace path used in the rsync operand.
-    remote_path: Arc<String>,
+    pub(super) remote_path: Arc<String>,
     /// Temporary directory standing in for the guest filesystem.
-    guest_root: Utf8PathBuf,
+    pub(super) guest_root: Utf8PathBuf,
     /// Workspace directory inside the guest root.
-    workspace_root: Utf8PathBuf,
+    pub(super) workspace_root: Utf8PathBuf,
     /// Scripted failures: the number of rsync calls to fail before succeeding.
     fail_rsync_for: Arc<AtomicUsize>,
     /// Scripted failure: fail every digest command.
@@ -65,6 +65,8 @@ pub struct FsRunner {
     corrupt: Arc<Mutex<Option<String>>>,
     /// Artificial delay applied to each digest command.
     digest_delay: Arc<Mutex<Option<Duration>>>,
+    /// Shell prelude prepended to each digest command.
+    pub(super) digest_prelude: Arc<Mutex<Option<String>>>,
     /// Whether rsync invocations run the installed binary.
     real_rsync: Arc<AtomicBool>,
     /// Number of rsync invocations recorded.
@@ -114,6 +116,7 @@ impl FsRunner {
             fail_digest: Arc::new(Mutex::new(false)),
             corrupt: Arc::new(Mutex::new(None)),
             digest_delay: Arc::new(Mutex::new(None)),
+            digest_prelude: Arc::new(Mutex::new(None)),
             real_rsync: Arc::new(AtomicBool::new(false)),
             rsync_calls: Arc::new(AtomicUsize::new(0)),
             race: RaceHooks::default(),
@@ -339,23 +342,14 @@ impl FsRunner {
                 ..CommandOutput::default()
             };
         }
-        if let Some(relative) = self.race.during_digest_target()
-            && let Some(target) = self.race.during_digest_symlink_target()
-        {
-            let prelude = super::digest_probe::build_during_digest_probe(
-                &self.guest_root,
-                &self.workspace_root,
-                &relative,
-                &target,
-            );
-            let context = self.command_context();
-            return run_guest_command_with_prelude(&context, command, &prelude);
+        if let Some(output) = self.run_digest_with_prelude(command) {
+            return output;
         }
         self.handle_guest_command(command)
     }
 
     /// Builds the guest command context for this runner.
-    fn command_context(&self) -> GuestCommandContext<'_> {
+    pub(super) fn command_context(&self) -> GuestCommandContext<'_> {
         GuestCommandContext {
             guest_root: &self.guest_root,
             remote_path: self.remote_path.as_str(),

@@ -63,12 +63,16 @@ pub(super) fn digest_file_path(directory: &str, index: usize) -> String {
 /// `find` physically traverses directories (opening them with `O_NOFOLLOW`)
 /// and starts `-execdir` children in a directory descriptor it still holds.
 /// The script resolves its inherited cwd against the guard's `/proc/self/fd/9`
-/// root, rejects a cwd outside that root, hashes each path with
-/// `dd iflag=nofollow,nonblock` and checks the leaf again after hashing, so a
-/// symlink swapped in before or during hashing cannot redirect a read. Output
-/// is NUL-delimited so names with spaces, quotes or newlines stay literal.
+/// root, rejects a cwd outside that root, streams each file with
+/// `dd iflag=nofollow,nonblock` directly into `sha256sum` through a pipe, and
+/// checks the leaf again after hashing, so a symlink swapped in before or
+/// during hashing cannot redirect a read. Streaming avoids a file-sized
+/// temporary copy in the guest temporary directory, which matters for large
+/// profiler outputs. The `dd` exit status is reported on descriptor 3 because
+/// the shell's pipeline status is `sha256sum`'s; output is NUL-delimited so
+/// names with spaces, quotes or newlines stay literal.
 const DIGEST_EXEC_SCRIPT: &str = concat!(
-    "marker=$1; shift; partial=\"$marker.partial\"; ",
+    "marker=$1; shift; ",
     "if cwd=$(realpath --relative-to=/proc/self/fd/9 -- /proc/self/cwd 2>/dev/null); then :; ",
     "else printf 'unknown\\n' >> \"$marker\"; exit 42; fi; ",
     "case \"$cwd\" in \"\"|/|..|../*) printf '%s\\n' \"$cwd\" >> \"$marker\"; exit 42;; esac; ",
@@ -76,15 +80,18 @@ const DIGEST_EXEC_SCRIPT: &str = concat!(
     "for f in \"$@\"; do name=${f#./}; ",
     "if [ \"$name\" = .. ] || [ \"$name\" = . ]; then continue; fi; ",
     "if [ -L \"$f\" ]; then printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
-    "rm -f -- \"$partial\"; ",
-    "if dd if=\"$f\" iflag=nofollow,nonblock bs=1048576 status=none > \"$partial\"; then :; else ",
-    "rm -f -- \"$partial\"; ",
+    "result=$( { { if dd if=\"$f\" iflag=nofollow,nonblock bs=1048576 status=none; ",
+    "then printf 'ok\\n' >&3; else status=$?; printf 'fail:%s\\n' \"$status\" >&3; fi; } ",
+    "| sha256sum; } 3>&1 ) || { ",
+    "if [ -L \"$f\" ]; then printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
+    "exit 1; }; ",
+    "nl='\n'; status=; digest=; old_ifs=$IFS; IFS=$nl; ",
+    "for line in $result; do case \"$line\" in ",
+    "ok) status=ok;; fail:*) status=fail;; *) digest=${line%% *};; esac; done; IFS=$old_ifs; ",
+    "if [ \"$status\" != ok ] || [ -z \"$digest\" ]; then ",
     "if [ -L \"$f\" ]; then printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
     "exit 1; fi; ",
-    "if [ -L \"$f\" ]; then rm -f -- \"$partial\"; ",
-    "printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
-    "digest=$(sha256sum < \"$partial\") || { rm -f -- \"$partial\"; exit 1; }; ",
-    "rm -f -- \"$partial\"; digest=${digest%% *}; ",
+    "if [ -L \"$f\" ]; then printf '%s\\n' \"$prefix/$name\" >> \"$marker\"; exit 42; fi; ",
     "printf '%s  %s/%s\\0' \"$digest\" \"$prefix\" \"$name\"; done"
 );
 

@@ -21,6 +21,7 @@ use cap_std::{
     ambient_authority,
     fs_utf8::{Dir, DirBuilder, OpenOptions},
 };
+use mockable::{DefaultEnv, Env};
 use uuid::Uuid;
 
 use super::ssh::{SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL_SECONDS};
@@ -28,6 +29,7 @@ use super::ssh::{SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL_SECONDS};
 mod directive;
 mod glob;
 mod system;
+mod tokens;
 
 /// Prefix of the generated configuration file name.
 const CONFIG_FILE_PREFIX: &str = "mriya-ssh-config-";
@@ -67,29 +69,34 @@ impl SshConfigFile {
     /// private tree cannot be created, or the system configuration cannot be
     /// copied.
     pub(super) fn create() -> std::io::Result<Self> {
-        Self::create_with_paths(
+        Self::create_with_paths_and_env(
             Utf8Path::new(SYSTEM_CONFIG_PATH),
             Utf8Path::new(SYSTEM_INCLUDE_BASE),
             None,
+            &DefaultEnv,
         )
     }
 
-    /// Creates a private configuration tree with explicit source paths.
+    /// Creates a private configuration tree using explicit source paths and
+    /// an environment for expanding `${NAME}` references in system includes.
     ///
     /// This is the injection seam used by tests to supply a temporary system
-    /// configuration tree or a fixed user configuration path. Production
-    /// passes `/etc/ssh/ssh_config`, `/etc/ssh` and `None`, the last selecting
-    /// `%d/.ssh/config`.
+    /// configuration tree, a fixed user configuration path, or an environment;
+    /// production passes `/etc/ssh/ssh_config`, `/etc/ssh`, `None` (selecting
+    /// `%d/.ssh/config`) and [`DefaultEnv`]. The platform temporary directory
+    /// holds the private tree, so a Windows host without a rooted `/tmp` can
+    /// still construct a syncer.
     ///
     /// # Errors
     ///
     /// Returns the same I/O errors as [`SshConfigFile::create`].
-    pub(super) fn create_with_paths(
+    pub(super) fn create_with_paths_and_env<E: Env + ?Sized>(
         system_config: &Utf8Path,
         system_base: &Utf8Path,
         user_config: Option<&Utf8Path>,
+        env: &E,
     ) -> std::io::Result<Self> {
-        let tmp_path = Utf8PathBuf::from("/tmp");
+        let tmp_path = platform_temp_dir()?;
         let parent = Dir::open_ambient_dir(&tmp_path, ambient_authority())?;
         let name = format!("{CONFIG_FILE_PREFIX}{}", Uuid::new_v4().simple());
         let builder = private_dir_builder();
@@ -103,7 +110,7 @@ impl SshConfigFile {
             root: root.clone(),
             path: root.join("config"),
         };
-        let system_path = guard.copy_system_config(system_config, system_base)?;
+        let system_path = guard.copy_system_config(system_config, system_base, env)?;
         let contents = config_contents(system_path.as_deref(), user_config);
         guard.write_top_level(&contents)?;
         Ok(guard)
@@ -113,12 +120,18 @@ impl SshConfigFile {
     pub(super) fn path(&self) -> &Utf8Path { &self.path }
 
     /// Copies and rewrites the system configuration tree, if present.
-    fn copy_system_config(
+    fn copy_system_config<E: Env + ?Sized>(
         &self,
         system_config: &Utf8Path,
         system_base: &Utf8Path,
+        env: &E,
     ) -> std::io::Result<Option<Utf8PathBuf>> {
-        system::prepare(&self.directory, &self.root, system_base, system_config)
+        let tree = system::SystemTree {
+            private_dir: &self.directory,
+            private_root: &self.root,
+            system_root: system_base,
+        };
+        system::prepare(&tree, system_config, env)
     }
 
     /// Writes the top-level generated configuration file.
@@ -139,6 +152,21 @@ impl Drop for SshConfigFile {
         // The temporary directory may already have been cleaned by the host.
         drop(self.parent.remove_dir_all(&self.name));
     }
+}
+
+/// Returns the platform temporary directory as a UTF-8 path.
+///
+/// On Unix this is the usual `/tmp`-style location, and on Windows it is the
+/// configured user temporary directory from `TEMP`/`TMP`; construction never
+/// assumes a rooted `/tmp` exists.
+fn platform_temp_dir() -> std::io::Result<Utf8PathBuf> {
+    let directory = std::env::temp_dir();
+    Utf8PathBuf::from_path_buf(directory).map_err(|path| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("temporary directory is not UTF-8: {}", path.display()),
+        )
+    })
 }
 
 /// Builds the directory builder for the private configuration tree.

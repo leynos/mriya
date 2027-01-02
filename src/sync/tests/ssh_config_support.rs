@@ -238,6 +238,22 @@ pub(super) fn generated_for(
     system: &FakeSystem,
     user: Option<&Utf8Path>,
 ) -> Result<SshConfigFile, String> {
-    SshConfigFile::create_with_paths(&system.root.join("ssh_config"), &system.root, user)
-        .map_err(|error| format!("creating the generated config: {error}"))
+    generated_for_env(system, user, &[])
+}
+
+/// Creates a generated configuration using `environment` for `${NAME}`
+/// expansion in system includes.
+pub(super) fn generated_for_env(
+    system: &FakeSystem,
+    user: Option<&Utf8Path>,
+    environment: &[(&str, &str)],
+) -> Result<SshConfigFile, String> {
+    let env = crate::test_helpers::mock_env(environment);
+    SshConfigFile::create_with_paths_and_env(
+        &system.root.join("ssh_config"),
+        &system.root,
+        user,
+        &env,
+    )
+    .map_err(|error| format!("creating the generated config: {error}"))
 }
