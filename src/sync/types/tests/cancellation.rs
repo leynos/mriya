@@ -8,7 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::process::{ForwarderWait, RunResultParts, compose_run_result, join_forwarder};
+use super::super::process::{
+    CaptureOutcome,
+    ForwarderWait,
+    RunResultParts,
+    compose_run_result,
+    join_forwarder,
+};
 use crate::{
     cancel::{CancelHandle, Signal},
     sync::SyncError,
@@ -25,7 +31,10 @@ fn a_cancelled_scope_detaches_an_unbounded_forwarder() {
     let (sender, receiver) = std::sync::mpsc::channel::<()>();
     let handle = std::thread::spawn(move || {
         let _received = receiver.recv();
-        Ok::<String, SyncError>(String::from("late"))
+        Ok::<CaptureOutcome, SyncError>(CaptureOutcome {
+            text: String::from("late"),
+            truncated: false,
+        })
     });
     let (cancel, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     cancel.cancel(Signal::Interrupt);
@@ -68,8 +77,11 @@ fn a_cancelled_spawn_race_reports_its_group_stop_note() {
         "ssh",
         RunResultParts {
             status: Ok(status),
-            stdout: Ok(String::from("captured")),
-            stderr: Ok(String::new()),
+            stdout: Ok(CaptureOutcome {
+                text: String::from("captured"),
+                truncated: false,
+            }),
+            stderr: Ok(CaptureOutcome::default()),
         },
         String::from(" (refused to signal process group 0: not an ordinary group ID)"),
     )

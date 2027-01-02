@@ -7,7 +7,12 @@ use super::{
     super::{util::decode_remote_shell, *},
     fixtures::{base_config, decoded_remote_shell, networking},
 };
-use crate::{backend::InstanceNetworking, test_support::ScriptedRunner};
+use crate::{
+    backend::InstanceNetworking,
+    sync::CacheMountOutcome,
+    test_helpers::mock_env,
+    test_support::ScriptedRunner,
+};
 
 #[rstest]
 fn common_ssh_options_includes_identity_flag(
@@ -172,5 +177,172 @@ fn common_ssh_options_omits_blank_known_hosts_file(
             .iter()
             .any(|arg| arg.starts_with("UserKnownHostsFile=")),
         "blank known-hosts path must not emit an option: {args:?}"
+    );
+}
+
+/// Keepalive defaults live in the generated config, not in command-line
+/// options, because `-o` would override the user's `~/.ssh/config`.
+#[rstest]
+fn common_ssh_options_reference_the_generated_config_instead_of_keepalive_options(
+    base_config: SyncConfig,
+) {
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let env = crate::test_helpers::mock_env(&[("HOME", "/home/tester")]);
+    let args: Vec<String> = syncer
+        .common_ssh_options(22, &env)
+        .expect("the injected HOME is decodable")
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+
+    assert_eq!(
+        args.first().map(String::as_str),
+        Some("-F"),
+        "the generated SSH config must be the first option: {args:?}"
+    );
+    assert_eq!(
+        args.get(1).map(String::as_str),
+        Some(syncer.ssh_config_path().as_str()),
+        "the generated config path follows -F: {args:?}"
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|argument| argument.starts_with("ServerAliveInterval=")),
+        "keepalive defaults must not be command-line options: {args:?}"
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|argument| argument.starts_with("ServerAliveCountMax=")),
+        "keepalive defaults must not be command-line options: {args:?}"
+    );
+}
+
+/// Collection SSH commands carry the collection timeout and the deadline.
+#[rstest]
+fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config, runner.clone()).expect("config should validate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    syncer
+        .run_collection_command_until_with_env(
+            &networking,
+            &super::super::CollectionWorkspaceCommand {
+                command: "find ./results -type f",
+                deadline,
+                root_identity: None,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect("the scripted call succeeds");
+
+    assert_eq!(runner.deadlines(), vec![deadline]);
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("one SSH call");
+    let command = invocation.command_string();
+    let ssh_config_option = format!("-F {}", syncer.ssh_config_path());
+    for fragment in [
+        ssh_config_option.as_str(),
+        "ConnectTimeout=15",
+        "root=/remote/path;",
+        "[ -L \"$root\" ]",
+        "cd /proc/self/fd/9 || exit 1; cd . || exit 1; find ./results -type f",
+    ] {
+        assert!(
+            command.contains(fragment),
+            "expected `{fragment}` in {command}"
+        );
+    }
+}
+
+/// Digest commands carry the collection connection timeout and an explicit
+/// deadline, so a guest hash blocked on a filesystem is bounded locally.
+#[rstest]
+fn collection_digest_commands_are_bounded_and_carry_the_connect_timeout(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config, runner.clone()).expect("config should validate");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    syncer
+        .run_collection_command_until_with_env(
+            &networking,
+            &super::super::CollectionWorkspaceCommand {
+                command: "find . -type f",
+                deadline,
+                root_identity: None,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect("the scripted call succeeds");
+
+    assert_eq!(
+        runner.deadlines(),
+        vec![deadline],
+        "the digest deadline must reach the bounded runner"
+    );
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("one SSH call");
+    let command = invocation.command_string();
+    let ssh_config_option = format!("-F {}", syncer.ssh_config_path());
+    for fragment in [
+        ssh_config_option.as_str(),
+        "ConnectTimeout=15",
+        "root=/remote/path;",
+        "[ -L \"$root\" ]",
+        "cd /proc/self/fd/9 || exit 1; cd . || exit 1; find . -type f",
+    ] {
+        assert!(
+            command.contains(fragment),
+            "expected `{fragment}` in {command}"
+        );
+    }
+}
+
+/// The mount call expands a `~/` identity through the injected `HOME`.
+#[rstest]
+fn mount_cache_reads_home_from_the_injected_environment(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let config = SyncConfig {
+        ssh_identity_file: Some(String::from("~/.ssh/id_ed25519")),
+        ..base_config
+    };
+    let syncer = Syncer::new(config, runner.clone()).expect("config should validate");
+    let env = mock_env(&[("HOME", "/home/tester")]);
+
+    let outcome = syncer
+        .mount_cache(&networking, &env)
+        .expect("the scripted mount succeeds");
+
+    assert!(matches!(outcome, CacheMountOutcome::Mounted));
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("the mount makes one SSH call");
+    let command = invocation.command_string();
+    assert!(
+        command.contains("/home/tester/.ssh/id_ed25519"),
+        "the injected HOME must expand the identity: {command}"
     );
 }

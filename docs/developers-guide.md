@@ -526,19 +526,115 @@ case, without touching the process environment.
 Sibling modules keep their parents inside the 400-line budget or separate a
 distinct boundary, and each publishes only what its parent needs:
 
-- `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
-  `parse_override` trims a command-line override and rejects a blank one,
-  `validate_command_args` rejects arguments containing ASCII control
-  characters, and `render_remote_command` quotes each argument with
-  `shell_escape` and joins them into one line. None of them holds state or
-  performs I/O, which is what makes the boundary clean: each is a function of
-  its arguments alone, so the unit tests in `main_tests` exercise them without
-  constructing a backend. `main.rs` declares the module and imports the three
-  names it calls with a private `use`, rather than reaching into the module by
-  path; nothing is re-exported, so the boundary stays one-way. These helpers
+- `src/cli_args.rs` holds the helpers that translate command-line arguments
+  into run inputs: `parse_override` trims a command-line override and rejects a
+  blank one; `validate_command_args` rejects arguments containing ASCII control
+  characters; `render_remote_command` quotes each argument with `shell_escape`
+  and joins them into one line; `command_with_timeout` prepends
+  `timeout --kill-after=30s <N>s` when `--timeout` is set; and
+  `build_collection_request` validates `--collect` paths and prepares the
+  `--collect-to` destination. The first four are pure functions of their
+  arguments, so the unit tests in `main_tests` exercise them without
+  constructing a backend. `build_collection_request` is the one helper here
+  that performs I/O: it creates an absent destination and refuses a non-empty
+  one, before provisioning, so a bad path or destination is reported without
+  allocating an instance. `main.rs` declares the module and its callers import
+  the names they use with a private `use`, rather than reaching into the module
+  by path; nothing is re-exported, so the boundary stays one-way. These helpers
   are reachable from the real run path, unlike the test-backdoor scaffolding
   below, so they are **not** listed in `.cargo/mutants.toml`: an exclusion
   there would hide mutants a production path can reach.
+
+- `src/cli_run.rs` owns the real `mriya run` pipeline after parsing and the
+  test-only fake dispatch: it builds the backend, request and collection
+  request, opens the journal ledger, installs the recording observer and the
+  report-storing collection reporter, and runs `RunOrchestrator::execute_owned`
+  so ownership-aware cleanup handles teardown while the workload outcome
+  survives a teardown failure. It then prints the collection summary to stderr
+  and writes `<collect-to>/mriya-manifest.json`. `execute_prepared_run` and
+  `PreparedRun` split construction from the pipeline so `src/cli_run_tests.rs`
+  can drive the same validation, journal, summary, and manifest path with a
+  loopback backend and fake SSH/rsync transports; its stdout-isolation case
+  re-executes the test binary and asserts the identity marker never reaches the
+  workload streams. `src/main.rs` keeps `run_command` as the thin entry point
+  that preserves the single `#[cfg(test)]` fake-dispatch guard the feature-gate
+  contract pins.
+
+- `src/run/collection.rs` owns the orchestrator's collection seam.
+  `CollectionReporter::collection_finished` receives the `CollectionReport`
+  with a no-op default, `NoopCollectionReporter` is the default quiet reporter,
+  and `RunOrchestrator::with_collection` installs a request and reporter. The
+  orchestrator calls collection once after the pre-hook, workload and post-hook
+  stage ends, before teardown, whatever that stage's outcome, and never turns a
+  collection failure into a `RunError`. No collection runs when provisioning,
+  readiness, sync, mount or cloud-init fails, because the remote stage never
+  started, nor when a signal has cancelled the run, because the workload was
+  interrupted and teardown should proceed promptly.
+
+- `src/collect/manifest.rs` holds the closed, versioned `RunManifest` model,
+  the `phase_timings` and `teardown_outcome` helpers that derive manifest
+  fields from `RecordedObservation`s, the `is_timed_out` hint, and
+  `write_manifest`, which writes a temporary file in the destination directory
+  through a `cap-std` handle and renames it over `mriya-manifest.json`. The
+  model follows the benchmark records: kebab-case outcome vocabularies, integer
+  nanosecond durations, and `deny_unknown_fields` on every struct.
+
+- `src/collect/report.rs` keeps the serializable `CollectionReport` beside
+  `render_collection_summary`, which formats the one-line-per-path stderr
+  summary. The summary names each path, its status, its attempts, its
+  verification status, the file count and the last error, then the total
+  collection time; an empty report renders nothing.
+
+- `src/collect/precheck.rs` performs the early workspace-boundary check for
+  declared paths. Lexical validation cannot see a guest symlink component, so
+  the bounded guest command checks every cumulative component with `[ -L ]` and
+  exits with the sentinel status 42 when one is a symlink; the driver then
+  reports the path as failed with zero attempts and runs neither the digest nor
+  the transfer. Transient check failures are retried within the policy budget.
+  The boundary is enforced again at access time: collection SSH commands and
+  the reverse transfer's `--rsync-path` wrapper open the workspace root, reject
+  a symlink or a root replaced after opening, verify the device and inode
+  identity captured by the boundary check, and change directory through
+  `/proc/self/fd/9`; `src/collect/digest.rs` walks from that anchored root,
+  rejects a symlink prefix in the same command that hashes, and hashes each
+  regular file through a no-follow `find -execdir` helper that streams the
+  bytes into `sha256sum` through a pipe without a file-sized temporary copy and
+  rechecks the leaf for replacement; and the reverse transfer in
+  `src/sync/collect.rs` uses `.` with anchored include rules that select the
+  declared path and exclude everything else, so rsync never follows an
+  intermediate symlink component. `src/collect/digest_step.rs` owns digest
+  fetching, retries and verification. The digest command runs under
+  `CollectionPolicy::digest_timeout` (default 30 minutes, or
+  `mriya run --collect-digest-timeout`) and a deadline expiry is terminal for
+  the path, while setup, the early boundary check and cleanup remain bounded at
+  60 seconds.
+
+- `tests/collect/double.rs` holds `FsRunner`, the filesystem double that maps
+  the guest workspace to a temporary directory and answers boundary checks,
+  digest walks and rsync with real file operations, so the collection suite
+  exercises the driver, command construction, digest fetch, verification and
+  retry policy against real bytes without a paid VM.
+  `tests/collect/rsync_ops.rs` and `tests/collect/rsync_copy.rs` parse the
+  anchored include filters, emulate the wrapper's identity and missing-path
+  checks, and copy without following intermediate symlinks;
+  `tests/collect/race_hook.rs` provides replacement hooks for boundary-race
+  tests and `tests/collect/digest_probe.rs` builds the during-digest leaf-swap
+  prelude. The double records leftover digest directories and offers
+  corruption, failed-digest, failed-rsync and digest-delay hooks;
+  `use_real_rsync` switches transfers to the installed `rsync` binary while
+  rewriting the source operand into the temporary guest root.
+  `tests/collect/fixture.rs` builds the shared `Scenario` around that double: a
+  collection request over a fresh destination, a scripted syncer and helpers to
+  collect, read received bytes and hash them. `tests/collect/fetch_args.rs` and
+  `tests/collect/fetch_lists.rs` pin the rsync argument shape, guarded
+  `--rsync-path` wrapper and anchored filter handling,
+  `tests/collect/transfer.rs` covers the end-to-end outcomes,
+  `tests/collect/boundary.rs` covers symlink-component rejection and real-rsync
+  transfers, `tests/collect/race.rs` replaces components and the workspace root
+  after the precheck and digest, `tests/collect/root_race.rs` replaces the
+  workspace root with another directory and swaps a leaf during hashing, and
+  `tests/collect/live_digest.rs` runs an unresponsive digest over a live
+  loopback SSH server.
 
 - `src/config_diagnostics.rs` renders configuration load errors for the
   binary-facing loaders. `render_without_cli_routes` rebuilds a
@@ -763,8 +859,23 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
   for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
-  code, stdout and stderr; `CommandOutput::is_success` is true only for
-  `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
+  code, stdout, stderr and the `stdout_truncated`/`stderr_truncated` flags;
+  `CommandOutput::is_success` is true only for `Some(0)`, and the conversion to
+  `RemoteCommandOutput` keeps all five fields.
+
+  The streaming runners forward every byte to the parent process stream
+  unchanged, but retain only a bounded tail of each stream for the returned
+  output: `DEFAULT_CAPTURE_LIMIT` is 1 MiB per stream, and
+  `StreamingCommandRunner::with_capture_limit` and
+  `DeadlineCommandRunner::with_capture_limit` override it for tests. A
+  truncated capture is the most recent `capture_limit` bytes decoded lossily as
+  UTF-8, so a retained tail cut mid-character can start with `U+FFFD`;
+  `stdout_truncated` or `stderr_truncated` is set whenever bytes were
+  discarded. Consumers that need complete output, such as the Scaleway
+  janitor's JSON list parsing and the benchmark pre-probe parser, must check
+  the flags and reject a truncated capture instead of misreading the tail.
+  `ProcessCommandRunner` remains a complete-capture runner with both flags
+  false.
 
 - `src/sync/types/command.rs` defines the `CommandRunner` port and its
   `run_until(program, args, deadline)` default. The default delegates to `run`
@@ -775,6 +886,22 @@ distinct boundary, and each publishes only what its parent needs:
   deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
+
+  The port also provides `run_captured` and `run_captured_until`. Because the
+  port cannot tell whether a custom runner's `run` forwards output, both
+  defaults refuse with `SyncError::CaptureOnlyUnsupported` without executing
+  the command; `run_captured_until` delegates to `run_captured`. A custom
+  runner whose `run` already captures without forwarding must override
+  `run_captured` explicitly. Streaming runners override both methods to read
+  the child's pipes without forwarding bytes to the process streams:
+  `StreamingRequest::forward` selects `ProcessStream` or `io::sink()` in the
+  forwarder, while the bounded `TailBuffer` capture and the deadline and
+  cancellation bounds are unchanged. `ProcessCommandRunner::run` already
+  captures, so it also overrides `run_captured`, and `ScriptedRunner` overrides
+  both capture-only methods. `SshCall::capture_only` selects these methods for
+  collection SSH calls, and collection rsync transfers call `run_captured`
+  directly, so the internal root-identity marker never reaches the workload's
+  stdout. `ConnectTimeout` and other non-collection calls keep forwarding.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -810,13 +937,46 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/sync/ssh.rs` owns every SSH invocation: argument construction,
   environment-injected identity expansion, and the optional deadline through
   `SshCall`. Each remote entry point has an env-accepting variant
-  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
-  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The run
-  phases call `sync_workspace_with_env`, which resolves the domain-neutral
-  `WorkspaceSource` at this adapter edge. The readiness gate exposes
-  `wait_for_authenticated_ssh_with_policy_and_env` beside its policy wrapper.
-  `Syncer::mount_cache` also lives here, so the cache-mount payload, its
-  execution and its typed classification stay in the adapter.
+  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env`,
+  `run_remote_raw_checked_with_env` and `run_remote_raw_until_with_env`); the
+  plain forms use `DefaultEnv`. The run phases call `sync_workspace_with_env`,
+  which resolves the domain-neutral `WorkspaceSource` at this adapter edge. The
+  readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
+  beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
+  cache-mount payload, its execution and its typed classification stay in the
+  adapter.
+
+- `src/sync/ssh_config.rs` owns the per-`Syncer` private OpenSSH configuration
+  tree that carries Mriya's keepalive defaults. OpenSSH applies the first value
+  it sees, so keepalive settings passed as `-o` options would override the
+  user's configuration; instead the generated file is passed with `-F`,
+  includes the account user configuration through `%d/.ssh/config` (preserving
+  OpenSSH's account-home lookup rather than `HOME`-dependent tilde expansion),
+  includes a privately copied system configuration whose relative includes are
+  rewritten to absolute private paths, and sets `ServerAliveInterval` and
+  `ServerAliveCountMax` in a `Host *` fallback.
+  `src/sync/ssh_config/directive.rs` parses and renders `Include` lines,
+  `glob/mod.rs` (with `glob/pattern.rs`, `glob/matcher.rs` and `glob/class.rs`)
+  expands system include patterns; the matcher implements `*`, `?` and `[...]`
+  brackets including POSIX `[:name:]` classes with the ASCII membership
+  `glob(3)` uses, treats an unknown class name as a non-match, and consumes
+  backslash-escaped metacharacters as literal characters, so `foo\?.conf`
+  selects the file `foo?.conf` rather than a wildcard match. `tokens.rs` expands
+  `${NAME}` environment references and rewrites runtime tokens for matching,
+  and `system.rs` copies and rewrites the system tree. Token-bearing relative
+  includes copy matching system files into a mirrored private tree and keep the
+  runtime token so OpenSSH still selects the host-specific file while nested
+  relative includes stay anchored below the system base; a known absolute
+  environment expansion is preserved. The tree is created in the platform
+  temporary directory with owner-only permissions and removed when the syncer
+  drops. `src/sync/tests/ssh_config.rs` proves precedence, account-home
+  isolation, relative, token-bearing, absolute-environment and nested relative
+  system include handling, privacy and removal through the real `ssh -G`
+  renderer; `src/sync/tests/ssh_config_dynamic.rs` covers runtime-token,
+  absolute-environment and nested relative include semantics;
+  `src/sync/tests/ssh_config_platform.rs` checks platform temporary-directory
+  construction on every target; path fixtures live in
+  `src/sync/tests/ssh_config_support.rs`.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
   the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout

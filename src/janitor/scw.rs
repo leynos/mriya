@@ -34,8 +34,23 @@ impl<R: CommandRunner> Janitor<R> {
     }
 
     /// Runs `scw` with `args` and returns only its standard output.
+    ///
+    /// A truncated capture is rejected before parsing: JSON cut off at the
+    /// capture limit would otherwise surface as a misleading parse error.
     fn run_scw_json(&self, args: &[&str], resource: ResourceType) -> Result<String, JanitorError> {
-        self.run_scw(args, resource).map(|out| out.stdout)
+        let output = self.run_scw(args, resource)?;
+        if output.stdout_truncated {
+            return Err(JanitorError::CommandFailure {
+                program: self.config.scw_bin.clone(),
+                status: output.code,
+                status_text: String::from("truncated"),
+                stderr: format!(
+                    "{}: stdout exceeded the capture limit and was truncated before JSON parsing",
+                    resource.as_str()
+                ),
+            });
+        }
+        Ok(output.stdout)
     }
 
     /// Parses a `scw ... list -o json` payload into typed items.

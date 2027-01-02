@@ -4,13 +4,7 @@
 //! scripted backend and assert what the provider saw and which notes reached
 //! the caller.
 
-use std::{
-    ffi::OsString,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use mriya::{
@@ -25,41 +19,17 @@ use mriya::{
     RunWarning,
     Signal,
     run::RunInputs,
-    sync::{CommandOutput, CommandRunner, SyncError, Syncer},
+    sync::Syncer,
     test_support::ScriptedRunner,
 };
 use rstest::rstest;
 use tokio::runtime::Runtime;
 
 use super::{
+    signal_runner::SignalKilledSyncRunner,
     test_doubles::ScriptedBackend,
     test_helpers::{RunContext, RunContextResult, run_context_result},
 };
-
-/// Runner that cancels the run as the workspace sync starts.
-///
-/// The fixture queues the authenticated readiness probe before each
-/// scenario's own remote work, so the second call is the rsync. Cancelling
-/// before delegating models a signal that kills the sync child, and the
-/// scripted response is the failure the killed process reports.
-#[derive(Clone, Debug)]
-struct SignalKilledSyncRunner {
-    /// Scripted outcomes the fixture supplies.
-    inner: ScriptedRunner,
-    /// Cancellation handle the sync call pulls.
-    cancel: CancelHandle,
-    /// Number of runner calls observed so far.
-    calls: Arc<AtomicUsize>,
-}
-
-impl CommandRunner for SignalKilledSyncRunner {
-    fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
-            self.cancel.cancel(Signal::Interrupt);
-        }
-        self.inner.run(program, args)
-    }
-}
 
 /// A sync failure caused by an arriving signal is reported as a cancellation,
 /// so the process exits with the signal status rather than 1.
@@ -70,11 +40,7 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
     // models a process killed before it could report a status.
     context.runner.push_missing_exit_code();
     let (cancel, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
-    let runner = SignalKilledSyncRunner {
-        inner: context.runner.clone(),
-        cancel,
-        calls: Arc::new(AtomicUsize::new(0)),
-    };
+    let runner = SignalKilledSyncRunner::new(context.runner.clone(), cancel);
     let syncer = Syncer::new(context.sync_config.clone(), runner)
         .expect("the signal-aware syncer should build");
     let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer);

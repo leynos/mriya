@@ -121,6 +121,8 @@ fn a_cancelled_run_stops_a_background_descendant_of_an_exited_leader() {
             code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         }
     );
     assert!(

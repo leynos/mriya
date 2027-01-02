@@ -78,6 +78,29 @@ jobs:
             sudo apt-get install --yes rsync
           fi
           rsync --version
+      - name: Install OpenSSH server
+        # The live digest regression test starts an unprivileged loopback
+        # `sshd` and a real SSH client, and fails rather than skipping when
+        # either binary is absent. Ubuntu images usually ship the client and
+        # server packages; install them only when this one does not, then
+        # prove the server binary runs.
+        run: |
+          need_openssh=0
+          if ! command -v ssh-keygen >/dev/null 2>&1; then
+            need_openssh=1
+          elif ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
+            need_openssh=1
+          fi
+          if [ "$need_openssh" = 1 ]; then
+            sudo apt-get update
+            sudo apt-get install --yes openssh-client openssh-server
+          fi
+          ssh -V
+          sshd_path=$(command -v sshd || true)
+          if [ -z "$sshd_path" ]; then
+            sshd_path=/usr/sbin/sshd
+          fi
+          "$sshd_path" -V
       - name: Generate coverage
         env:
           # One of the two exclusions from the build standard: a coverage build is a

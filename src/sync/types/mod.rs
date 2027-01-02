@@ -10,6 +10,8 @@ mod process;
 mod runner;
 
 #[cfg(test)]
+mod forwarding_tests;
+#[cfg(test)]
 mod tests;
 
 pub use command::CommandRunner;
@@ -24,4 +26,4 @@ pub(in crate::sync) use process::{
     StopOutcome,
     kill_tree as process_kill_tree,
 };
-pub use runner::{DeadlineCommandRunner, StreamingCommandRunner};
+pub use runner::{DEFAULT_CAPTURE_LIMIT, DeadlineCommandRunner, StreamingCommandRunner};

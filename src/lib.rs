@@ -13,6 +13,7 @@ mod bootstrap;
 pub mod cancel;
 pub mod cleanup;
 pub mod cloud_init;
+pub mod collect;
 pub mod config;
 pub mod config_store;
 pub mod init;
@@ -101,6 +102,8 @@ pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use recovery::{JournalError, JournalRecord, JournalStore, RecoveryJournal};
 pub use run::{
+    CollectionReporter,
+    NoopCollectionReporter,
     ObservedRun,
     RunCancellation,
     RunCleanupFailure,
@@ -117,6 +120,7 @@ pub use scaleway::{
 };
 pub use sync::{
     CommandOutput,
+    DEFAULT_CAPTURE_LIMIT,
     DEFAULT_REMOTE_PATH,
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,

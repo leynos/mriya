@@ -152,6 +152,8 @@ pub fn output() -> RemoteCommandOutput {
         exit_code: Some(0),
         stdout: String::new(),
         stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
     }
 }
 

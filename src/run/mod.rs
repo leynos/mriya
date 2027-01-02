@@ -15,15 +15,18 @@ use mockable::{DefaultEnv, Env};
 
 mod cancel_error;
 mod cloud_init_wait;
+mod collection;
 mod error;
 mod finish;
 mod flow;
 mod mount;
 mod observation;
 mod phases;
+mod policy;
 mod support;
 
 pub use cancel_error::RunCancellation;
+pub use collection::{CollectionReporter, NoopCollectionReporter};
 pub use error::{RunCleanupFailure, RunError, RunOutcome, RunWarning};
 
 use crate::{
@@ -34,7 +37,7 @@ use crate::{
     ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer, WorkspaceSource},
+    sync::{CommandRunner, RemoteCommandOutput, Syncer, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -108,9 +111,29 @@ pub struct ObservedRun {
     /// returns it.
     pub output: RemoteCommandOutput,
     /// Standard output of the pre-workload hook, when one was configured.
+    ///
+    /// When `pre_stdout_truncated` is `true`, this is the retained tail of the
+    /// hook's standard output rather than the complete stream.
     pub pre_stdout: Option<String>,
+    /// Whether the pre-workload hook's standard output exceeded the capture
+    /// limit and retained only its tail.
+    pub pre_stdout_truncated: bool,
     /// Standard output of the post-workload hook, when one was configured.
+    ///
+    /// When `post_stdout_truncated` is `true`, this is the retained tail of the
+    /// hook's standard output rather than the complete stream.
     pub post_stdout: Option<String>,
+    /// Whether the post-workload hook's standard output exceeded the capture
+    /// limit and retained only its tail.
+    pub post_stdout_truncated: bool,
+}
+
+/// Standard output captured from one optional workload hook.
+pub(super) struct HookCapture {
+    /// Standard output, or its retained tail when truncated.
+    pub(super) stdout: String,
+    /// Whether standard output exceeded the capture limit.
+    pub(super) truncated: bool,
 }
 
 /// Executes the remote run flow using the provided backend and syncer.
@@ -152,6 +175,12 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
+    /// Optional artefact collection and the reporter for its report.
+    ///
+    /// `None` on every ordinary run, so a run without collection makes exactly
+    /// the remote calls it always did. Collection runs once after the remote
+    /// stage ends and before teardown.
+    collection: Option<collection::CollectionConfig>,
 }
 
 impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
@@ -191,6 +220,7 @@ where
             pre_workload_command: None,
             post_workload_command: None,
             reporter: None,
+            collection: None,
         }
     }
 
@@ -295,47 +325,6 @@ where
     pub fn with_env(mut self, env: impl Env + 'static) -> Self {
         self.env = Box::new(env);
         self
-    }
-
-    /// Runs an optional hook command.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. A hook that exits non-zero has not done
-    /// its job: its output may be a partial probe or no probe at all, and a
-    /// benchmark must not record a measurement the hook did not make.
-    fn run_hook(
-        &self,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<String>, StepFailure<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
-        match self
-            .syncer
-            .run_remote_raw_with_env(networking, command, self.env.as_ref())
-        {
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                Err(StepFailure::Error(RunError::Remote {
-                    message: err.to_string(),
-                    source: err,
-                }))
-            }
-            Err(err) => Err(StepFailure::Error(RunError::Remote {
-                message: err.to_string(),
-                source: err,
-            })),
-        }
     }
 
     /// Releases the cache volume before cleanup so the guest stops writing.

@@ -32,7 +32,7 @@ mod test_backdoors;
 
 use cli::{Cli, InitCommand, RecoverCommand, RunCommand};
 #[cfg(test)]
-use cli_args::{parse_override, render_remote_command, validate_command_args};
+use cli_args::parse_override;
 #[cfg(test)]
 pub(crate) use cli_commands::{
     apply_instance_overrides_with,
@@ -53,6 +53,9 @@ use mriya::{
 };
 
 mod cli_args;
+mod cli_run;
+#[cfg(test)]
+mod main_collection_tests;
 
 #[cfg(test)]
 mod main_request_tests;
@@ -112,6 +115,10 @@ pub(crate) enum CliError {
     /// The cloud-init flags were conflicting, empty, or named an unreadable file.
     #[error("invalid cloud-init configuration: {0}")]
     InvalidCloudInit(String),
+    /// A `--collect` path broke a rule, or the `--collect-to` destination
+    /// could not be prepared.
+    #[error("invalid collection configuration: {0}")]
+    InvalidCollection(String),
     /// The `init` workflow failed.
     #[error("init failed: {0}")]
     Init(Box<InitError<ScalewayBackendError>>),

@@ -14,6 +14,7 @@ mod scratch;
 mod steps;
 
 use scratch::ScratchRun;
+pub(in crate::run) use steps::RunPhase as PhaseView;
 use steps::{RunPhase, StepFailureInputs, compose_step_failure, compose_teardown_failure};
 
 use super::{

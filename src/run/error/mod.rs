@@ -276,6 +276,8 @@ mod tests {
             exit_code: code,
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         }
     }
 

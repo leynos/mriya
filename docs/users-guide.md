@@ -203,6 +203,168 @@ labels are resolved for the selected architecture and zone:
 Unsupported values yield provider-specific errors (for example, unknown
 instance types).
 
+## Collect artefacts before teardown
+
+`mriya run` can copy declared paths from the remote workspace into a local
+directory before the instance is torn down, including after a failed, timed-out
+or disconnected workload. Pass `--collect-to <DIR>` to name the destination and
+repeat `--collect <PATH>` for each path to copy:
+
+<!-- tested-example: collect-command -->
+```bash
+mriya run --collect results --collect logs --collect-to ./artefacts -- cargo test
+```
+
+`--collect` requires `--collect-to`. `--collect-to` on its own writes only the
+run manifest and copies nothing. `--timeout <SECONDS>` prefixes the remote
+command with `timeout --kill-after=30s <N>s`, so a command that exceeds the
+deadline is stopped and collection still runs; the value must be a positive
+integer. `--collect-digest-timeout <SECONDS>` raises or lowers the per-digest
+budget for this run; it requires `--collect-to` and must be a positive integer.
+
+### Path and destination rules
+
+Each `--collect` path is relative to the remote workspace and is normalized by
+stripping trailing slashes and a leading `./`. An absolute path, a `..`
+component, a `.` or empty component, a backslash, an ASCII control character,
+or a path beginning with `-` is rejected before provisioning. The first
+component must not be `mriya-manifest.json` or `.mriya-collect`, because those
+names are reserved for Mriya's own files; the comparison is case-insensitive.
+Two declared paths that normalize to the same name, or one that contains the
+other, are also rejected.
+
+The destination is created when absent and must be empty when present. An
+existing non-empty destination fails before any instance is created. Its
+canonical absolute path is used in rsync operands, so a directory name
+containing `:` stays local. Collected files mirror the declared path below the
+destination, so `--collect results` writes `<DIR>/results/...`.
+
+### Guest prerequisites
+
+Collection needs rsync 3.0.0 or later, GNU `find`, GNU coreutils `dd`,
+`realpath`, `stat` and `sha256sum` on the guest. Collection commands and the
+reverse transfer's remote rsync open the workspace root through a guarded
+wrapper and reject a symlink or a root replaced after opening, then change
+directory through an open descriptor. The first successful boundary check also
+reports the opened root's device and inode identity, and later digest and
+transfer commands reject a root that no longer has that identity, so replacing
+the root between commands is detected. The digest walks from that anchored root
+with GNU `find`; each regular file is opened with a no-follow descriptor,
+streamed directly into `sha256sum` through a pipe without a file-sized guest
+temporary copy, and rechecked for replacement while it is hashed, and any
+symlink component fails the path. The reverse transfer uses `.` with anchored
+include rules that select the declared path and exclude everything else, so
+rsync never follows an intermediate symlink component. On a guest without the
+digest tools the digest step fails, verification is reported as `unavailable`,
+and the transfer still runs.
+
+### Verification and retries
+
+The guest produces one NUL-delimited listing per path before the transfer:
+SHA-256 digests computed from files opened through no-follow descriptors. After
+the transfer, Mriya hashes each received regular file locally with a fixed-size
+buffer and compares the two sets. Each path is reported as one of:
+
+- `collected` — the transfer succeeded and every file matched the guest
+  digest with no unexpected file;
+- `unverified` — the transfer succeeded but verification could not be
+  confirmed: the guest digest was unavailable, or the received files mismatch
+  (the report names differing, missing and unexpected files);
+- `failed` — the transfer failed after every attempt.
+
+The digest step and the transfer are each retried up to three times with a two
+second delay; a digest that reaches its timeout is not retried. A failure for
+one path never stops the others. The guest digest directory is created
+exclusively under `/tmp` for the run and removed afterwards.
+
+### Timeout and connection drops
+
+Mriya passes SSH a private generated configuration file with `-F` in the
+platform temporary directory (not a hard-coded `/tmp`, so Windows hosts without
+a rooted `/tmp` still construct a syncer). That file includes your account
+home's `.ssh/config` through `%d/.ssh/config` (the same account-home lookup
+OpenSSH uses, independent of `HOME`) and a privately copied system
+configuration whose includes are rewritten to keep their `/etc/ssh` base.
+Relative token- and environment-bearing system includes copy the matching
+system files into a private mirrored tree so nested relative includes keep the
+system base, while a known absolute `${NAME}` expansion is preserved rather
+than prefixed. It then sets `ServerAliveInterval 15` and
+`ServerAliveCountMax 4` in a `Host *` fallback, so a dropped connection ends
+SSH and collection can start while any value you set for those options still
+takes precedence. The private tree is created with owner-only permissions and
+removed when the syncer is dropped. The guest digest command is bounded at 30
+minutes by default so a digest blocked on a guest filesystem cannot hold
+teardown open while `sshd` still answers keepalives; a healthy hash of a large
+artefact fits that budget, and callers can raise it with
+`--collect-digest-timeout` or library callers can change
+`CollectionPolicy::digest_timeout`. The guest directory setup, workspace
+boundary check and cleanup commands are bounded at 60 seconds. With
+`--timeout`, a workload that exceeds the deadline exits 124 from `timeout`, and
+one that ignores `SIGTERM` is killed after 30 seconds and exits 137. The
+manifest's `timed_out` hint is true when a timeout was set and the status is
+124 or 137. Status 124 is the `timeout` utility's own signal of an expired
+deadline, but status 137 can also come from `SIGKILL` for another reason, so
+the hint is not proof either way.
+
+### Output isolation
+
+Only the workload's own output is forwarded to the terminal's standard output
+and standard error. Collection commands and transfers capture their output
+internally: the workspace boundary check's internal root-identity marker and
+any rsync digest output stay out of the workload streams, so a caller capturing
+`mriya run`'s stdout receives exactly the workload's output. The collection
+summary is printed on stderr after the run, and the manifest records the report.
+
+### Exit-status policy
+
+Collection and manifest failures never change the exit status of a completed
+run. If the workload produced an exit status and teardown succeeded,
+`mriya run` returns that status unchanged, even when a path failed collection
+or the manifest could not be written; collection results are printed on stderr
+and the manifest records the failure. A teardown failure still exits 1 and
+keeps the remote status in its message, as before.
+
+### The run manifest
+
+When `--collect-to` is given, Mriya writes `<DIR>/mriya-manifest.json` after
+teardown, and also after provisioning or sync errors. The file is written to a
+temporary file in the same directory and renamed into place, so a reader sees
+either the previous manifest or the complete one. The manifest is closed and
+versioned (`schema_version` 1) and records:
+
+- the `mriya` version;
+- `command`, the workload argument vector, and `rendered_command`, the line
+  sent over SSH including any timeout wrapper;
+- `timeout_seconds` when `--timeout` was set;
+- `started_at_unix_ms` and `ended_at_unix_ms`;
+- `phases`, with `phase`, `segment`, `duration_nanos` and `status`;
+- `outcome` (`completed` or `error`), `exit_status` and `timed_out`;
+- `error` when the run failed;
+- `teardown` (`succeeded`, `failed`, `unverified` or `not-run`);
+- `collection`, the full collection report or `null` when collection did not
+  run (for example after a sync failure).
+
+### Limits
+
+Collection and the manifest are written only on resolved outcomes. A handled
+`SIGINT` or `SIGTERM` cancels the run: Mriya skips collection, still attempts
+teardown and writes the manifest if cleanup resolves. A signal that arrives
+during cleanup can interrupt it. A failure to create the guest digest directory
+skips verification for every path but still transfers the files; a failure to
+prepare the destination prevents provisioning entirely. Before hashing or
+transferring a declared path, every cumulative component of that path is
+checked in the workspace: a path that traverses or ends in a symbolic link
+fails without transferring anything. Collection commands and the reverse
+transfer anchor at an opened workspace root, reject a symlink or replaced root,
+verify the root's device and inode identity captured by the boundary check,
+recheck every prefix for a symbolic link in the same digest command that
+hashes, open each file with a no-follow descriptor while hashing, and select
+the declared path through anchored include rules for rsync, so a component or
+workspace root replaced between validation and access cannot redirect hashing
+or copying outside the workspace. Symlinks inside a collected tree that point
+outside it are dropped by rsync's `--safe-links`, and symlinks are never
+followed or hashed locally.
+
 ## Boot volume
 
 Choosing an instance type chooses CPU and RAM. It does not, on its own, choose

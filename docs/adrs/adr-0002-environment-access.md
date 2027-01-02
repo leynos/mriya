@@ -148,9 +148,10 @@ text above:
 - `RunOrchestrator::with_env` and `InitOrchestrator::with_env` install the
   environment used for `~/` identity expansion; both constructors default to
   `DefaultEnv`.
-- `Syncer::sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
-  `run_remote_raw_until_with_env` thread that environment through rsync's
-  `--rsh` and every SSH call; the plain entry points keep using `DefaultEnv`.
+- `Syncer::sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env`,
+  `run_remote_raw_checked_with_env` and `run_remote_raw_until_with_env` thread
+  that environment through rsync's `--rsh` and every SSH call; the plain entry
+  points keep using `DefaultEnv`.
 - `Syncer::wait_for_authenticated_ssh_with_env` and
   `wait_for_authenticated_ssh_with_policy_and_env` expose the readiness probe's
   environment, so the gate can be tested with `mockable::MockEnv`.

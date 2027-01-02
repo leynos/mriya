@@ -6,11 +6,12 @@
 
 use std::fmt::Display;
 
-use super::{RunError, RunOrchestrator, StepFailure};
+use super::{HookCapture, ObservedRun, RunError, RunOrchestrator, StepFailure};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::record::PhaseKind,
     bootstrap::BootstrapFailure,
+    cancel::Cancellation,
     sync::{CommandRunner, RemoteCommandOutput, SyncDestination, WorkspaceSource},
     volume::VolumeBackend,
 };
@@ -106,6 +107,68 @@ where
                 .run_remote_with_env(networking, remote_command, self.env.as_ref())
         }) {
             Ok(result) => Ok(result),
+            Err(err) => Err(StepFailure::Error(RunError::Remote {
+                message: err.to_string(),
+                source: err,
+            })),
+        }
+    }
+
+    /// Runs the remote stage: the optional pre-hook, the workload and the
+    /// optional post-hook.
+    ///
+    /// The stage is split from the phase sequence so collection can run once
+    /// after any outcome, including a hook or workload failure, before
+    /// teardown. A hook that is not configured is not run at all: there is no
+    /// empty command and no extra round trip.
+    pub(super) fn run_remote_stage(
+        &self,
+        phase: &super::flow::PhaseView<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<ObservedRun, StepFailure<B::Error>> {
+        super::support::check_cancelled(cancellation)?;
+        let pre = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
+        super::support::check_cancelled(cancellation)?;
+        let output = self.run_remote(phase.networking, phase.remote_command)?;
+        // A signal that arrived while the blocking SSH call ran killed the
+        // child; the command's own status is then meaningless, and the run is
+        // reported as cancelled rather than as a remote failure.
+        super::support::check_cancelled(cancellation)?;
+        let post = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
+        Ok(ObservedRun {
+            output,
+            pre_stdout: pre.as_ref().map(|capture| capture.stdout.clone()),
+            pre_stdout_truncated: pre.is_some_and(|capture| capture.truncated),
+            post_stdout: post.as_ref().map(|capture| capture.stdout.clone()),
+            post_stdout_truncated: post.is_some_and(|capture| capture.truncated),
+        })
+    }
+
+    /// Runs an optional hook command.
+    ///
+    /// A hook that is not configured is not run at all: there is no empty
+    /// command and no extra round trip. A hook that exits non-zero has not
+    /// done its job: its output may be a partial probe or no probe at all,
+    /// and a benchmark must not record a measurement the hook did not make.
+    /// The capture's truncation flag is returned alongside its text so a
+    /// consumer that needs the whole output can reject a truncated capture
+    /// rather than misread a tail.
+    fn run_hook(
+        &self,
+        networking: &InstanceNetworking,
+        hook: Option<&str>,
+    ) -> Result<Option<HookCapture>, StepFailure<B::Error>> {
+        let Some(command) = hook else {
+            return Ok(None);
+        };
+        match self
+            .syncer
+            .run_remote_raw_checked_with_env(networking, command, self.env.as_ref())
+        {
+            Ok(output) => Ok(Some(HookCapture {
+                stdout: output.stdout,
+                truncated: output.stdout_truncated,
+            })),
             Err(err) => Err(StepFailure::Error(RunError::Remote {
                 message: err.to_string(),
                 source: err,

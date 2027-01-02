@@ -5,7 +5,7 @@
 
 use std::process::ExitStatus;
 
-use super::super::destination::CommandOutput;
+use super::{super::destination::CommandOutput, forwarding::CaptureOutcome};
 use crate::sync::SyncError;
 
 /// Composes the run's result from the child status and both joined streams.
@@ -48,9 +48,9 @@ pub(crate) struct RunResultParts {
     /// How waiting for the child ended.
     pub(crate) status: Result<ExitStatus, SyncError>,
     /// Standard output captured by the forwarder.
-    pub(crate) stdout: Result<String, SyncError>,
+    pub(crate) stdout: Result<CaptureOutcome, SyncError>,
     /// Standard error captured by the forwarder.
-    pub(crate) stderr: Result<String, SyncError>,
+    pub(crate) stderr: Result<CaptureOutcome, SyncError>,
 }
 
 /// Returns the captured output, or the first forwarder error with the other
@@ -60,14 +60,16 @@ pub(crate) struct RunResultParts {
 /// stream must not discard the other stream's warning.
 pub(crate) fn collect_output(
     code: Option<i32>,
-    stdout: Result<String, SyncError>,
-    stderr: Result<String, SyncError>,
+    stdout: Result<CaptureOutcome, SyncError>,
+    stderr: Result<CaptureOutcome, SyncError>,
 ) -> Result<CommandOutput, SyncError> {
     match (stdout, stderr) {
         (Ok(captured_out), Ok(captured_err)) => Ok(CommandOutput {
             code,
-            stdout: captured_out,
-            stderr: captured_err,
+            stdout: captured_out.text,
+            stderr: captured_err.text,
+            stdout_truncated: captured_out.truncated,
+            stderr_truncated: captured_err.truncated,
         }),
         (Err(err), other) => Err(with_forwarder_cleanup(err, [None, forwarder_note(&other)])),
         (Ok(_), Err(err)) => Err(with_forwarder_cleanup(err, [None, None])),
@@ -117,7 +119,7 @@ fn should_merge_note(note: &str, stop_note: &str) -> bool {
 }
 
 /// Returns the cleanup note a detached forwarder reported, if any.
-fn forwarder_note(result: &Result<String, SyncError>) -> Option<&str> {
+fn forwarder_note(result: &Result<CaptureOutcome, SyncError>) -> Option<&str> {
     match result {
         Err(
             SyncError::DeadlineExceeded { stop_note, .. } | SyncError::Cancelled { stop_note, .. },

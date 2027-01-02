@@ -7,12 +7,12 @@
 
 use std::{
     ffi::OsString,
-    process::{Child, Command, ExitStatus, Output, Stdio},
+    process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
-use super::{command::CommandRunner, destination::CommandOutput};
+use super::{command::CommandRunner, destination::CommandOutput, runner::DEFAULT_CAPTURE_LIMIT};
 #[cfg(unix)]
 use crate::sync::registry::should_isolate_group;
 use crate::sync::{
@@ -20,20 +20,30 @@ use crate::sync::{
     registry::{
         Registration,
         complete_registered_child,
-        poll_registered_child,
         register_child,
         terminate_registered_child,
-        wait_for_registered_child,
     },
 };
 
 mod forwarding;
 mod group_stop;
 mod result;
+mod wait;
 
 #[cfg(test)]
 pub(super) use result::collect_output;
 pub(super) use result::{RunResultParts, compose_run_result};
+#[cfg(test)]
+use wait::wait_error;
+pub(super) use wait::{DEADLINE_POLL_INTERVAL, completed_in_time};
+use wait::{
+    ProcessStream,
+    StopCallback,
+    run_captured,
+    spawn_error,
+    wait_for_child,
+    wait_for_output,
+};
 #[cfg(test)]
 mod process_tests;
 #[cfg(all(test, unix))]
@@ -41,7 +51,7 @@ mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
-pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+pub(super) use forwarding::{CaptureOutcome, ForwarderWait, forward_stream, join_forwarder};
 #[cfg(unix)]
 pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
 #[cfg(all(test, unix))]
@@ -66,6 +76,8 @@ impl CommandRunner for ProcessCommandRunner {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         })
     }
 
@@ -78,28 +90,59 @@ impl CommandRunner for ProcessCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline), None)
+        run_streaming(bounded_request(program, args, deadline, true))
+    }
+
+    /// A plain `run` already captures without forwarding, so capture-only
+    /// execution delegates to it explicitly.
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
+
+    /// A bounded capture-only call uses the same process-group machinery but
+    /// discards output instead of forwarding it to this process's streams.
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming(bounded_request(program, args, deadline, false))
     }
 }
 
-/// How often a deadline-bounded wait checks whether its child has exited.
-const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
-
-/// The stop operation a streaming run uses at its deadline and when its scope
-/// was already cancelled.
-type StopCallback<'a> = &'a dyn Fn(u64) -> String;
-
 /// What a streaming run executes.
 #[derive(Clone, Copy)]
-struct StreamingRequest<'a> {
+pub(super) struct StreamingRequest<'a> {
     /// Program to execute.
-    program: &'a str,
+    pub(super) program: &'a str,
     /// Arguments passed to the program.
-    args: &'a [OsString],
+    pub(super) args: &'a [OsString],
     /// Optional deadline bounding the run.
-    deadline: Option<Instant>,
+    pub(super) deadline: Option<Instant>,
     /// Operation scope whose cancellation may terminate the child.
-    scope: Option<u64>,
+    pub(super) scope: Option<u64>,
+    /// Maximum bytes retained for each captured stream.
+    pub(super) capture_limit: usize,
+    /// Whether each chunk is forwarded to this process's matching stream.
+    pub(super) forward: bool,
+}
+
+/// Builds a bounded streaming request with no cancellation scope.
+const fn bounded_request<'a>(
+    program: &'a str,
+    args: &'a [OsString],
+    deadline: Instant,
+    forward: bool,
+) -> StreamingRequest<'a> {
+    StreamingRequest {
+        program,
+        args,
+        deadline: Some(deadline),
+        scope: None,
+        capture_limit: DEFAULT_CAPTURE_LIMIT,
+        forward,
+    }
 }
 
 /// Runs a child, forwarding its streams, and waits for it.
@@ -108,18 +151,7 @@ struct StreamingRequest<'a> {
 /// cannot outlive the caller's budget even when the child never exits. The
 /// bound is checked before spawning as well, so a phase that has already spent
 /// its budget starts no process at all.
-pub(super) fn run_streaming(
-    program: &str,
-    args: &[OsString],
-    deadline: Option<Instant>,
-    scope: Option<u64>,
-) -> Result<CommandOutput, SyncError> {
-    let request = StreamingRequest {
-        program,
-        args,
-        deadline,
-        scope,
-    };
+pub(super) fn run_streaming(request: StreamingRequest<'_>) -> Result<CommandOutput, SyncError> {
     run_streaming_with_stop(request, &terminate_registered_child)
 }
 
@@ -137,6 +169,8 @@ fn run_streaming_with_stop(
         args,
         deadline,
         scope,
+        capture_limit,
+        forward,
     } = request;
     ensure_before_deadline(program, deadline)?;
     let mut command = Command::new(program);
@@ -148,14 +182,18 @@ fn run_streaming_with_stop(
     let isolated = isolate_process_group(&mut command, deadline);
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
 
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|stdout| forward_stream(stdout, false, program));
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        forward_stream(
+            stdout,
+            stream_writer(forward, false),
+            program,
+            capture_limit,
+        )
+    });
     let stderr_handle = child
         .stderr
         .take()
-        .map(|stderr| forward_stream(stderr, true, program));
+        .map(|stderr| forward_stream(stderr, stream_writer(forward, true), program, capture_limit));
 
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
@@ -194,12 +232,22 @@ fn run_streaming_with_stop(
     )
 }
 
+/// Returns the writer that forwards one child stream, or discards it in
+/// capture-only mode.
+fn stream_writer(forward: bool, is_stderr: bool) -> Box<dyn std::io::Write + Send + 'static> {
+    if forward {
+        Box::new(ProcessStream { is_stderr })
+    } else {
+        Box::new(std::io::sink())
+    }
+}
+
 /// The two forwarder handles a streaming child produced.
 struct StreamHandles {
     /// Captures and forwards the child's standard output.
-    stdout: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    stdout: Option<thread::JoinHandle<Result<CaptureOutcome, SyncError>>>,
     /// Captures and forwards the child's standard error.
-    stderr: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    stderr: Option<thread::JoinHandle<Result<CaptureOutcome, SyncError>>>,
 }
 
 /// Joins both stream forwarders, keeping each stream's outcome separate.
@@ -212,7 +260,10 @@ fn join_streams(
     deadline: Option<Instant>,
     scope: Option<u64>,
     handles: StreamHandles,
-) -> (Result<String, SyncError>, Result<String, SyncError>) {
+) -> (
+    Result<CaptureOutcome, SyncError>,
+    Result<CaptureOutcome, SyncError>,
+) {
     let StreamHandles { stdout, stderr } = handles;
     let joined_stdout = join_forwarder(
         stdout,
@@ -284,115 +335,5 @@ fn isolate_process_group(command: &mut Command, deadline: Option<Instant>) -> bo
     {
         let _ = (command, deadline);
         false
-    }
-}
-
-/// Runs a captured command, classifying only a start failure as
-/// [`SyncError::Spawn`].
-///
-/// `Command::output()` can fail while reading the child's streams or waiting
-/// for it after the child has already started. Only [`Command::spawn`]
-/// proves that no process ran, so the wait step is supplied separately and
-/// its failure is reported with [`SyncError::Wait`]. The wait parameter is a
-/// seam so tests can exercise a post-start failure without relying on an
-/// operating-system wait error.
-fn run_captured(
-    program: &str,
-    command: &mut Command,
-    wait: impl FnOnce(&str, Child) -> Result<Output, SyncError>,
-) -> Result<Output, SyncError> {
-    let child = command.spawn().map_err(|err| spawn_error(program, &err))?;
-    wait(program, child)
-}
-
-/// Waits for a started child and captures its output streams.
-fn wait_for_output(program: &str, child: Child) -> Result<Output, SyncError> {
-    child
-        .wait_with_output()
-        .map_err(|err| wait_error(program, &err))
-}
-
-/// Waits for the registered child, bounded by `deadline` when present.
-fn wait_for_child(
-    program: &str,
-    id: u64,
-    deadline: Option<Instant>,
-    stop: StopCallback<'_>,
-) -> Result<ExitStatus, SyncError> {
-    deadline.map_or_else(
-        || {
-            wait_for_registered_child(id)
-                .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))
-        },
-        |limit| wait_bounded(id, limit, program, stop),
-    )
-}
-
-/// Waits for `child`, killing it once `deadline` passes.
-///
-/// A completed child is accepted only when the completion is observed before
-/// the deadline. An exit observed at or after the deadline is rejected: the
-/// budget applies to observing the result as well as to waiting for it, so a
-/// caller cannot report success from an attempt that outlived its allowance.
-fn wait_bounded(
-    id: u64,
-    deadline: Instant,
-    program: &str,
-    stop: StopCallback<'_>,
-) -> Result<ExitStatus, SyncError> {
-    loop {
-        if let Some(status) = poll_registered_child(id)
-            .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))?
-        {
-            if completed_in_time(Instant::now(), deadline) {
-                return Ok(status);
-            }
-            // The child was observed to exit only after the deadline; leave
-            // the group alone and report the exceeded budget.
-            return Err(SyncError::DeadlineExceeded {
-                program: program.to_owned(),
-                stop_note: String::new(),
-            });
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            // The stopped process group may have refused the signal or lost
-            // its kill helper; carry that note with the deadline error.
-            let stop_note = stop(id);
-            return Err(SyncError::DeadlineExceeded {
-                program: program.to_owned(),
-                stop_note,
-            });
-        }
-        thread::sleep((deadline - now).min(DEADLINE_POLL_INTERVAL));
-    }
-}
-
-/// Returns whether a completion observed at `now` is still inside `deadline`.
-///
-/// Split out so the boundary is specified by a named unit test rather than
-/// left implicit in the polling loop.
-pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
-
-/// Builds the error a failed spawn reports.
-fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
-    SyncError::Spawn {
-        program: program.to_owned(),
-        message: err.to_string(),
-    }
-}
-
-/// Builds the error a failed wait for a started child reports.
-fn wait_error(program: &str, err: &std::io::Error) -> SyncError {
-    wait_error_with_note(program, err, String::new())
-}
-
-/// Builds the error a failed wait reports, keeping the original wait failure
-/// and any survivor warning from the registry.
-fn wait_error_with_note(program: &str, err: &std::io::Error, stop_note: String) -> SyncError {
-    SyncError::Wait {
-        program: program.to_owned(),
-        message: err.to_string(),
-        stop_note,
     }
 }

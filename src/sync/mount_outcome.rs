@@ -122,6 +122,8 @@ mod tests {
             exit_code,
             stdout: String::new(),
             stderr: String::from("boom\n"),
+            stdout_truncated: false,
+            stderr_truncated: false,
         };
 
         let outcome = CacheMountOutcome::classify(&output, "ubuntu", "203.0.113.7", 2222);

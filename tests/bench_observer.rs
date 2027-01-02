@@ -37,6 +37,8 @@ use mriya::{
 use tempfile::TempDir;
 use thiserror::Error;
 
+#[path = "bench_observer/hook_capture.rs"]
+mod hook_capture;
 #[path = "bench_observer/teardown.rs"]
 mod teardown;
 
@@ -155,7 +157,13 @@ impl CommandRunner for ScriptedRunner {
             code,
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         })
+    }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
     }
 }
 
@@ -171,6 +179,7 @@ struct Fixture {
 
 /// Builds a workspace containing one file, with a sync configuration that
 /// reaches the scripted runner rather than a real host.
+#[rstest::fixture]
 fn fixture() -> Result<Fixture> {
     let tmp = TempDir::new().context("a temporary directory")?;
     let temporary = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf())
@@ -359,29 +368,6 @@ fn the_default_observer_changes_nothing_about_the_result() {
         })
         .expect("the run should succeed");
     assert_eq!(result.exit_code, Some(0));
-}
-
-#[test]
-fn a_hook_that_exits_non_zero_fails_the_run() {
-    let fixture = fixture().expect("a fixture");
-    // The readiness probe succeeds, rsync succeeds, the pre-workload hook exits
-    // 1, and the workload would succeed if it ran.
-    let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 1, 0])).expect("a syncer");
-    let orchestrator =
-        RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
-
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let request = request(None).expect("a valid instance request");
-    let result = runtime.block_on(async {
-        orchestrator
-            .execute(&request, &fixture.source, "cargo test")
-            .await
-    });
-    assert!(
-        result.is_err(),
-        "a hook that exits non-zero must not be treated as a measurement"
-    );
 }
 
 impl VolumeBackend for ScriptedBackend {

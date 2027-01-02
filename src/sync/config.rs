@@ -175,11 +175,48 @@ pub enum SyncError {
         /// Underlying environment failure.
         source: super::util::HomeUnavailable,
     },
+    /// Raised when the private SSH configuration file carrying keepalive
+    /// defaults cannot be created.
+    #[error("cannot create the SSH configuration file: {message}")]
+    SshConfigUnavailable {
+        /// Operating system error string.
+        message: String,
+    },
+    /// Raised when the local collection destination cannot be opened.
+    #[error("collection destination unavailable: {message}")]
+    DestinationUnavailable {
+        /// Operating system error string.
+        message: String,
+    },
     /// Raised when the source directory does not exist.
     #[error("sync source directory missing: {path}")]
     MissingSource {
         /// Path that was expected to be synchronized.
         path: Utf8PathBuf,
+    },
+    /// Raised when a collection destination is not an absolute path.
+    ///
+    /// rsync reads an operand containing `:` as `host:path`, so a relative
+    /// local destination could be mistaken for a remote one.
+    #[error("collection destination must be an absolute path: {path}")]
+    NonAbsoluteDestination {
+        /// The relative destination that was rejected.
+        path: Utf8PathBuf,
+    },
+    /// Raised when a runner without capture-only support is asked to run a
+    /// command whose output must not reach the process streams.
+    ///
+    /// The [`CommandRunner`](crate::sync::CommandRunner) default methods return
+    /// this error because the port cannot tell whether `run` forwards output.
+    /// A custom runner whose `run` already captures without forwarding may
+    /// override `run_captured` (and optionally `run_captured_until`) to delegate
+    /// explicitly.
+    #[error(
+        "runner does not support capture-only execution for {program}: override CommandRunner::run_captured"
+    )]
+    CaptureOnlyUnsupported {
+        /// Command the runner was asked to run without forwarding.
+        program: String,
     },
     /// Raised when a command cannot be spawned.
     #[error("failed to spawn {program}: {message}")]
@@ -250,7 +287,7 @@ pub enum SyncError {
         /// note means a descendant may still hold an output pipe.
         stop_note: String,
     },
-    /// Raised when `rsync` completes with a non-zero exit code.
+    /// Raised when a remote command completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]
     CommandFailure {
         /// Command name used for the attempted operation.
@@ -262,4 +299,26 @@ pub enum SyncError {
         /// Stderr captured from the process.
         stderr: String,
     },
+}
+
+impl SyncError {
+    /// Builds a [`SyncError::CommandFailure`] for a command that exited non-zero.
+    ///
+    /// A missing exit status reads as `"unknown"`, so a command killed by a
+    /// signal is still reported without pretending it returned a number.
+    ///
+    /// For example, exit status 7 with empty standard error yields status text
+    /// `"7"` and preserves the captured standard error.
+    pub(crate) fn command_failure(program: &str, code: Option<i32>, stderr: String) -> Self {
+        let status_text = code.map_or_else(
+            || String::from("unknown"),
+            |exit_code| exit_code.to_string(),
+        );
+        Self::CommandFailure {
+            program: program.to_owned(),
+            status: code,
+            status_text,
+            stderr,
+        }
+    }
 }

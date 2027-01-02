@@ -67,6 +67,12 @@ impl CommandRunner for LocalCopyRunner {
             code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         })
+    }
+
+    fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
     }
 }

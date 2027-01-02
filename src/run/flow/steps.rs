@@ -221,20 +221,16 @@ where
                 .await?;
         }
 
-        check_cancelled(cancellation)?;
-        let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
-        check_cancelled(cancellation)?;
-        let output = self.run_remote(phase.networking, phase.remote_command)?;
-        // A signal that arrived while the blocking SSH call ran killed the
-        // child; the command's own status is then meaningless, and the run is
-        // reported as cancelled rather than as a remote failure.
-        check_cancelled(cancellation)?;
-        let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout,
-            post_stdout,
-        })
+        let remote = self.run_remote_stage(phase, cancellation);
+        // Collection runs once after the remote stage whatever that stage
+        // returned, so a failed or timed-out workload still leaves its
+        // artefacts behind. Collection never replaces the stage's outcome. A
+        // cancelled run skips collection because the workload was interrupted
+        // and teardown should proceed promptly.
+        if !cancellation.is_cancelled() {
+            self.collect_after_remote_stage(phase.networking);
+        }
+        remote
     }
 }
 
@@ -343,15 +339,15 @@ where
 ///
 /// Grouped so the phase sequence takes one argument rather than five, and so a
 /// future phase cannot be added without deciding what it needs.
-pub(super) struct RunPhase<'a> {
+pub(in crate::run) struct RunPhase<'a> {
     /// How to reach it.
-    pub(super) networking: &'a InstanceNetworking,
+    pub(in crate::run) networking: &'a InstanceNetworking,
     /// The request that created it.
-    pub(super) request: &'a InstanceRequest,
+    pub(in crate::run) request: &'a InstanceRequest,
     /// The workspace to synchronize.
-    pub(super) source: WorkspaceSource<'a>,
+    pub(in crate::run) source: WorkspaceSource<'a>,
     /// The command to run.
-    pub(super) remote_command: &'a str,
+    pub(in crate::run) remote_command: &'a str,
 }
 
 /// The helper and inputs the phase sequence needs.

@@ -2,24 +2,33 @@
 //! `.gitignore` filters and wrapping SSH commands while preserving remote
 //! exit codes.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, sync::Arc};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
 use crate::backend::InstanceNetworking;
 
+mod collect;
+mod collect_operand;
 mod config;
 mod mount_outcome;
 mod readiness;
 mod registry;
 mod remote_command;
 mod ssh;
+mod ssh_config;
 mod types;
 mod util;
 mod workspace;
 
 pub use camino::Utf8PathBuf;
+pub use collect::{
+    COLLECTION_COMMAND_TIMEOUT_SECONDS,
+    COLLECTION_CONNECT_TIMEOUT_SECONDS,
+    COLLECTION_IO_TIMEOUT_SECONDS,
+};
+pub(crate) use collect::{CollectionWorkspaceCommand, FetchContext};
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,
@@ -38,10 +47,11 @@ pub use readiness::{
 pub use registry::kill_active_children;
 pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
-pub use ssh::BoundedRemoteCommand;
+pub use ssh::{BoundedRemoteCommand, SSH_KEEPALIVE_COUNT_MAX, SSH_KEEPALIVE_INTERVAL_SECONDS};
 pub use types::{
     CommandOutput,
     CommandRunner,
+    DEFAULT_CAPTURE_LIMIT,
     DeadlineCommandRunner,
     ProcessCommandRunner,
     RemoteCommandOutput,
@@ -64,6 +74,9 @@ pub struct Syncer<R: CommandRunner> {
     config: SyncConfig,
     /// Process runner used for every rsync and ssh invocation.
     runner: R,
+    /// Generated OpenSSH config that gives keepalive defaults without
+    /// overriding the user's own configuration.
+    ssh_config: Arc<ssh_config::SshConfigFile>,
 }
 
 impl Syncer<ProcessCommandRunner> {
@@ -80,18 +93,41 @@ impl Syncer<ProcessCommandRunner> {
 impl<R: CommandRunner> Syncer<R> {
     /// Creates a new syncer using the provided runner and configuration.
     ///
+    /// A private OpenSSH configuration tree is generated for the syncer so
+    /// keepalive defaults yield to the user's account configuration; it
+    /// includes `%d/.ssh/config` and a rewritten system copy, and is removed
+    /// when the last clone drops.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::InvalidConfig`] when configuration validation
-    /// fails.
+    /// fails, or [`SyncError::SshConfigUnavailable`] when the generated SSH
+    /// configuration file cannot be created.
     pub fn new(config: SyncConfig, runner: R) -> Result<Self, SyncError> {
         config.validate()?;
-        Ok(Self { config, runner })
+        let ssh_config = ssh_config::SshConfigFile::create().map_err(|error| {
+            SyncError::SshConfigUnavailable {
+                message: error.to_string(),
+            }
+        })?;
+        Ok(Self {
+            config,
+            runner,
+            ssh_config: Arc::new(ssh_config),
+        })
     }
 
     /// Returns a reference to the underlying configuration.
     #[must_use]
     pub const fn config(&self) -> &SyncConfig { &self.config }
+
+    /// Returns the generated OpenSSH configuration file passed with `-F`.
+    ///
+    /// The tree includes `%d/.ssh/config` and a rewritten system copy before
+    /// a `Host *` fallback carrying keepalive defaults, so user settings win
+    /// and relative system includes keep their base; it is removed on drop.
+    #[must_use]
+    pub fn ssh_config_path(&self) -> &Utf8Path { self.ssh_config.path() }
 
     /// Runs git-aware rsync from `source` to the chosen destination.
     ///
@@ -145,15 +181,11 @@ impl<R: CommandRunner> Syncer<R> {
             return Ok(());
         }
 
-        let status_text = output
-            .code
-            .map_or_else(|| String::from("unknown"), |code| code.to_string());
-        Err(SyncError::CommandFailure {
-            program: self.config.rsync_bin.clone(),
-            status: output.code,
-            status_text,
-            stderr: output.stderr,
-        })
+        Err(SyncError::command_failure(
+            &self.config.rsync_bin,
+            output.code,
+            output.stderr,
+        ))
     }
 
     /// Performs a sync followed by execution of `remote_command` via SSH.
@@ -219,6 +251,42 @@ impl<R: CommandRunner> Syncer<R> {
         self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
     }
 
+    /// Executes `remote_command` over SSH, requiring exit status zero.
+    ///
+    /// [`Syncer::run_remote_raw_with_env`] reports a non-zero exit as a
+    /// completed call so its caller can inspect the status. A caller for which
+    /// the command's success is a precondition, such as a workload hook, gets
+    /// one [`SyncError`] for both transport failures and a non-zero exit, so
+    /// the status classification stays in the sync adapter and the domain
+    /// never names a transport error type.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote_raw_with_env`], plus
+    /// [`SyncError::CommandFailure`] when the remote command ran and exited
+    /// with any status other than zero.
+    ///
+    /// # Security
+    ///
+    /// `remote_command` is passed verbatim to the SSH client. Ensure any
+    /// caller-provided arguments are validated or quoted upstream.
+    pub(crate) fn run_remote_raw_checked_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let output = self.run_remote_raw_with_env(networking, remote_command, env)?;
+        if output.exit_code == Some(0) {
+            return Ok(output);
+        }
+        Err(SyncError::command_failure(
+            &self.config.ssh_bin,
+            output.exit_code,
+            output.stderr,
+        ))
+    }
+
     /// Builds the rsync argument list for one transfer.
     fn build_rsync_args(
         &self,
@@ -269,80 +337,6 @@ impl<R: CommandRunner> Syncer<R> {
         Ok(args)
     }
 
-    /// Builds the `ssh` argument list for one remote command.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::HomeUnavailable`] when the configured identity
-    /// file starts with `~/` and `HOME` cannot be decoded, because
-    /// `ssh` would otherwise be handed the literal path `~/…` and fail for a
-    /// reason the user cannot act on.
-    fn build_ssh_args(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        let mut args = self.common_ssh_options(networking.ssh_port, env)?;
-        args.push(OsString::from(format!(
-            "{}@{}",
-            self.config.ssh_user, networking.public_ip
-        )));
-        args.push(OsString::from(remote_command));
-        Ok(args)
-    }
-
-    /// Builds the SSH options shared by `ssh` and the rsync remote shell.
-    ///
-    /// Reading `HOME` here, rather than inside the expansion, is what keeps
-    /// [`expand_tilde_with_home`] free of I/O: this is the boundary that owns
-    /// the process-environment lookup, and it reports the failure at the
-    /// boundary instead of passing an unexpanded path down to `ssh`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::HomeUnavailable`] when the identity file needs a
-    /// `HOME` that `env` cannot decode; the error names the configured file
-    /// so an undecodable environment is not mistaken for a missing key.
-    fn common_ssh_options(
-        &self,
-        port: u16,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
-
-        if let Some(ref identity_file) = self.config.ssh_identity_file {
-            let home =
-                home_from_env(env, identity_file).map_err(|source| SyncError::HomeUnavailable {
-                    path: identity_file.clone(),
-                    source,
-                })?;
-            let expanded = expand_tilde_with_home(identity_file, home.as_deref());
-            args.push(OsString::from("-i"));
-            args.push(OsString::from(expanded));
-        }
-
-        if self.config.ssh_batch_mode {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from("BatchMode=yes"));
-        }
-
-        if !self.config.ssh_strict_host_key_checking {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from("StrictHostKeyChecking=no"));
-        }
-
-        if !self.config.ssh_known_hosts_file.trim().is_empty() {
-            args.push(OsString::from("-o"));
-            args.push(OsString::from(format!(
-                "UserKnownHostsFile={}",
-                self.config.ssh_known_hosts_file
-            )));
-        }
-
-        Ok(args)
-    }
-
     /// Builds the `--rsh` value rsync uses to reach the instance.
     ///
     /// The remote shell is one command string, so it shares the option set
@@ -366,12 +360,33 @@ impl<R: CommandRunner> Syncer<R> {
         port: u16,
         env: &(impl Env + ?Sized),
     ) -> Result<String, SyncError> {
+        self.build_remote_shell_with_extra(port, &[], env)
+    }
+
+    /// Builds the `--rsh` value from the shared options plus `extra` tokens.
+    ///
+    /// The extra tokens are appended after the shared options, so an option
+    /// they carry is still delivered as its own argument after the configured
+    /// ones. Collection uses this to add a `ConnectTimeout` without changing
+    /// the forward workspace sync's remote shell.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::HomeUnavailable`] for the same reason as
+    /// [`Syncer::common_ssh_options`], because this delegates to it.
+    pub(super) fn build_remote_shell_with_extra(
+        &self,
+        port: u16,
+        extra: &[String],
+        env: &(impl Env + ?Sized),
+    ) -> Result<String, SyncError> {
         let mut tokens = vec![self.config.ssh_bin.clone()];
         tokens.extend(
             self.common_ssh_options(port, env)?
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned()),
         );
+        tokens.extend(extra.iter().cloned());
         Ok(util::encode_remote_shell(&tokens))
     }
 

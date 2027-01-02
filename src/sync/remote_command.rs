@@ -2,8 +2,10 @@
 //!
 //! The sync module needs to run remote commands in a predictable working
 //! directory and, when a persistent cache volume is mounted, route build caches
-//! into that volume. This module centralizes the string-building logic so the
-//! top-level sync module remains focused on orchestration.
+//! into that volume. Collection also needs a workspace-root guard that rejects
+//! a replaced or symlinked workspace before commands and reverse transfers
+//! run. This module centralizes the string-building logic so the top-level sync
+//! module remains focused on orchestration.
 
 use shell_escape::unix::escape;
 use thiserror::Error;
@@ -45,6 +47,70 @@ pub(crate) enum CacheReleaseError {
     },
 }
 
+/// The workspace root and optional captured identity for guarded commands.
+///
+/// Collection commands and reverse transfers anchor at the same root and
+/// verify the same identity, so grouping the two values keeps the builders
+/// from taking a growing list of string arguments.
+pub(crate) struct RootGuard<'a> {
+    /// Workspace root path the guard opens and anchors to.
+    root: &'a str,
+    /// Root identity captured by an earlier boundary check, when known.
+    identity: Option<&'a str>,
+}
+
+impl<'a> RootGuard<'a> {
+    /// Builds a guard for `root`, verifying `expected_identity` when present.
+    pub(crate) const fn new(root: &'a str, expected_identity: Option<&'a str>) -> Self {
+        Self {
+            root,
+            identity: expected_identity,
+        }
+    }
+
+    /// Returns the shell-escaped root assignment prefix.
+    fn root_assignment(&self) -> String {
+        let escaped_root = escape(self.root.into());
+        format!("root={escaped_root}; ")
+    }
+
+    /// Returns the identity check for the captured root identity, when known.
+    fn identity_check(&self) -> String {
+        self.identity.map_or_else(String::new, |identity| {
+            let escaped = escape(identity.into());
+            format!(
+                concat!(
+                    "expected_root_identity={escaped}; ",
+                    "actual_root_identity=$(stat -L -c '%d:%i' /proc/self/fd/9) || exit 1; ",
+                    "if [ \"$actual_root_identity\" != \"$expected_root_identity\" ]; then ",
+                    "printf 'mriya: workspace root changed: %s\\n' \"$root\" >&2; exit 42; fi; "
+                ),
+                escaped = escaped
+            )
+        })
+    }
+}
+
+/// A declared relative path selected by a collection transfer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DeclaredPath<'a>(&'a str);
+
+impl<'a> DeclaredPath<'a> {
+    /// Wraps the declared path text.
+    pub(crate) const fn new(path: &'a str) -> Self { Self(path) }
+
+    /// Returns the declared path text.
+    const fn as_str(self) -> &'a str { self.0 }
+}
+
+/// The declared path's split into normalized form and escaped shell operand.
+fn normalize_declared_path<'a>(path: &DeclaredPath<'a>) -> (&'a str, String) {
+    let trimmed = path.as_str().trim_end_matches('/');
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let escaped = escape(normalized.into()).into_owned();
+    (normalized, escaped)
+}
+
 /// Builds the shell command that flushes and unmounts the cache volume.
 ///
 /// The mount path is shell-escaped because it is interpolated into the remote
@@ -72,6 +138,109 @@ pub(crate) fn remote_status_detail(output: &RemoteCommandOutput) -> String {
             format!("remote command terminated without an exit status: {stderr}")
         }
     }
+}
+
+/// Shell checks that reject a symlinked or replaced workspace root and anchor
+/// the shell to the opened directory through `/proc/self/fd/9`.
+///
+/// The initial `test -L` rejects an existing symlink root. The directory is
+/// then opened as descriptor 9, after which the path is checked again and
+/// compared with the descriptor with `test -ef`. That second check catches a
+/// replacement between the first test and the open, and `cd` through the
+/// descriptor keeps later commands on the opened inode if the path is replaced
+/// afterwards. Exit status 42 is the collection boundary sentinel; other
+/// failures return status 1 so callers treat them as transient command
+/// failures instead of a symbolic-link rejection.
+const WORKSPACE_ROOT_CHECKS: &str = concat!(
+    "if [ -L \"$root\" ]; then ",
+    "printf 'mriya: symbolic link component: %s\\n' \"$root\" >&2; exit 42; fi; ",
+    "if ! [ -d \"$root\" ]; then ",
+    "printf 'mriya: workspace root is not a directory: %s\\n' \"$root\" >&2; exit 1; fi; ",
+    "exec 9< \"$root\" || exit 1; ",
+    "if [ -L \"$root\" ] || ! [ \"$root\" -ef /proc/self/fd/9 ]; then ",
+    "printf 'mriya: symbolic link component: %s\\n' \"$root\" >&2; exit 42; fi; ",
+    "cd /proc/self/fd/9 || exit 1; "
+);
+
+/// Builds the `--rsync-path` wrapper that anchors the remote sender at `root`.
+///
+/// rsync appends its server arguments after the wrapper, so the wrapper reads
+/// the root from its first argument, applies the same descriptor-anchored
+/// guard as collection commands, optionally verifies the captured root
+/// identity, rejects a missing declared path with rsync's link-stat failure,
+/// and then executes the remote `rsync` with the remaining arguments. The
+/// wrapper is passed as one shell command string; the script, root, identity
+/// and declared path are shell-escaped, so a workspace path containing spaces
+/// or metacharacters is one literal operand.
+pub(crate) fn workspace_rsync_path(
+    guard: &RootGuard<'_>,
+    declared_path: Option<DeclaredPath<'_>>,
+) -> String {
+    let identity_check = guard.identity_check();
+    let declared_check = declared_path.map_or_else(String::new, declared_path_check);
+    let script = format!(
+        "root=$1; shift; {WORKSPACE_ROOT_CHECKS}{identity_check}{declared_check}exec rsync \"$@\""
+    );
+    let escaped_script = escape(script.into());
+    let escaped_root = escape(guard.root.into());
+    format!("sh -c {escaped_script} mriya {escaped_root}")
+}
+
+/// Builds the shell check for a declared path inside the guarded root.
+///
+/// Every cumulative prefix is tested for a symbolic link before the declared
+/// leaf is checked for absence, so a raced intermediate link is reported as a
+/// boundary rejection rather than a missing path. A genuinely missing path
+/// reports rsync's own `link_stat` failure text and status 23, preserving the
+/// transfer error callers already surface. The path is shell-escaped because
+/// it comes from the collection request.
+fn declared_path_check(path: DeclaredPath<'_>) -> String {
+    let (normalized, escaped) = normalize_declared_path(&path);
+    let mut check = String::new();
+    let mut prefix = String::new();
+    for component in normalized.split('/').filter(|part| !part.is_empty()) {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(component);
+        let operand = escape(format!("./{prefix}").into());
+        let segment = format!(
+            concat!(
+                "prefix={operand}; ",
+                "if [ -L \"$prefix\" ]; then ",
+                "printf 'mriya: symbolic link component: %s\\n' \"$prefix\" >&2; ",
+                "exit 42; fi; "
+            ),
+            operand = operand
+        );
+        check.push_str(&segment);
+    }
+    let segment = format!(
+        concat!(
+            "declared_path={escaped}; ",
+            "if [ ! -e \"./$declared_path\" ] && [ ! -L \"./$declared_path\" ]; then ",
+            "printf 'rsync: link_stat \"%s\" failed: No such file or directory (2)\\n' ",
+            "\"$declared_path\" >&2; exit 23; fi; "
+        ),
+        escaped = escaped
+    );
+    check.push_str(&segment);
+    check
+}
+
+/// Builds a collection workspace command that runs at a guarded workspace root
+/// and verifies the supplied root identity when one was captured earlier.
+pub(crate) fn build_guarded_remote_command_with_identity(
+    config: &SyncConfig,
+    guard: &RootGuard<'_>,
+    remote_command: &str,
+) -> String {
+    let cache_preamble = cache_routing_preamble(config);
+    let root_assignment = guard.root_assignment();
+    let identity_check = guard.identity_check();
+    format!(
+        "{cache_preamble}{root_assignment}{WORKSPACE_ROOT_CHECKS}{identity_check}cd . || exit 1; {remote_command}"
+    )
 }
 
 /// Builds a remote command string with an optional cache routing preamble.

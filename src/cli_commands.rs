@@ -14,7 +14,6 @@ use mriya::{
     InitConfig,
     InitOrchestrator,
     InstanceRequest,
-    RunOrchestrator,
     ScalewayBackend,
     ScalewayConfig,
     StreamingCommandRunner,
@@ -27,7 +26,7 @@ use crate::test_backdoors::{run_fake_outcome, select_fake_outcome};
 use crate::{
     CliError,
     cli::{InitCommand, RunCommand},
-    cli_args::{parse_override, render_remote_command, validate_command_args},
+    cli_args::parse_override,
     cli_state,
 };
 
@@ -46,8 +45,9 @@ use crate::{
 ///
 /// In a unit-test build only, environment-selected fake modes can
 /// short-circuit everything below; that branch is compiled out of every other
-/// build. Command arguments are validated after the backend and syncer have
-/// been constructed.
+/// build. Otherwise the command is handed to [`crate::cli_run::execute_run`],
+/// which validates the command and collection flags, runs the workflow, prints
+/// the collection summary, and writes the run manifest.
 pub(crate) async fn run_command(
     args: RunCommand,
     cancellation: &Cancellation,
@@ -61,48 +61,14 @@ pub(crate) async fn run_command(
         }
     }
 
-    let (backend, request) = build_backend_and_request(&args)?;
-
-    let sync_config =
-        SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let syncer = Syncer::new(
-        sync_config,
-        StreamingCommandRunner::new(cancellation.scope()),
-    )
-    .map_err(|err| CliError::Sync(err.to_string()))?;
-
-    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
-    let source = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|path| CliError::Config(path.display().to_string()))?;
-
-    report_pending_journals();
-    let ledger = cli_state::open_ledger(
-        AllocationScope::new(request.zone.clone(), request.project_id.clone()),
-        &mockable::DefaultEnv,
-    )?;
-
-    let orchestrator = RunOrchestrator::new(backend, syncer);
-    validate_command_args(&args.command)?;
-    let remote_command = render_remote_command(&args.command);
-    let outcome = orchestrator
-        .execute_owned(mriya::run::RunInputs {
-            request: &request,
-            ledger: &ledger,
-            source: (&source).into(),
-            remote_command: &remote_command,
-            cancellation,
-        })
-        .await?;
-
-    report_warnings(&outcome.warnings);
-    outcome.output.exit_code.ok_or(CliError::MissingExitCode)
+    crate::cli_run::execute_run(args, cancellation).await
 }
 
 /// Writes the pending-journal warning to standard error, when one exists.
 ///
 /// A pending journal means earlier resources still need recovery; a failure to
 /// check is a warning, not a reason to abandon this run.
-fn report_pending_journals() {
+pub(crate) fn report_pending_journals() {
     let mut stderr = io::stderr();
     match cli_state::warn_about_pending_journals(&mockable::DefaultEnv) {
         Ok(Some(notice)) => {
@@ -121,7 +87,7 @@ fn report_pending_journals() {
 }
 
 /// Writes each non-fatal note to standard error.
-fn report_warnings<T: std::fmt::Display>(warnings: &[T]) {
+pub(crate) fn report_warnings<T: std::fmt::Display>(warnings: &[T]) {
     let mut stderr = io::stderr();
     for warning in warnings {
         writeln!(stderr, "warning: {warning}").ok();
@@ -248,12 +214,11 @@ pub(crate) fn apply_instance_overrides_with(
 }
 
 /// Resolves the cloud-init flags into user-data, rewording each failure in
-/// terms of the CLI flag names.
+/// terms of the CLI flag names and expanding a `~/` path through `env`.
 ///
 /// For example, `--cloud-init "#cloud-config"` yields that payload, while
 /// passing both `--cloud-init` and `--cloud-init-file` returns
 /// [`CliError::InvalidCloudInit`] naming both flags.
-/// Resolves the cloud-init flags, expanding a `~/` path through `env`.
 ///
 /// # Parameters
 ///

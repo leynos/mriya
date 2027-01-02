@@ -35,8 +35,8 @@ exclude_re = [
     # breaks on the first non-zero read and returns an empty capture for a
     # payload. Both assertions fail promptly instead of spinning. No read
     # guard belongs in production: a zero-byte read is legitimate EOF.
-    # The pattern is anchored to this file and this function and tolerates
-    # only a moved line and column; tests/mutants_config_contract.rs holds it
-    # to that scope.
-    '^src/sync/types/mod\.rs:[0-9]+:[0-9]+: replace == with != in forward_stream$',
+    # The pattern is anchored to the file that defines `forward_stream` and
+    # this function and tolerates only a moved line and column;
+    # tests/mutants_config_contract.rs holds it to that scope.
+    '^src/sync/types/process/forwarding\.rs:[0-9]+:[0-9]+: replace == with != in forward_stream$',
 ]

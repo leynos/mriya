@@ -94,7 +94,7 @@ fn run_remote_cd_prefixes_remote_path(base_config: SyncConfig) {
         .expect("expected a single invocation to exist");
     let command = invocation.command_string();
     assert!(
-        command.contains("cd /remote/path && cargo test"),
+        command.ends_with("cd /remote/path && cargo test"),
         "expected remote command to change directory, got: {command}"
     );
     for var in CACHE_ROUTING_VARS {
