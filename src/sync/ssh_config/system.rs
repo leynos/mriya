@@ -186,44 +186,49 @@ impl<E: Env + ?Sized> Copier<'_, E> {
             return Ok(());
         }
         let expanded = expand_environment(argument, self.env);
-        let leading_environment = argument.starts_with("${");
-        if expanded.missing_environment && leading_environment {
+        if expanded.missing_environment && argument.starts_with("${") {
             out.push(argument.to_owned());
             return Ok(());
         }
         let resolved = self.anchor_system_path(&expanded.text);
-        let has_tokens = expanded.missing_environment || has_runtime_token(&expanded.text);
-        if !has_tokens {
-            let matches = glob::expand(&resolved)?;
-            if matches.is_empty() {
-                out.push(resolved);
-                return Ok(());
-            }
-            for source in matches {
-                out.push(self.copy_file(&source)?.to_string());
-            }
-            return Ok(());
+        if expanded.missing_environment || has_runtime_token(&expanded.text) {
+            return self.rewrite_dynamic_pattern(&resolved, out);
         }
-        let pattern = wildcard_for_tokens(&resolved);
-        let matches = glob::expand(&pattern)?;
+        self.rewrite_concrete(&resolved, out)
+    }
+
+    /// Rewrites a concrete include argument that has no runtime tokens.
+    fn rewrite_concrete(&mut self, resolved: &str, out: &mut Vec<String>) -> io::Result<()> {
+        let matches = glob::expand(resolved)?;
         if matches.is_empty() {
-            out.push(resolved);
+            out.push(resolved.to_owned());
             return Ok(());
         }
-        let Some(relative_pattern) = self.pattern_relative(&resolved) else {
-            // A token-bearing pattern outside the system base cannot be
-            // mirrored below the private tree; leave the expression for
-            // OpenSSH to expand against its real location.
-            out.push(resolved);
+        for source in matches {
+            out.push(self.copy_file(&source)?.to_string());
+        }
+        Ok(())
+    }
+
+    /// Rewrites a token-bearing include argument to a mirrored private pattern.
+    ///
+    /// Matching system files are copied into the private tree and their nested
+    /// relative includes are rewritten recursively. A pattern outside the
+    /// system base cannot be mirrored, so the anchored expression is kept for
+    /// OpenSSH to expand against its real location.
+    fn rewrite_dynamic_pattern(&mut self, resolved: &str, out: &mut Vec<String>) -> io::Result<()> {
+        let pattern = wildcard_for_tokens(resolved);
+        let matches = glob::expand(&pattern)?;
+        let Some(relative_pattern) = self.pattern_relative(resolved) else {
+            out.push(resolved.to_owned());
             return Ok(());
         };
+        if matches.is_empty() {
+            out.push(resolved.to_owned());
+            return Ok(());
+        }
         for source in &matches {
-            if let Some(relative) = self.tree_relative(source) {
-                let mirrored = format!("{}/{}", self.tree_prefix, relative);
-                drop(self.copy_file_to(source, &mirrored)?);
-            } else {
-                out.push(self.copy_file(source)?.to_string());
-            }
+            self.mirror_source(source, out)?;
         }
         let private_pattern = self
             .private_root
@@ -231,6 +236,18 @@ impl<E: Env + ?Sized> Copier<'_, E> {
             .join(relative_pattern);
         out.push(private_pattern.to_string());
         Ok(())
+    }
+
+    /// Copies one token-matched source below the mirrored tree when possible.
+    fn mirror_source(&mut self, source: &str, out: &mut Vec<String>) -> io::Result<()> {
+        if let Some(relative) = self.tree_relative(source) {
+            let mirrored = format!("{}/{}", self.tree_prefix, relative);
+            drop(self.copy_file_to(source, &mirrored)?);
+            Ok(())
+        } else {
+            out.push(self.copy_file(source)?.to_string());
+            Ok(())
+        }
     }
 
     /// Returns `source` relative to the system base when it lies below it.

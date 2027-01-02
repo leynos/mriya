@@ -30,37 +30,49 @@ pub(super) fn expand_environment(
     let mut missing_environment = false;
     let mut index = 0;
     while let Some(&character) = characters.get(index) {
-        if character == '$'
-            && characters.get(index + 1) == Some(&'{')
-            && let Some(close) = characters
-                .iter()
-                .skip(index + 2)
-                .position(|&candidate| candidate == '}')
-                .map(|offset| index + 2 + offset)
-        {
-            let name: String = characters
-                .iter()
-                .skip(index + 2)
-                .take(close.saturating_sub(index + 2))
-                .collect();
-            if let Some(value) = env.string(&name) {
-                text.push_str(&value);
-            } else {
-                text.push_str("${");
-                text.push_str(&name);
-                text.push('}');
-                missing_environment = true;
-            }
-            index = close + 1;
+        let Some((name, next)) = environment_reference(&characters, index) else {
+            text.push(character);
+            index += 1;
             continue;
+        };
+        if let Some(value) = env.string(&name) {
+            text.push_str(&value);
+        } else {
+            push_unresolved(&mut text, &name);
+            missing_environment = true;
         }
-        text.push(character);
-        index += 1;
+        index = next;
     }
     EnvironmentExpansion {
         text,
         missing_environment,
     }
+}
+
+/// Returns the variable name and index after a complete `${NAME}` reference
+/// starting at `index`, when one is present.
+fn environment_reference(characters: &[char], index: usize) -> Option<(String, usize)> {
+    if characters.get(index) != Some(&'$') || characters.get(index + 1) != Some(&'{') {
+        return None;
+    }
+    let close = characters
+        .iter()
+        .skip(index + 2)
+        .position(|&candidate| candidate == '}')
+        .map(|offset| index + 2 + offset)?;
+    let name = characters
+        .iter()
+        .skip(index + 2)
+        .take(close.saturating_sub(index + 2))
+        .collect();
+    Some((name, close + 1))
+}
+
+/// Appends an unresolved reference unchanged to `text`.
+fn push_unresolved(text: &mut String, name: &str) {
+    text.push_str("${");
+    text.push_str(name);
+    text.push('}');
 }
 
 /// Reports whether `text` still contains a percent token or environment
