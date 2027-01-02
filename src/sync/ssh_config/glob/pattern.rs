@@ -18,11 +18,42 @@ impl Component {
     /// Returns the component text.
     pub(super) const fn as_str(&self) -> &str { self.0.as_str() }
 
-    /// Reports whether the component contains a glob metacharacter.
-    pub(super) fn has_meta(&self) -> bool { self.0.chars().any(|ch| matches!(ch, '*' | '?' | '[')) }
+    /// Reports whether the component contains an unescaped glob
+    /// metacharacter.
+    ///
+    /// A backslash escapes the next character, so `foo\?` and `foo\*` are
+    /// literal names rather than wildcards, matching `glob(3)`.
+    pub(super) fn has_meta(&self) -> bool {
+        let mut characters = self.0.chars();
+        while let Some(character) = characters.next() {
+            if character == '\\' {
+                characters.next();
+                continue;
+            }
+            if matches!(character, '*' | '?' | '[') {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns the component with glob escapes removed, for a literal path.
+    pub(super) fn unescaped(&self) -> String {
+        let mut text = String::with_capacity(self.0.len());
+        let mut characters = self.0.chars();
+        while let Some(character) = characters.next() {
+            if character == '\\' {
+                let escaped = characters.next().unwrap_or('\\');
+                text.push(escaped);
+                continue;
+            }
+            text.push(character);
+        }
+        text
+    }
 
     /// Reports whether the component names a leading dot.
-    pub(super) fn starts_with_dot(&self) -> bool { self.0.starts_with('.') }
+    pub(super) fn starts_with_dot(&self) -> bool { self.unescaped().starts_with('.') }
 }
 
 /// One parsed include pattern.

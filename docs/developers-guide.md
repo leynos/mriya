@@ -959,15 +959,17 @@ distinct boundary, and each publishes only what its parent needs:
   `glob/mod.rs` (with `glob/pattern.rs`, `glob/matcher.rs` and `glob/class.rs`)
   expands system include patterns; the matcher implements `*`, `?` and `[...]`
   brackets including POSIX `[:name:]` classes with the ASCII membership
-  `glob(3)` uses, and treats an unknown class name as a non-match. `tokens.rs`
-  expands `${NAME}` environment references and rewrites runtime tokens for
-  matching, and `system.rs` copies and rewrites the system tree. Token-bearing
-  relative includes copy matching system files into a mirrored private tree and
-  keep the runtime token so OpenSSH still selects the host-specific file while
-  nested relative includes stay anchored below the system base; a known
-  absolute environment expansion is preserved. The tree is created in the
-  platform temporary directory with owner-only permissions and removed when the
-  syncer drops. `src/sync/tests/ssh_config.rs` proves precedence, account-home
+  `glob(3)` uses, treats an unknown class name as a non-match, and consumes
+  backslash-escaped metacharacters as literal characters, so `foo\?.conf`
+  selects the file `foo?.conf` rather than a wildcard match. `tokens.rs` expands
+  `${NAME}` environment references and rewrites runtime tokens for matching,
+  and `system.rs` copies and rewrites the system tree. Token-bearing relative
+  includes copy matching system files into a mirrored private tree and keep the
+  runtime token so OpenSSH still selects the host-specific file while nested
+  relative includes stay anchored below the system base; a known absolute
+  environment expansion is preserved. The tree is created in the platform
+  temporary directory with owner-only permissions and removed when the syncer
+  drops. `src/sync/tests/ssh_config.rs` proves precedence, account-home
   isolation, relative, token-bearing, absolute-environment and nested relative
   system include handling, privacy and removal through the real `ssh -G`
   renderer; `src/sync/tests/ssh_config_dynamic.rs` covers runtime-token,

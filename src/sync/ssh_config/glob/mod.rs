@@ -32,17 +32,29 @@ use pattern::{Component, GlobPattern};
 pub(super) fn expand(pattern: &str) -> io::Result<Vec<String>> {
     let parsed = GlobPattern::parse(pattern);
     if !parsed.has_wildcard() {
-        return Ok(literal_match(pattern));
+        return Ok(literal_match(&parsed));
     }
     let mut matches = Vec::new();
     expand_at(&parsed.root(), parsed.components(), &mut matches)?;
     Ok(matches)
 }
 
-/// Checks a literal path without a glob.
-fn literal_match(pattern: &str) -> Vec<String> {
-    if is_file(Utf8Path::new(pattern)) {
-        vec![pattern.to_owned()]
+/// Checks a literal include path with no unescaped wildcards.
+///
+/// Escapes are removed before the path is opened, so `foo\?.conf` names the
+/// file `foo?.conf`; the returned match is the real filesystem path.
+fn literal_match(parsed: &GlobPattern) -> Vec<String> {
+    let mut unescaped_root = String::new();
+    for (index, component) in parsed.components().iter().enumerate() {
+        if index == 0 {
+            unescaped_root.push_str(parsed.root().as_str());
+        } else {
+            unescaped_root.push('/');
+        }
+        unescaped_root.push_str(&component.unescaped());
+    }
+    if is_file(Utf8Path::new(&unescaped_root)) {
+        vec![unescaped_root]
     } else {
         Vec::new()
     }
@@ -66,7 +78,7 @@ fn expand_at(
         return Ok(());
     };
     if !component.has_meta() {
-        return expand_at(&current.join(component.as_str()), remaining, matches);
+        return expand_at(&current.join(component.unescaped()), remaining, matches);
     }
     expand_wildcard_at(current, component, remaining, matches)
 }

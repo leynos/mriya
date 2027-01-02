@@ -153,7 +153,7 @@ impl ComponentPattern {
             '[' => self
                 .match_class(position, character)
                 .is_some_and(|(matched, next)| matched && self.match_at(next, name)),
-            '\\' => self.match_escaped(position, character) && self.advance(position, name),
+            '\\' => self.match_escaped(position, character) && self.advance_escaped(position, name),
             _ => token == character && self.advance(position, name),
         }
     }
@@ -163,6 +163,18 @@ impl ComponentPattern {
         self.match_at(
             MatchPosition {
                 pattern: position.pattern + 1,
+                name: position.name + 1,
+            },
+            name,
+        )
+    }
+
+    /// Continues after an escaped literal pair: both the backslash and the
+    /// escaped pattern character are consumed together.
+    fn advance_escaped(&self, position: MatchPosition, name: &Name) -> bool {
+        self.match_at(
+            MatchPosition {
+                pattern: position.pattern + 2,
                 name: position.name + 1,
             },
             name,

@@ -264,3 +264,40 @@ fn a_posix_character_class_selects_the_intended_system_include() -> Result<(), S
         ),
     )
 }
+
+/// An escaped metacharacter in a system include names the literal file, not a
+/// wildcard match, and keeps nested includes on the system base.
+#[rstest]
+fn an_escaped_metacharacter_selects_the_literal_system_include() -> Result<(), String> {
+    let user = FakeHome::with_user_config("Host *\n  IdentitiesOnly yes\n")?;
+    let user_dir = Dir::open_ambient_dir(&user.path, ambient_authority())
+        .map_err(|error| format!("opening fake home: {error}"))?;
+    user_dir
+        .create_dir_all(".ssh/nested")
+        .map_err(|error| format!("creating decoy user nested directory: {error}"))?;
+    user_dir
+        .write(".ssh/nested/literal.conf", "ServerAliveInterval 97\n")
+        .map_err(|error| format!("writing decoy user nested config: {error}"))?;
+    let system = FakeSystem::empty()?;
+    system.write(
+        "ssh_config",
+        "Include ssh_config.d/foo\\?.conf\nServerAliveInterval 15\n",
+    )?;
+    system.write("ssh_config.d/foo?.conf", "Include nested/literal.conf\n")?;
+    system.write("ssh_config.d/foo?x.conf", "ServerAliveInterval 99\n")?;
+    system.write("nested/literal.conf", "ServerAliveInterval 68\n")?;
+    let generated = generated_for(&system, Some(&user_config_path(&user)))?;
+    let args = vec![
+        std::ffi::OsString::from("-F"),
+        std::ffi::OsString::from(generated.path().as_str()),
+    ];
+
+    let rendered = ssh_effective_config_from_args(&args)?;
+
+    ensure(
+        option_value(&rendered, "serveraliveinterval").as_deref() == Some("68"),
+        format!(
+            "the escaped question mark must select foo?.conf and keep its nested include on the system base: {rendered}"
+        ),
+    )
+}
