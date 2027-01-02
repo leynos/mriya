@@ -7,17 +7,19 @@ use std::{fmt::Display, time::Instant};
 
 use tokio::time::sleep;
 
-use super::{RunOrchestrator, StepFailure, error::RunError, support::check_cancelled};
+use super::{HookContext, RunOrchestrator, StepFailure, error::RunError, support::check_cancelled};
 use crate::{
     backend::{Backend, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
     cancel::Cancellation,
-    sync::{CommandRunner, SyncError},
+    run_control::{RunControl, StopReason},
+    sync::{BoundedRemoteCommand, CommandRunner, ControlledCall, SyncError},
+    volume::VolumeBackend,
 };
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -50,12 +52,15 @@ where
         networking: &InstanceNetworking,
         cancellation: &Cancellation,
     ) -> Result<(), StepFailure<B::Error>> {
-        let deadline = Instant::now() + self.cloud_init_wait_timeout;
+        let deadline = self.cloud_init_deadline();
         let cloud_init_finished_marker = "/var/lib/cloud/instance/boot-finished";
         let command = format!("sudo test -f {cloud_init_finished_marker}");
 
         while Instant::now() <= deadline {
             check_cancelled(cancellation)?;
+            if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
+                return Err(stop_failure(reason, ""));
+            }
             if self.probe_cloud_init(networking, &command, deadline)? {
                 return Ok(());
             }
@@ -64,23 +69,51 @@ where
             if now > deadline {
                 break;
             }
-            // Never sleep past the deadline: a two-second interval with a
-            // one-second budget must not extend the wait to two seconds.
-            tokio::select! {
-                () = sleep(self.cloud_init_poll_interval.min(deadline - now)) => {}
-                _signal = cancellation.cancelled() => {
-                    return Err(StepFailure::Cancelled);
-                }
-            }
+            self.pause_cloud_init(cancellation, deadline, now).await?;
         }
 
-        Err(self.cloud_init_timeout_error())
+        if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
+            return Err(stop_failure(reason, ""));
+        }
+        Err(self.cloud_init_timeout_error(""))
+    }
+
+    /// Pauses between probes, respecting a shared control or cancellation.
+    ///
+    /// Never sleeps past `deadline`: a two-second interval with a one-second
+    /// budget must not extend the wait to two seconds.
+    async fn pause_cloud_init(
+        &self,
+        cancellation: &Cancellation,
+        deadline: Instant,
+        now: Instant,
+    ) -> Result<(), StepFailure<B::Error>> {
+        let pause = self.cloud_init_poll_interval.min(deadline - now);
+        if let Some(control) = self.control.as_ref() {
+            return control
+                .sleep(pause)
+                .await
+                .map_or(Ok(()), |reason| Err(stop_failure(reason, "")));
+        }
+        tokio::select! {
+            () = sleep(pause) => Ok(()),
+            _signal = cancellation.cancelled() => Err(StepFailure::Cancelled),
+        }
+    }
+
+    /// Returns the earlier of the cloud-init wait timeout and the run deadline.
+    fn cloud_init_deadline(&self) -> Instant {
+        let cloud_init = Instant::now() + self.cloud_init_wait_timeout;
+        self.control
+            .as_ref()
+            .and_then(RunControl::deadline)
+            .map_or(cloud_init, |run_deadline| run_deadline.min(cloud_init))
     }
 }
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -88,10 +121,10 @@ where
     ///
     /// Both the expired loop and a probe the deadline stopped share this
     /// error, because neither produced an exit code to report as a failure.
-    fn cloud_init_timeout_error(&self) -> StepFailure<B::Error> {
+    fn cloud_init_timeout_error(&self, stop_note: &str) -> StepFailure<B::Error> {
         StepFailure::Error(RunError::ProvisioningTimeout {
             message: format!(
-                "cloud-init did not finish within {} seconds",
+                "cloud-init did not finish within {} seconds{stop_note}",
                 self.cloud_init_wait_timeout.as_secs()
             ),
         })
@@ -112,16 +145,45 @@ where
         command: &str,
         deadline: Instant,
     ) -> Result<bool, StepFailure<B::Error>> {
-        match self
-            .syncer
-            .run_remote_raw_until(networking, command, deadline)
-        {
+        let result = self.control.as_ref().map_or_else(
+            || {
+                self.syncer
+                    .run_remote_raw_until(networking, command, deadline)
+            },
+            |control| {
+                self.syncer.run_remote_raw_until_controlled(
+                    networking,
+                    &BoundedRemoteCommand { command, deadline },
+                    &ControlledCall::new(control, self.env.as_ref()),
+                )
+            },
+        );
+        match result {
             Ok(output) => Ok(matches!(output.exit_code, Some(0))),
-            Err(SyncError::DeadlineExceeded { .. }) => Err(self.cloud_init_timeout_error()),
+            Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
+                if let Some(reason) = self.control.as_ref().and_then(RunControl::poll_stop) {
+                    return Err(stop_failure(reason, &stop_note));
+                }
+                Err(self.cloud_init_timeout_error(&stop_note))
+            }
+            Err(error @ SyncError::Cancelled { .. }) => Err(StepFailure::Error(
+                self.classify_sync_error(error, HookContext::Provisioning),
+            )),
             Err(error) => Err(StepFailure::Error(RunError::Provisioning {
                 message: error.to_string(),
                 source: error,
             })),
         }
     }
+}
+
+/// Builds the stop failure reported when the run ended during the wait.
+fn stop_failure<E: std::error::Error + 'static>(
+    reason: StopReason,
+    stop_note: &str,
+) -> StepFailure<E> {
+    StepFailure::Error(RunError::Stopped {
+        reason,
+        message: format!("cloud-init wait stopped because the run was {reason}{stop_note}"),
+    })
 }

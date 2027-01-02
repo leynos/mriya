@@ -10,11 +10,15 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+mod controlled;
+mod controlled_allocation;
+mod outcome;
 mod scratch;
 mod steps;
+mod uncontrolled;
 
 use scratch::ScratchRun;
-use steps::{RunPhase, StepFailureInputs, compose_step_failure, compose_teardown_failure};
+use steps::{StepFailureInputs, compose_step_failure, compose_teardown_failure};
 
 use super::{
     CleanupOutcome,
@@ -25,14 +29,13 @@ use super::{
     RunOutcome,
     RunWarning,
     StepFailure,
-    finish::{RunCompletion, finish_success},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    cancel::{Cancellation, until_cancelled},
+    cancel::Cancellation,
     cleanup::{CleanupFailure, CleanupReport},
     ownership::ResourceLedger,
-    provisioned::{self, ProvisionedFailure, TeardownCause},
+    provisioned,
     sync::{CommandRunner, RemoteCommandOutput, WorkspaceSource},
     volume::VolumeBackend,
 };
@@ -325,70 +328,9 @@ where
         &self,
         inputs: RunInputs<'_>,
     ) -> Result<(ObservedRun, Vec<RunWarning>), RunError<B::Error>> {
-        let RunInputs {
-            request,
-            ledger,
-            source,
-            remote_command,
-            cancellation,
-        } = inputs;
-        let handle = self.create_instance(request, ledger, cancellation).await?;
-
-        let state = Mutex::new(RunScopeState::default());
-        let report = Mutex::new(None);
-        let work = async |instance: &InstanceHandle| -> Result<ObservedRun, StepFailure<B::Error>> {
-            let networking = until_cancelled(self.wait_for_ready(instance), cancellation)
-                .await
-                .transpose()
-                .map_err(|error| StepFailure::Error(error).classify(cancellation))?
-                .ok_or(StepFailure::Cancelled)?;
-            lock_state(&state).networking = Some(networking.clone());
-            let phase = RunPhase {
-                networking: &networking,
-                request,
-                source,
-                remote_command,
-            };
-            self.prepare_and_run(&phase, cancellation)
-                .await
-                .map_err(|failure| failure.classify(cancellation))
-        };
-        let teardown = async |_instance: TeardownHandle,
-                              _cause: TeardownCause|
-               -> Result<(), RunTeardownError> {
-            let networking = lock_state(&state).networking.clone();
-            let mut warnings = self.release_cache(request, networking.as_ref());
-            let result = self.teardown_step(ledger, cancellation, &report).await;
-            lock_state(&state).warnings.append(&mut warnings);
-            result
-        };
-
-        let scope = provisioned::with_provisioned(handle, work, teardown).await;
-        let warnings = std::mem::take(&mut lock_state(&state).warnings);
-        let verified_report = take_report(&report);
-        match scope {
-            Ok(observed) => finish_success(
-                ledger,
-                RunCompletion { observed, warnings },
-                cancellation,
-                cleanup_outcome(None, verified_report),
-            ),
-            Err(ProvisionedFailure::WorkFailed {
-                error,
-                teardown: teardown_result,
-            }) => Err(compose_work_failure(
-                ledger,
-                WorkFailure {
-                    error,
-                    teardown: teardown_result,
-                    report: verified_report,
-                    warnings,
-                },
-                cancellation,
-            )),
-            Err(ProvisionedFailure::TeardownFailed { completed, error }) => Err(
-                compose_teardown_failure(ledger, error, Some(completed), warnings),
-            ),
+        if let Some(control) = self.control.clone() {
+            return self.execute_controlled_observed(inputs, &control).await;
         }
+        self.execute_uncontrolled_observed(inputs).await
     }
 }

@@ -15,6 +15,7 @@ pub mod cleanup;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
+pub mod exit_status;
 pub mod init;
 pub mod ownership;
 pub mod presentation;
@@ -27,6 +28,9 @@ mod provisioned;
 pub mod provisioning;
 pub mod readiness;
 pub mod run;
+pub mod run_control;
+mod run_policy;
+mod run_signal;
 pub mod scaleway;
 pub mod sync;
 mod teardown;
@@ -109,8 +113,29 @@ pub use run::{
     RunOutcome,
     RunWarning,
 };
+pub use run_control::{DiagnosticSnapshot, KnownResource, RunControl, StopReason};
+pub use run_policy::{
+    DEFAULT_RUN_TIMEOUT_SECONDS,
+    MAX_RUN_TIMEOUT_SECONDS,
+    RUN_TIMEOUT_ENV,
+    RUN_TIMEOUT_FLAG,
+    RunTimeout,
+    RunTimeoutError,
+    TEARDOWN_BUDGET_SECONDS,
+    load_run_timeout,
+    load_run_timeout_from_process,
+    resolve_run_timeout,
+};
+pub use run_signal::{
+    SignalSupervisor,
+    format_forced_exit,
+    report_forced_exit,
+    spawn_signal_supervisor,
+};
 pub use scaleway::{
     ResourceInventory,
+    RunIdentity,
+    RunIdentityError,
     ScalewayBackend,
     ScalewayBackendError,
     UnreadableCreateResponseDetails,

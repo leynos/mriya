@@ -139,13 +139,49 @@ pub(super) fn classify_invocation(
 
 /// Reports whether `payload` is the wrapper around the requested command.
 ///
-/// The wrapper is either a bare `cd <path> && <command>` or the cache
-/// routing preamble followed by the same `cd` wrapper. Neither prefix can be
-/// produced by an auxiliary call, so matching the prefix and exact command
-/// suffix identifies the workload without inspecting its text.
+/// The workload is wrapped in the completion protocol, whose inner command is
+/// either a bare `cd <path> && <command>` or the cache routing preamble
+/// followed by the same `cd` wrapper. Neither prefix can be produced by an
+/// auxiliary call, so matching the prefix and exact command suffix identifies
+/// the workload without inspecting its text.
 fn is_wrapped_remote_command(payload: &str, command: &str) -> bool {
-    payload.ends_with(&format!("&& {command}"))
-        && (payload.starts_with("cd ") || payload.starts_with("if mountpoint -q "))
+    let inner = completion_wrapped_command(payload).unwrap_or_else(|| payload.to_owned());
+    inner.ends_with(&format!("&& {command}"))
+        && (inner.starts_with("cd ") || inner.starts_with("if mountpoint -q "))
+}
+
+/// Extracts the shell command inside the verified completion wrapper.
+///
+/// Returns `None` for an unwrapped payload or a wrapper that does not carry
+/// the completion record emitted after the workload exits.
+fn completion_wrapped_command(payload: &str) -> Option<String> {
+    let rest = payload.strip_prefix("sh -c ")?;
+    if !rest.contains("mriya_status=$?; printf '\\n__MRIYA_COMPLETION__:") {
+        return None;
+    }
+    decode_shell_word(rest)
+}
+
+/// Decodes one shell-escaped word at the start of `text`.
+///
+/// The completion wrapper places `;` directly after the escaped workload word,
+/// so the parser stops at either whitespace or an unquoted shell separator
+/// rather than running into the wrapper's remaining shell syntax.
+fn decode_shell_word(text: &str) -> Option<String> {
+    let mut decoded = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            ' ' | '\t' | '\n' | ';' => break,
+            '\'' => {
+                let quoted: String = chars.by_ref().take_while(|inner| *inner != '\'').collect();
+                decoded.push_str(&quoted);
+            }
+            '\\' => decoded.push(chars.next()?),
+            other => decoded.push(other),
+        }
+    }
+    (!decoded.is_empty()).then_some(decoded)
 }
 
 /// Reports whether `payload` is the cache-mount command.

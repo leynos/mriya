@@ -272,3 +272,16 @@ pub(in crate::scaleway) fn reported_volume_type(volume: &CreatedVolume) -> Optio
         .as_deref()
         .and_then(|value| crate::scaleway::parse_volume_type(value).ok())
 }
+
+/// One create reply: a received response, or a server found by reconciliation.
+pub(in crate::scaleway) enum CreateReply<Server> {
+    /// The provider answered; the body still needs classification.
+    Received {
+        /// HTTP status returned.
+        status: reqwest::StatusCode,
+        /// Response body bytes.
+        body: Vec<u8>,
+    },
+    /// Reconciliation found the allocated server.
+    Reconciled(Server),
+}

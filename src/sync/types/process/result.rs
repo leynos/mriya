@@ -37,6 +37,7 @@ pub(crate) fn compose_run_result(
             Ok(output) if cancelled_stop_note.is_empty() => Ok(output),
             Ok(_) => Err(SyncError::Cancelled {
                 program: program.to_owned(),
+                reason: crate::run_control::StopReason::Interrupted,
                 stop_note: cancelled_stop_note,
             }),
         },

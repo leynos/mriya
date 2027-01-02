@@ -67,6 +67,12 @@ pub struct CleanupFailure {
     /// Failures that are not attached to one resource, such as a scope that
     /// could not be listed at all.
     pub causes: Vec<String>,
+    /// The partial cleanup report gathered before the failure surfaced.
+    ///
+    /// Verified removals, preserved resources, and warnings remain visible to
+    /// callers that report failures alongside successful outcomes, such as the
+    /// expiry sweep.
+    pub report: CleanupReport,
 }
 
 impl CleanupFailure {

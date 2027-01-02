@@ -72,6 +72,8 @@ pub(super) fn seed_block_cache(api: &FakeApi, id: &str) {
             volume_type: String::from("sbs_volume"),
             size: 20_000_000_000,
             attached_to: None,
+            tags: Vec::new(),
+            project: String::new(),
         },
     );
 }

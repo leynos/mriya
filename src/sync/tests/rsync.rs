@@ -34,7 +34,8 @@ fn expected_local_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
 /// Builds the complete remote argv for the deterministic base configuration.
 ///
 /// The base configuration carries no identity file, so the remote shell holds
-/// only the port and the two fixed options and no `HOME` lookup can vary it.
+/// only the port, the host-key options, and the shared SSH keepalive options,
+/// and no `HOME` lookup can vary it.
 fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
     COMMON_OPTIONS
         .into_iter()
@@ -44,7 +45,10 @@ fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
             OsString::from(concat!(
                 "\"ssh\" \"-p\" \"2222\" \"-o\" \"BatchMode=yes\" ",
                 "\"-o\" \"StrictHostKeyChecking=no\" ",
-                "\"-o\" \"UserKnownHostsFile=/dev/null\"",
+                "\"-o\" \"UserKnownHostsFile=/dev/null\" ",
+                "\"-o\" \"ConnectTimeout=10\" ",
+                "\"-o\" \"ServerAliveInterval=15\" ",
+                "\"-o\" \"ServerAliveCountMax=3\"",
             )),
             OsString::from("--"),
             OsString::from(format!("{source}/")),

@@ -7,10 +7,8 @@
 //! reports rather than a mock's idea of them.
 
 use std::{
-    collections::VecDeque,
-    ffi::OsString,
     net::{IpAddr, Ipv4Addr},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use anyhow::{Context as _, Result};
@@ -32,7 +30,8 @@ use mriya::{
         observe::{Observation, RecordedObservation, RecordingObserver, RunObserver},
         record::PhaseKind,
     },
-    sync::{CommandOutput, CommandRunner, SyncError, Syncer},
+    sync::Syncer,
+    test_support::ScriptedRunner,
 };
 use tempfile::TempDir;
 use thiserror::Error;
@@ -128,35 +127,17 @@ impl Backend for ScriptedBackend {
     }
 }
 
-/// A command runner that returns scripted exit codes in order.
-#[derive(Clone, Debug, Default)]
-struct ScriptedRunner {
-    /// Exit codes to hand out, oldest first.
-    codes: Arc<Mutex<VecDeque<i32>>>,
-}
-
-impl ScriptedRunner {
-    /// Creates a runner that returns `codes` in order.
-    fn new(codes: impl IntoIterator<Item = i32>) -> Self {
-        Self {
-            codes: Arc::new(Mutex::new(codes.into_iter().collect())),
-        }
+/// Creates a scripted runner that hands out `codes` in order.
+///
+/// Workload statuses are wrapped in the completion protocol the way the remote
+/// shell wrapper reports them, so a non-zero status is a verified result
+/// rather than an SSH transport failure.
+fn scripted_runner(codes: impl IntoIterator<Item = i32>) -> ScriptedRunner {
+    let runner = ScriptedRunner::new();
+    for code in codes {
+        runner.push_exit_code(code);
     }
-}
-
-impl CommandRunner for ScriptedRunner {
-    fn run(&self, _program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let code = self
-            .codes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop_front();
-        Ok(CommandOutput {
-            code,
-            stdout: String::new(),
-            stderr: String::new(),
-        })
-    }
+    runner
 }
 
 /// A temporary workspace and the configuration a run needs.
@@ -236,8 +217,8 @@ fn orchestrator(
     codes: impl IntoIterator<Item = i32>,
     observer: Arc<RecordingObserver>,
 ) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>> {
-    let syncer = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes))
-        .context("a valid syncer")?;
+    let syncer =
+        Syncer::new(fixture.config.clone(), scripted_runner(codes)).context("a valid syncer")?;
     Ok(RunOrchestrator::new(backend, syncer).with_observer(Box::new(SharedObserver(observer))))
 }
 
@@ -345,8 +326,7 @@ fn the_default_observer_changes_nothing_about_the_result() {
     let fixture = fixture().expect("a fixture");
     // The readiness probe, the rsync call, and the remote command each consume
     // a scripted status.
-    let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 0])).expect("a syncer");
+    let syncer = Syncer::new(fixture.config.clone(), scripted_runner([0, 0, 0])).expect("a syncer");
     let orchestrator = RunOrchestrator::new(ScriptedBackend::default(), syncer);
 
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -367,7 +347,7 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
     // The readiness probe succeeds, rsync succeeds, the pre-workload hook exits
     // 1, and the workload would succeed if it ran.
     let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 1, 0])).expect("a syncer");
+        Syncer::new(fixture.config.clone(), scripted_runner([0, 0, 1, 0])).expect("a syncer");
     let orchestrator =
         RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
 

@@ -207,13 +207,13 @@ Feature: Remote execution via mriya run
     And the instance destroy was attempted exactly once
     And the failed server is reported as residual
 
-  Scenario: Report a missing remote status when teardown fails
+  Scenario: Report a workload transport failure when teardown fails
     Given a ready backend and sync pipeline
     And a backend that fails during teardown
     And the remote command terminates without an exit status
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
-    And the teardown error reports a missing remote exit status
+    And the failure reports a workload transport failure
     And the instance destroy was attempted exactly once
     And the failed server is reported as residual
 

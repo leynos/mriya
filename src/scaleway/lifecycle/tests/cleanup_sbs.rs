@@ -150,6 +150,8 @@ fn seed_sbs_server(harness: &Harness) {
         volume_type: String::from("sbs_volume"),
         size: 20_000_000_000,
         attached_to: Some(String::from("srv-1")),
+        tags: Vec::new(),
+        project: String::new(),
     };
     let cache = FakeVolume {
         id: String::from("vol-cache"),
@@ -157,6 +159,8 @@ fn seed_sbs_server(harness: &Harness) {
         volume_type: String::from("sbs_volume"),
         size: 20_000_000_000,
         attached_to: Some(String::from("srv-1")),
+        tags: Vec::new(),
+        project: String::new(),
     };
     let mut state = harness.api.lock();
     state.block_volumes.insert(root.id.clone(), root.clone());

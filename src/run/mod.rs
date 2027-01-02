@@ -18,6 +18,7 @@ mod cloud_init_wait;
 mod error;
 mod finish;
 mod flow;
+mod hooks;
 mod mount;
 mod observation;
 mod phases;
@@ -29,12 +30,9 @@ pub use error::{RunCleanupFailure, RunError, RunOutcome, RunWarning};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
-    cancel::Cancellation,
-    cleanup::{CleanupFailure, CleanupReport},
-    ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer, WorkspaceSource},
+    sync::{CommandRunner, ControlledCall, RemoteCommandOutput, SyncError, Syncer},
     volume::VolumeBackend,
 };
 
@@ -43,75 +41,9 @@ const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Why the step sequence stopped short of a completed remote command.
-pub(super) enum StepFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// A step failed before any signal arrived; cleanup still runs.
-    Error(RunError<BackendError>),
-    /// A signal interrupted a step or arrived between steps.
-    Cancelled,
-    /// A step failed while cancellation was already active.
-    ///
-    /// Classified when the step fails, before teardown starts, so a signal
-    /// that arrives only during cleanup cannot reclassify an earlier failure
-    /// as a cancellation.
-    CancelledWithPrimary(RunError<BackendError>),
-}
-
-impl<BackendError> StepFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Records whether cancellation was active when this failure occurred.
-    ///
-    /// Call this before teardown starts: a signal arriving during cleanup
-    /// must not change how a failure from the finished step is reported.
-    pub(super) fn classify(self, cancellation: &Cancellation) -> Self {
-        match self {
-            Self::Error(error) if cancellation.is_cancelled() => Self::CancelledWithPrimary(error),
-            other => other,
-        }
-    }
-}
-
-/// How ownership-aware cleanup ended.
-pub(super) enum CleanupOutcome {
-    /// Cleanup verified every postcondition.
-    Completed(CleanupReport),
-    /// Cleanup ran but could not verify its postconditions.
-    Failed(CleanupFailure),
-    /// A second signal stopped cleanup before it finished.
-    Interrupted,
-}
-
-/// Inputs shared by every step of one run.
-#[derive(Clone, Copy)]
-pub struct RunInputs<'a> {
-    /// The request that describes the instance to provision.
-    pub request: &'a InstanceRequest,
-    /// The run's ownership ledger.
-    pub ledger: &'a ResourceLedger,
-    /// Domain-neutral reference to the workspace to synchronize.
-    pub source: WorkspaceSource<'a>,
-    /// Command to execute on the remote host.
-    pub remote_command: &'a str,
-    /// Cancellation view shared with the signal listener.
-    pub cancellation: &'a Cancellation,
-}
-
-/// The result of a run that also ran the optional benchmark probes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObservedRun {
-    /// The workload's own output, exactly as [`RunOrchestrator::execute`]
-    /// returns it.
-    pub output: RemoteCommandOutput,
-    /// Standard output of the pre-workload hook, when one was configured.
-    pub pre_stdout: Option<String>,
-    /// Standard output of the post-workload hook, when one was configured.
-    pub post_stdout: Option<String>,
-}
+mod types;
+pub(super) use types::{CleanupOutcome, HookContext, StepFailure};
+pub use types::{ObservedRun, RunInputs};
 
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
@@ -152,6 +84,15 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
+    /// Optional shared run control for cancellation, stop status, and budget.
+    ///
+    /// `None` by default so `init` and the benchmark's split lifecycle keep
+    /// their existing contracts. `mriya run` installs a control before its
+    /// first allocation request.
+    control: Option<crate::run_control::RunControl>,
+    /// Optional budget for teardown itself, measured from the start of
+    /// teardown. `mriya run` gives teardown its own 120-second budget.
+    teardown_budget: Option<Duration>,
 }
 
 impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
@@ -167,6 +108,8 @@ where
             .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
             .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
             .field("access_readiness", &self.access_readiness)
+            .field("control", &self.control)
+            .field("teardown_budget", &self.teardown_budget)
             .finish_non_exhaustive()
     }
 }
@@ -191,6 +134,154 @@ where
             pre_workload_command: None,
             post_workload_command: None,
             reporter: None,
+            control: None,
+            teardown_budget: None,
+        }
+    }
+
+    /// Installs the shared run control used for cancellation and status.
+    ///
+    /// With a control installed, phase boundaries stop admitting work after a
+    /// signal or deadline, runner calls use the controlled process-group path,
+    /// and a stop is reported as [`RunError::Stopped`].
+    ///
+    /// # Parameters
+    ///
+    /// - `control`: shared control carrying the deadline, stop signal, and resource inventory for
+    ///   this run.
+    ///
+    /// # Returns
+    ///
+    /// This orchestrator with the run control installed.
+    #[must_use]
+    pub fn with_run_control(mut self, control: crate::run_control::RunControl) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    /// Returns the installed run control, when there is one.
+    ///
+    /// # Returns
+    ///
+    /// A reference to the installed run control, or `None` when the run is not
+    /// controlled.
+    #[must_use]
+    pub const fn run_control(&self) -> Option<&crate::run_control::RunControl> {
+        self.control.as_ref()
+    }
+
+    /// Sets a separate budget for teardown, measured from when teardown starts.
+    ///
+    /// The budget bounds cleanup only: the run's work budget keeps its own
+    /// deadline and does not consume teardown time. It applies only to
+    /// controlled execution, which calls `Backend::cleanup_until` with the
+    /// deadline derived from this budget; the non-controlled `execute` path
+    /// ignores it. `mriya run` installs the 120-second teardown budget; `init`
+    /// and benchmarks leave it unset.
+    ///
+    /// # Parameters
+    ///
+    /// - `budget`: maximum time teardown may take from when it starts.
+    ///
+    /// # Returns
+    ///
+    /// This orchestrator with the teardown budget installed.
+    #[must_use]
+    pub const fn with_teardown_budget(mut self, budget: Duration) -> Self {
+        self.teardown_budget = Some(budget);
+        self
+    }
+
+    /// Returns the configured teardown budget, when one is installed.
+    ///
+    /// # Returns
+    ///
+    /// The configured teardown duration, or `None` when teardown shares the
+    /// provider's default wait window.
+    #[must_use]
+    pub const fn teardown_budget(&self) -> Option<Duration> { self.teardown_budget }
+
+    /// Maps a sync-layer failure to the run error vocabulary, classifying a
+    /// stop before interpreting remote output.
+    pub(super) fn classify_sync_error(
+        &self,
+        failure: SyncError,
+        context: HookContext,
+    ) -> RunError<B::Error> {
+        if let SyncError::Cancelled { reason, .. } = &failure {
+            return RunError::Stopped {
+                reason: *reason,
+                message: failure.to_string(),
+            };
+        }
+        if let Some(reason) = self
+            .control
+            .as_ref()
+            .and_then(crate::run_control::RunControl::poll_stop)
+        {
+            return RunError::Stopped {
+                reason,
+                message: failure.to_string(),
+            };
+        }
+        match context {
+            HookContext::Sync => RunError::Sync {
+                message: failure.to_string(),
+                source: failure,
+            },
+            HookContext::Provisioning => RunError::Provisioning {
+                message: failure.to_string(),
+                source: failure,
+            },
+            HookContext::Remote => match failure {
+                SyncError::Transport { .. } => RunError::Transport {
+                    message: failure.to_string(),
+                    source: failure,
+                },
+                other => RunError::Remote {
+                    message: other.to_string(),
+                    source: other,
+                },
+            },
+        }
+    }
+
+    /// Runs a raw hook or cloud-init check under the installed control when
+    /// present.
+    pub(super) fn run_hook_raw(
+        &self,
+        networking: &InstanceNetworking,
+        command: &str,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.control.as_ref().map_or_else(
+            || {
+                self.syncer
+                    .run_remote_raw_with_env(networking, command, self.env.as_ref())
+            },
+            |control| {
+                self.syncer.run_remote_raw_controlled(
+                    networking,
+                    command,
+                    &ControlledCall::new(control, self.env.as_ref()),
+                )
+            },
+        )
+    }
+
+    /// Builds the remote failure for a hook command that exited non-zero.
+    pub(super) fn hook_failure(&self, output: RemoteCommandOutput) -> RunError<B::Error> {
+        let status = output
+            .exit_code
+            .map_or_else(|| String::from("unknown"), |code| code.to_string());
+        let failure = SyncError::CommandFailure {
+            program: self.syncer.config().ssh_bin.clone(),
+            status: output.exit_code,
+            status_text: status,
+            stderr: output.stderr,
+        };
+        RunError::Remote {
+            message: failure.to_string(),
+            source: failure,
         }
     }
 
@@ -295,75 +386,5 @@ where
     pub fn with_env(mut self, env: impl Env + 'static) -> Self {
         self.env = Box::new(env);
         self
-    }
-
-    /// Runs an optional hook command.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. A hook that exits non-zero has not done
-    /// its job: its output may be a partial probe or no probe at all, and a
-    /// benchmark must not record a measurement the hook did not make.
-    fn run_hook(
-        &self,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<String>, StepFailure<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
-        match self
-            .syncer
-            .run_remote_raw_with_env(networking, command, self.env.as_ref())
-        {
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                Err(StepFailure::Error(RunError::Remote {
-                    message: err.to_string(),
-                    source: err,
-                }))
-            }
-            Err(err) => Err(StepFailure::Error(RunError::Remote {
-                message: err.to_string(),
-                source: err,
-            })),
-        }
-    }
-
-    /// Releases the cache volume before cleanup so the guest stops writing.
-    ///
-    /// Failures are reported as warnings: the volume is detached by cleanup
-    /// next, and a failed unmount must not stop that. The release call uses
-    /// this orchestrator's injected environment, so a `~/` SSH identity is
-    /// expanded exactly as it is for the mount and the workload; reading the
-    /// process `HOME` here would let the two disagree.
-    fn release_cache(
-        &self,
-        request: &InstanceRequest,
-        networking: Option<&InstanceNetworking>,
-    ) -> Vec<RunWarning> {
-        if request.volume_id.is_none() {
-            return Vec::new();
-        }
-        let Some(ready) = networking else {
-            return Vec::new();
-        };
-
-        let mount_path = &self.syncer.config().volume_mount_path;
-        match self.syncer.release_cache(ready, self.env.as_ref()) {
-            Ok(()) => Vec::new(),
-            Err(error) => vec![RunWarning::CacheRelease {
-                mount_path: mount_path.clone(),
-                detail: error.to_string(),
-            }],
-        }
     }
 }

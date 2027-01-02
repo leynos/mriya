@@ -85,6 +85,7 @@ async fn cleanup_records_then_deletes_the_recoverable_server(
         tag: &tag,
         scope: &scope,
         ledger: &ledger,
+        run_identity: None,
     };
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
@@ -176,6 +177,7 @@ async fn an_unproven_root_keeps_the_server_and_the_allocation_unresolved(
         tag: &tag,
         scope: &scope,
         ledger: &ledger,
+        run_identity: None,
     };
     let replies = vec![Reply::new(200, String::from(refreshed_body))];
 

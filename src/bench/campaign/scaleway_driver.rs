@@ -320,3 +320,7 @@ pub(crate) fn retained_storage(
 #[cfg(test)]
 #[path = "scaleway_driver_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "scaleway_driver_bounds_tests.rs"]
+mod bounds_tests;

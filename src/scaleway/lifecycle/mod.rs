@@ -17,8 +17,9 @@ mod create_public_ips;
 mod create_recovery;
 mod create_request;
 mod create_response;
-mod deadline;
+pub(in crate::scaleway) mod deadline;
 mod http;
+mod http_bounded;
 mod image;
 mod image_model;
 mod image_source;
@@ -40,18 +41,19 @@ mod volume_detach;
 mod volume_types;
 mod volumes;
 mod wait;
+mod wait_controlled;
 
 pub(in crate::scaleway) use api::ListQuery;
-#[cfg(test)]
-pub(super) use boot_capture::CreateFailure;
-pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
+pub(super) use boot_capture::{CreateFailure, CreatedInstance, ResolvedBoot};
 pub(super) use create::CreatedServer;
 pub(super) use wait::ShutdownOutcome;
+#[cfg(test)]
+pub(super) use wait_controlled::timeout_or_stopped;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 
 /// Per-request timeout for every Scaleway lifecycle HTTP request.
-const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+pub(in crate::scaleway) const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Production base URL for the Instances API, used as the default for
 /// `ScalewayBackend::instance_api_base`.
 pub(super) const SCALEWAY_INSTANCE_API_BASE: &str = "https://api.scaleway.com/instance/v1";

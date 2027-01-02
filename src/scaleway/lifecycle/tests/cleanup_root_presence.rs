@@ -83,6 +83,8 @@ async fn a_block_get_404_with_a_listed_root_still_resolves_block_storage(
             volume_type: String::from("sbs_volume"),
             size: 20_000_000_000,
             attached_to: None,
+            tags: Vec::new(),
+            project: String::new(),
         },
     );
     api.configure(|knobs| knobs.hide_block_get = true);

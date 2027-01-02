@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use reqwest::Method;
 
 pub(in crate::scaleway) use super::create_models::{
+    CreateReply,
     CreateServerResponse,
     CreatedServer,
     CreatedVolume,
@@ -38,26 +39,12 @@ pub(in crate::scaleway) use super::create_models::{
 };
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
-    InstanceSnapshot,
     boot_capture::ResolvedBoot,
     create_request::{CreateBootVolume, CreateServerRequest},
     create_response::CreateRecovery,
     http::{FailureBody, ProviderFailure, ResponseError, read_body_keeping_partial},
 };
-use crate::{backend::InstanceRequest, ownership::ResourceLedger, scaleway::types::Zone};
-
-/// One create reply: a received response, or a server found by reconciliation.
-pub(in crate::scaleway) enum CreateReply<Server> {
-    /// The provider answered; the body still needs classification.
-    Received {
-        /// HTTP status returned.
-        status: reqwest::StatusCode,
-        /// Response body bytes.
-        body: Vec<u8>,
-    },
-    /// Reconciliation found the allocated server.
-    Reconciled(Server),
-}
+use crate::{backend::InstanceRequest, ownership::ResourceLedger};
 
 /// A create-server response awaiting classification.
 struct CreateResponse<'a> {
@@ -69,49 +56,17 @@ struct CreateResponse<'a> {
     body: &'a [u8],
 }
 
+/// An unreadable create response and the failure that interrupted it.
+struct UnreadableCreate<'a> {
+    /// HTTP status the provider returned.
+    status: reqwest::StatusCode,
+    /// Bytes received before the read failed.
+    body: &'a [u8],
+    /// Read failure rendered as text.
+    error: String,
+}
+
 impl ScalewayBackend {
-    /// Powers on a stopped instance only when `poweron` is an allowed action.
-    ///
-    /// # Errors
-    ///
-    /// Returns `PowerOnNotAllowed` when the snapshot is not running and does
-    /// not offer `poweron`, and propagates a provider error from the power-on
-    /// request.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A running snapshot needs no request at all.
-    /// backend.power_on_if_needed(&zone, &running_snapshot).await?;
-    ///
-    /// // A stopped snapshot offering only `reboot` cannot be powered on.
-    /// let err = backend.power_on_if_needed(&zone, &reboot_only).await.unwrap_err();
-    /// assert!(matches!(err, ScalewayBackendError::PowerOnNotAllowed { .. }));
-    /// ```
-    pub(in crate::scaleway) async fn power_on_if_needed(
-        &self,
-        zone: &Zone,
-        snapshot: &InstanceSnapshot,
-    ) -> Result<(), ScalewayBackendError> {
-        if snapshot.state.as_str() == "running" {
-            return Ok(());
-        }
-
-        if snapshot
-            .allowed_actions
-            .iter()
-            .any(|action| action.as_str() == "poweron")
-        {
-            self.power_on_instance(zone, snapshot.id.as_str()).await?;
-            return Ok(());
-        }
-
-        Err(ScalewayBackendError::PowerOnNotAllowed {
-            instance_id: snapshot.id.as_str().to_owned(),
-            state: snapshot.state.as_str().to_owned(),
-        })
-    }
-
     /// Creates a Scaleway instance that the provider returns powered off.
     ///
     /// The boot volume is sent explicitly at index `"0"`, so the disk size and
@@ -165,10 +120,18 @@ impl ScalewayBackend {
             tag: &tag,
             scope: &scope,
             ledger,
+            run_identity: self.run_identity.as_ref(),
         };
+        if let Some(reason) = self.work_stopped_reason() {
+            return Err(ScalewayBackendError::Stopped(reason));
+        }
         let url = self.instance_url(&format!("/zones/{}/servers", request.zone));
         let name = format!("mriya-{}", tag.suffix());
-        let tags = Self::instance_tags(self.test_run_id.as_deref(), Some(tag.as_str()));
+        let tags = Self::instance_tags_with_identity(
+            self.test_run_id.as_deref(),
+            Some(tag.as_str()),
+            self.run_identity.as_ref(),
+        );
         let mut volumes = HashMap::new();
         volumes.insert(
             CreateBootVolume::index().to_owned(),
@@ -213,72 +176,124 @@ impl ScalewayBackend {
     ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
         let response = match request_body.send().await {
             Ok(response) => response,
-            Err(error) if error.is_connect() || error.is_timeout() => {
-                return Err(ScalewayBackendError::Provider {
-                    message: format!("Request: {error}"),
-                });
-            }
-            Err(error) => {
-                return super::reconcile_create::reconcile_created_server(
-                    self,
-                    self,
-                    super::reconcile_create::ReconcileTarget {
-                        tag: recovery.tag,
-                        scope: recovery.scope,
-                        detail: error.to_string(),
-                    },
-                )
-                .await
-                .map(CreateReply::Reconciled);
-            }
+            Err(error) => return self.classify_send_failure(recovery, &error).await,
         };
 
         let status = response.status();
         let (body, read_error) = read_body_keeping_partial(response).await;
         match read_error {
             None => Ok(CreateReply::Received { status, body }),
-            Some(error) if status.is_success() && !body.is_empty() => {
-                // Bytes already received may name the server even though the
-                // document is incomplete, so the identifier scan runs over
-                // them and a named server is recorded and rolled back rather
-                // than leaked. Only a success status proves the provider
-                // applied the create; a non-success status is reconciled by
-                // tag like a complete 5xx.
-                self.finish_interrupted_create_response(recovery, &body, &error)
-                    .await
-                    .map(CreateReply::Reconciled)
-            }
-            Some(error) if status.is_client_error() => {
-                // The provider made a definite refusal, but its body could not
-                // be read. It is an unreadable rejection, not a rollback
-                // target, so report a provider failure carrying the status and
-                // the read detail.
-                Err(Self::create_status_error(
-                    recovery.request,
-                    ProviderFailure {
-                        status: status.as_u16(),
-                        body: FailureBody::Unreadable(error),
-                    },
-                ))
-            }
             Some(error) => {
-                // A non-success status, or a success that carried no bytes,
-                // names no allocation this client can address. The tag is the
-                // only correlation, so reconcile rather than roll back an id
-                // taken from an error body.
-                super::reconcile_create::reconcile_created_server(
-                    self,
-                    self,
-                    super::reconcile_create::ReconcileTarget {
-                        tag: recovery.tag,
-                        scope: recovery.scope,
-                        detail: error,
+                self.classify_unreadable_create(
+                    recovery,
+                    UnreadableCreate {
+                        status,
+                        body: &body,
+                        error,
                     },
                 )
                 .await
-                .map(CreateReply::Reconciled)
             }
         }
+    }
+
+    /// Classifies a create request that failed before any response arrived.
+    ///
+    /// A connect failure or timeout reports a provider request failure without
+    /// reconciliation, because no response arrived to classify; a stop recorded
+    /// meanwhile may still have left a tagged server behind, so it is recovered
+    /// first. Any other send failure, such as a connection closed after the
+    /// request was sent, is ambiguous and reconciled by tag.
+    async fn classify_send_failure(
+        &self,
+        recovery: &CreateRecovery<'_>,
+        error: &reqwest::Error,
+    ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
+        if error.is_connect() || error.is_timeout() {
+            if let Some(identity) = self.run_identity.as_ref()
+                && let Some(reason) = self.work_stopped_reason()
+            {
+                let detail = error.to_string();
+                return self
+                    .recover_after_stop(
+                        identity,
+                        reason,
+                        &super::reconcile_create::RecoveryTarget {
+                            tag: recovery.tag,
+                            scope: recovery.scope,
+                            detail: &detail,
+                        },
+                    )
+                    .await;
+            }
+            return Err(ScalewayBackendError::Provider {
+                message: format!("Request: {error}"),
+            });
+        }
+        super::reconcile_create::reconcile_created_server(
+            self,
+            self,
+            super::reconcile_create::ReconcileTarget {
+                tag: recovery.tag,
+                scope: recovery.scope,
+                run_identity: recovery.run_identity,
+                detail: error.to_string(),
+            },
+        )
+        .await
+        .map(CreateReply::Reconciled)
+    }
+
+    /// Classifies a create response whose body could not be read completely.
+    async fn classify_unreadable_create(
+        &self,
+        recovery: &CreateRecovery<'_>,
+        unreadable: UnreadableCreate<'_>,
+    ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
+        let UnreadableCreate {
+            status,
+            body,
+            error,
+        } = unreadable;
+        if status.is_success() && !body.is_empty() {
+            // Bytes already received may name the server even though the
+            // document is incomplete, so the identifier scan runs over them
+            // and a named server is recorded and rolled back rather than
+            // leaked. Only a success status proves the provider applied the
+            // create; a non-success status is reconciled by tag like a
+            // complete 5xx.
+            return self
+                .finish_interrupted_create_response(recovery, body, &error)
+                .await
+                .map(CreateReply::Reconciled);
+        }
+        if status.is_client_error() {
+            // The provider made a definite refusal, but its body could not be
+            // read. It is an unreadable rejection, not a rollback target, so
+            // report a provider failure carrying the status and the read detail.
+            return Err(Self::create_status_error(
+                recovery.request,
+                ProviderFailure {
+                    status: status.as_u16(),
+                    body: FailureBody::Unreadable(error),
+                },
+            ));
+        }
+        // A non-success status, or a success that carried no bytes, names no
+        // allocation this client can address. The tag is the only correlation,
+        // so reconcile rather than roll back an id taken from an error body.
+        super::reconcile_create::reconcile_created_server(
+            self,
+            self,
+            super::reconcile_create::ReconcileTarget {
+                tag: recovery.tag,
+                scope: recovery.scope,
+                run_identity: recovery.run_identity,
+                detail: error,
+            },
+        )
+        .await
+        .map(CreateReply::Reconciled)
     }
 
     /// Maps a create transport or non-2xx failure to the create error variant.
@@ -359,6 +374,7 @@ impl ScalewayBackend {
             super::reconcile_create::ReconcileTarget {
                 tag: recovery.tag,
                 scope: recovery.scope,
+                run_identity: recovery.run_identity,
                 detail: text,
             },
         )

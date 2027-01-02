@@ -11,15 +11,17 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[cfg(test)]
+use super::deadline::deadline_after;
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
-    deadline::{deadline_after, has_passed},
+    deadline::has_passed,
 };
 use crate::backend::{InstanceHandle, InstanceNetworking};
 
 /// Limit for a single TCP connection attempt when probing SSH readiness.
-const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl ScalewayBackend {
     /// Maps the selected provider instance into the snapshot used by lifecycle
@@ -35,6 +37,21 @@ impl ScalewayBackend {
         Ok(instance.map(|server| server.snapshot_ref()))
     }
 
+    /// Fetches one provider snapshot within `deadline`.
+    ///
+    /// Readiness passes supply their own cutoff so a provider read or
+    /// pagination cannot outlast the readiness budget. Returns `None` when the
+    /// deadline closed before a complete listing was observed.
+    pub(in crate::scaleway) async fn fetch_instance_before(
+        &self,
+        handle: &InstanceHandle,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<InstanceSnapshot>, ScalewayBackendError> {
+        let instance = self.list_instance_before(handle, deadline).await?;
+
+        Ok(instance.map(|server| server.snapshot_ref()))
+    }
+
     /// Polls the provider until the instance is running with a public IP.
     ///
     /// For example, a running snapshot with an invalid or missing address
@@ -46,7 +63,7 @@ impl ScalewayBackend {
         let settings = PollSettings {
             ssh_port: self.ssh_port,
             poll_interval: self.poll_interval,
-            wait_timeout: self.wait_timeout,
+            wait_deadline: self.wait_deadline(),
         };
         poll_for_public_ip(handle, settings, || self.fetch_instance(handle)).await
     }
@@ -95,7 +112,7 @@ impl ScalewayBackend {
         handle: &InstanceHandle,
         networking: &InstanceNetworking,
     ) -> Result<(), ScalewayBackendError> {
-        let deadline = deadline_after(self.wait_timeout);
+        let deadline = self.wait_deadline();
         while !has_passed(deadline) {
             let addr = (networking.public_ip, networking.ssh_port);
             let connect = timeout(SSH_CONNECT_TIMEOUT, TcpStream::connect(addr)).await;
@@ -120,7 +137,7 @@ impl ScalewayBackend {
         &self,
         handle: &InstanceHandle,
     ) -> Result<(), ScalewayBackendError> {
-        poll_until_gone(handle, self.poll_interval, self.wait_timeout, || {
+        poll_until_gone_until(handle, self.poll_interval, self.wait_deadline(), || {
             self.fetch_instance(handle)
         })
         .await
@@ -146,7 +163,7 @@ impl ScalewayBackend {
         &self,
         handle: &InstanceHandle,
     ) -> Result<ShutdownOutcome, ScalewayBackendError> {
-        let deadline = deadline_after(self.wait_timeout);
+        let deadline = self.wait_deadline();
         while !has_passed(deadline) {
             match self.fetch_instance(handle).await? {
                 Some(server) if server.state.as_str() == "stopped" => {
@@ -180,8 +197,8 @@ pub(super) struct PollSettings {
     pub(super) ssh_port: u16,
     /// Delay between provider polls.
     pub(super) poll_interval: Duration,
-    /// Total time allowed before the poll gives up.
-    pub(super) wait_timeout: Duration,
+    /// Absolute time at which the poll gives up.
+    pub(super) wait_deadline: tokio::time::Instant,
 }
 
 /// Polls `fetch` until the instance reports a running state with a parseable
@@ -205,7 +222,7 @@ pub(super) struct PollSettings {
 /// let settings = PollSettings {
 ///     ssh_port: 22,
 ///     poll_interval: Duration::from_millis(1),
-///     wait_timeout: Duration::from_millis(50),
+///     wait_deadline: tokio::time::Instant::now() + Duration::from_millis(50),
 /// };
 /// let networking = poll_for_public_ip(&handle, settings, || {
 ///     ready(Ok(script.pop_front()))
@@ -226,9 +243,8 @@ where
     let PollSettings {
         ssh_port,
         poll_interval,
-        wait_timeout,
+        wait_deadline: deadline,
     } = settings;
-    let deadline = deadline_after(wait_timeout);
     let mut saw_running = false;
 
     while !has_passed(deadline) {
@@ -302,17 +318,31 @@ where
 ///     Err(ScalewayBackendError::ResidualResource { .. })
 /// ));
 /// ```
+#[cfg(test)]
 pub(super) async fn poll_until_gone<F, Fut>(
     handle: &InstanceHandle,
     poll_interval: Duration,
     wait_timeout: Duration,
+    fetch: F,
+) -> Result<(), ScalewayBackendError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Option<InstanceSnapshot>, ScalewayBackendError>>,
+{
+    poll_until_gone_until(handle, poll_interval, deadline_after(wait_timeout), fetch).await
+}
+
+/// Polls `fetch` until the instance is no longer listed, or `deadline` passes.
+pub(super) async fn poll_until_gone_until<F, Fut>(
+    handle: &InstanceHandle,
+    poll_interval: Duration,
+    deadline: tokio::time::Instant,
     mut fetch: F,
 ) -> Result<(), ScalewayBackendError>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<InstanceSnapshot>, ScalewayBackendError>>,
 {
-    let deadline = deadline_after(wait_timeout);
     while !has_passed(deadline) {
         if fetch().await?.is_none() {
             return Ok(());

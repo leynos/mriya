@@ -9,9 +9,11 @@ use thiserror::Error;
 
 use crate::sync::{CommandRunner, ProcessCommandRunner, SyncError};
 
+mod production;
 mod scw;
 mod sweep;
 pub mod types;
+pub use production::{ProductionJanitor, ProductionJanitorConfig};
 pub use types::{ScwServer, ScwVolume};
 
 /// Environment variable used by test harnesses to identify a test run.
@@ -167,6 +169,12 @@ pub enum JanitorError {
     /// Raised when command execution fails.
     #[error(transparent)]
     Runner(#[from] SyncError),
+    /// Raised when the production janitor cannot build its backend.
+    #[error("production janitor setup failed: {message}")]
+    Setup {
+        /// Description of the backend setup failure.
+        message: String,
+    },
 }
 
 /// Deletes test-run-tagged Scaleway resources by shelling out to `scw`.

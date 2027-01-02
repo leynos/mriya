@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 
 use mriya::test_support::CommandInvocation;
+use shell_escape::unix::escape;
 
 use super::invocation_steps::{InvocationRole, classify_invocation};
 
@@ -77,4 +78,26 @@ fn workloads_are_not_confused_with_auxiliary_calls() {
             );
         }
     }
+}
+
+/// A workload containing an apostrophe survives the shell-escape decoder.
+#[test]
+fn a_workload_with_an_apostrophe_is_classified_as_the_remote_command() {
+    let command = "echo 'ok'";
+    let wrapped = format!("cd /remote/path && {command}");
+    let escaped = escape(wrapped.as_str().into());
+    let payload = format!(
+        concat!(
+            "sh -c {escaped}; mriya_status=$?; ",
+            "printf '\\n__MRIYA_COMPLETION__:%s:%s\\n' nonce \"$mriya_status\" >&2; ",
+            "exit 0"
+        ),
+        escaped = escaped
+    );
+
+    assert_eq!(
+        role(&payload, command),
+        InvocationRole::RemoteCommand,
+        "{payload:?} must be classified as the requested workload"
+    );
 }

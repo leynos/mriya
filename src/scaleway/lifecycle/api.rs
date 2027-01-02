@@ -1,13 +1,12 @@
 //! HTTP support for Mriya's direct Scaleway requests.
 //!
 //! `lifecycle/http.rs` owns the shared request builder and error-detail
-//! helpers, while this module classifies the direct ownership requests so
-//! 401 and 403 become `AccessDenied` and 404 becomes `NotFound`. The base URLs are
-//! fields on the backend rather than constants so a test can point the whole
-//! lifecycle at a loopback server. Every request is bounded by the shared
-//! per-request timeout, and a non-success status on a direct request is
-//! classified here: 401 and 403 become `AccessDenied`, 404 becomes `NotFound`,
-//! and every other status becomes `Provider`.
+//! helpers, while this module classifies direct ownership requests: 401 and
+//! 403 become `AccessDenied`, 404 becomes `NotFound`, and other statuses
+//! become `Provider`. Base URLs are fields on the backend so a test can point
+//! the lifecycle at a loopback server, and every request is bounded by the
+//! shared per-request timeout. Bounded paginated listings live in
+//! `lifecycle/http_bounded.rs`.
 
 use std::{fmt, future::Future};
 
@@ -231,7 +230,6 @@ pub(in crate::scaleway) async fn checked_response(
     request: RequestBuilder,
 ) -> Result<Response, ScalewayBackendError> {
     let response = request
-        .timeout(super::HTTP_TIMEOUT)
         .send()
         .await
         .map_err(|error| request_error(operation, &error))?;
@@ -280,7 +278,9 @@ impl ScalewayBackend {
 
     /// Adds the authentication header every provider call needs.
     pub(in crate::scaleway) fn authorized(&self, request: RequestBuilder) -> RequestBuilder {
-        request.header("X-Auth-Token", &self.config.secret_key)
+        request
+            .header("X-Auth-Token", &self.config.secret_key)
+            .timeout(self.request_timeout())
     }
 }
 
@@ -342,22 +342,32 @@ mod tests {
         );
     }
 
-    /// Ensures an accepted request returns at its deadline if no response
-    /// arrives.
+    /// Ensures the production request builder applies the remaining work
+    /// budget to a request with an unconfigured client.
     #[tokio::test]
-    async fn checked_response_applies_deadline_without_response() {
+    async fn authorized_request_applies_the_short_work_budget() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener should bind to a loopback port");
         let address = listener
             .local_addr()
             .expect("test listener should expose its local address");
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("test client should build without a total timeout");
+        let mut backend = crate::scaleway::lifecycle::tests::backend_fixture();
+        backend.instance_api_base = format!("http://{address}");
+        backend.block_api_base = format!("http://{address}");
+        let control = crate::run_control::RunControl::with_deadline(
+            std::time::Instant::now() + Duration::from_secs(2),
+        );
+        backend = backend.with_run_control(control);
         let mut request_task = tokio::spawn(async move {
-            checked_response(Operation("probe"), client.get(format!("http://{address}/"))).await
+            let client = reqwest::Client::builder()
+                .build()
+                .expect("the unconfigured test client should build");
+            checked_response(
+                Operation("probe"),
+                backend.authorized(client.get(format!("http://{address}/"))),
+            )
+            .await
         });
 
         let (server_stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
@@ -365,7 +375,7 @@ mod tests {
             .expect("request should reach the local listener before the real deadline")
             .expect("listener should accept the request");
         tokio::time::pause();
-        tokio::time::advance(super::super::HTTP_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::time::advance(Duration::from_secs(3)).await;
 
         let request_result =
             match tokio::time::timeout(Duration::from_secs(1), &mut request_task).await {
@@ -388,5 +398,3 @@ mod tests {
         drop(server_stream);
     }
 }
-// weave: run 'weave explain src/scaleway/lifecycle/http.rs' for per-hunk detail, 'weave check' to
-// verify your resolution

@@ -23,6 +23,7 @@ where
             image: None,
             cloud_init: None,
             cloud_init_file: None,
+            timeout_seconds: None,
             command: vec![String::from("echo")],
         },
         &Cancellation::never(),
@@ -78,6 +79,7 @@ fn echo_command() -> RunCommand {
         image: None,
         cloud_init: None,
         cloud_init_file: None,
+        timeout_seconds: None,
         command: vec![String::from("echo")],
     }
 }
@@ -241,6 +243,7 @@ fn apply_instance_overrides_updates_request() {
         image: Some(String::from("  ubuntu-22-04  ")),
         cloud_init: None,
         cloud_init_file: None,
+        timeout_seconds: None,
         command: vec![String::from("echo"), String::from("ok")],
     };
 

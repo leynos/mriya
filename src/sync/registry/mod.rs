@@ -27,8 +27,6 @@ use std::{
 
 use mriya_process_group::PinnedLeader;
 
-use super::types::LEADER_IDENTITY_LOST_WARNING;
-
 /// How often a waiting runner checks whether its child has exited.
 ///
 /// The wait polls rather than blocking so the same [`Child`] can be terminated
@@ -182,125 +180,6 @@ pub fn kill_active_children(scope: Option<u64>) {
     prune_retained_children(&mut registry);
 }
 
-/// Marks the leader's identity as lost and stores a survivor warning.
-///
-/// A lost leader cannot be signalled safely: its PID or process-group ID may
-/// already belong to another process. Returning the warning preserves the
-/// first note so a later sweep does not lose it.
-fn mark_identity_lost(entry: &mut RegisteredChild) -> String {
-    entry.release = LeaderRelease::Lost;
-    entry.exited = true;
-    // A pinned leader can still be signalled through its pidfd, so a wait
-    // failure must not mark the registration as already terminated. Without a
-    // pin, signalling is refused and the registration is finished here.
-    if entry.pin.is_none() {
-        entry.terminated = true;
-    }
-    if entry.stop_note.is_none() {
-        entry.stop_note = Some(String::from(LEADER_IDENTITY_LOST_WARNING));
-    }
-    entry.stop_note.clone().unwrap_or_default()
-}
-
-/// Reaps a leader whose exit was observed and returns any stored stop note.
-///
-/// The runner calls this after its output pipes have drained. Reaping
-/// releases the process-group ID, so it happens only once cancellation no
-/// longer needs the leader to reserve it.
-pub(super) fn complete_registered_child(id: u64) -> String {
-    let mut registry = lock_registry();
-    let Some(entry) = registry.children.iter_mut().find(|entry| entry.id == id) else {
-        return String::new();
-    };
-    reap_exited_child(entry);
-    entry.stop_note.clone().unwrap_or_default()
-}
-
-/// Reaps an observed leader once its output streams have drained.
-fn reap_exited_child(entry: &mut RegisteredChild) {
-    if entry.release.is_released() || !entry.exited {
-        return;
-    }
-    if reap_leader(entry) {
-        entry.release = LeaderRelease::Reaped;
-    }
-}
-
-/// Reaps the leader, preferring the pinned pidfd when one is held.
-///
-/// Reaping through the pidfd leaves the standard `Child`'s awaited-status cache
-/// unset, so a pinned group signal still works through the spawn-time pidfd
-/// until the registration is dropped.
-fn reap_leader(entry: &mut RegisteredChild) -> bool {
-    #[cfg(target_os = "linux")]
-    if let Some(pin) = entry.pin.as_ref() {
-        use rustix::process::{WaitId, WaitIdOptions, waitid};
-
-        return match waitid(WaitId::PidFd(pin.as_fd()), WaitIdOptions::EXITED) {
-            Ok(Some(status)) => {
-                if entry.exit_status.is_none() {
-                    entry.exit_status = Some(wait::waitid_exit_status(status));
-                }
-                true
-            }
-            Ok(None) => false,
-            Err(error) if error == rustix::io::Errno::CHILD => true,
-            Err(_) => reap_with_child(entry),
-        };
-    }
-    reap_with_child(entry)
-}
-
-/// Reaps the leader through the standard child handle.
-fn reap_with_child(entry: &mut RegisteredChild) -> bool {
-    if let Ok(status) = entry.child.wait() {
-        entry.exit_status = Some(status);
-        true
-    } else {
-        false
-    }
-}
-
-/// Terminates the registered child `id`, if it is still registered.
-///
-/// Returns the cleanup note for any earlier termination of the same child, or
-/// an empty string when the registration is gone or was never terminated. The
-/// caller uses this to compose the result after cancellation swept the child:
-/// the note belongs to the run even when a signal path produced it.
-pub(super) fn terminate_registered_child(id: u64) -> String {
-    let mut registry = lock_registry();
-    let note = registry
-        .children
-        .iter_mut()
-        .find(|entry| entry.id == id)
-        .map_or_else(String::new, terminate);
-    prune_retained_children(&mut registry);
-    note
-}
-
-/// Reports whether cancellation was requested for `scope`.
-///
-/// Streaming runners consult this while draining a child's inherited output
-/// pipes: once the scope is cancelled, a descendant that still holds a pipe
-/// must not keep the caller inside the drain forever.
-pub(super) fn scope_cancelled(scope: Option<u64>) -> bool {
-    lock_registry().cancelled_scopes.contains(&scope)
-}
-
-/// Reports whether `scope` has a registered child whose leader exit has been
-/// observed.
-///
-/// Tests use this to synchronize cancellation with the exited-leader branch:
-/// the marker a descendant writes proves it started, while this query proves
-/// the registry has observed the leader exit.
-#[cfg(test)]
-pub(super) fn scope_has_exited_child(scope: Option<u64>) -> bool {
-    lock_registry()
-        .children
-        .iter()
-        .any(|entry| entry.scope == scope && entry.exited)
-}
-
 /// Returns the process group a freshly spawned `child` leads.
 #[cfg(unix)]
 fn spawned_group(child: &Child) -> GroupId { child.id() }
@@ -355,6 +234,7 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
 
 mod identity;
 mod lifecycle;
+mod reap;
 mod terminate;
 mod wait;
 
@@ -367,9 +247,16 @@ pub(in crate::sync) use self::lifecycle::{
     terminate_registered_child_with_failed_stop,
 };
 #[cfg(test)]
+pub(super) use self::terminate::scope_has_exited_child;
+pub(crate) use self::terminate::terminate_pinned_child;
+#[cfg(test)]
 pub(super) use self::wait::poll_registered_child_with;
-pub(super) use self::wait::{poll_registered_child, wait_for_registered_child};
 use self::{lifecycle::prune_retained_children, terminate::terminate};
+pub(super) use self::{
+    reap::complete_registered_child,
+    terminate::{scope_cancelled, terminate_registered_child},
+    wait::{poll_registered_child, wait_for_registered_child},
+};
 
 #[cfg(test)]
 mod identity_tests;

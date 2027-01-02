@@ -83,6 +83,10 @@ pub(super) async fn clean_owned_volumes<P: CleanupProvider>(
         .into_iter()
         .chain(owned_ids(ledger, ResourceKind::BlockVolume));
     for resource in volumes {
+        if acc.deadline_expired() {
+            acc.budget_expired(resource);
+            continue;
+        }
         let target = VolumeTarget {
             resource: &resource,
             ledger,
@@ -107,12 +111,8 @@ async fn delete_owned_volume<P: CleanupProvider>(
         // leave `in_use`, so it gets a bounded wait; a local volume keeps
         // its attached state instead, because deleting it while attached
         // is rejected.
-        Ok(VolumeState::AttachedTo(_)) if resource.kind() == ResourceKind::BlockVolume => {
-            if let Err(error) = provider.wait_for_block_volume_idle(resource).await {
-                acc.add(resource.clone(), error.to_string());
-                return;
-            }
-            delete_and_verify_volume(provider, target, acc).await;
+        Ok(VolumeState::AttachedTo(_)) if is_block_volume(resource) => {
+            wait_then_delete(provider, target, acc).await;
         }
         Ok(VolumeState::AttachedTo(server)) => {
             acc.add(
@@ -120,17 +120,36 @@ async fn delete_owned_volume<P: CleanupProvider>(
                 format!("still attached to server {server}"),
             );
         }
-        Ok(VolumeState::Detached) => {
-            if resource.kind() == ResourceKind::BlockVolume
-                && let Err(error) = provider.wait_for_block_volume_idle(resource).await
-            {
-                acc.add(resource.clone(), error.to_string());
-                return;
-            }
-            delete_and_verify_volume(provider, target, acc).await;
-        }
+        Ok(VolumeState::Detached) => wait_then_delete(provider, target, acc).await,
         Err(error) => acc.add(resource.clone(), error.to_string()),
     }
+}
+
+/// Reports whether `resource` is a Block Storage volume.
+fn is_block_volume(resource: &ResourceRef) -> bool { resource.kind() == ResourceKind::BlockVolume }
+
+/// Waits for a block volume to leave use, then deletes the volume.
+///
+/// A block volume released with its server can take a moment to leave
+/// `in_use`, so it gets a bounded wait. A local volume is never waited on:
+/// deleting it while attached is rejected rather than queued.
+async fn wait_then_delete<P: CleanupProvider>(
+    provider: &P,
+    target: VolumeTarget<'_, impl VolumeProtection>,
+    acc: &mut CleanupAccumulator,
+) {
+    let resource = target.resource;
+    if acc.deadline_expired() {
+        acc.budget_expired(resource.clone());
+        return;
+    }
+    if is_block_volume(resource)
+        && let Err(error) = provider.wait_for_block_volume_idle(resource).await
+    {
+        acc.add(resource.clone(), error.to_string());
+        return;
+    }
+    delete_and_verify_volume(provider, target, acc).await;
 }
 
 /// Deletes a detached owned volume and confirms it is gone, unless
@@ -144,6 +163,10 @@ async fn delete_and_verify_volume<P: CleanupProvider>(
     target: VolumeTarget<'_, impl VolumeProtection>,
     acc: &mut CleanupAccumulator,
 ) {
+    if acc.deadline_expired() {
+        acc.budget_expired(target.resource.clone());
+        return;
+    }
     let VolumeTarget {
         resource,
         ledger,
@@ -155,9 +178,17 @@ async fn delete_and_verify_volume<P: CleanupProvider>(
     if !configured_volume_allows_delete(protection, ledger, resource, acc) {
         return;
     }
+    if acc.deadline_expired() {
+        acc.budget_expired(resource.clone());
+        return;
+    }
     let deleted = delete_volume(provider, resource).await;
     drop(guard);
     if !delete_succeeded(deleted, resource, acc) {
+        return;
+    }
+    if acc.deadline_expired() {
+        acc.budget_expired(resource.clone());
         return;
     }
     verify_volume_absent(provider, resource, acc).await;
@@ -312,73 +343,4 @@ fn volume_id_from_environment(env: &impl mockable::Env) -> Result<Option<String>
 }
 
 #[cfg(test)]
-mod tests {
-    //! The cleanup-time volume override must match the loader's own reading.
-
-    use std::collections::HashMap;
-
-    use mockable::MockEnv;
-
-    use super::volume_id_from_environment;
-    use crate::init_composition::VOLUME_ID_ENV_VAR;
-
-    /// Builds an environment whose case-insensitive map holds `pairs`.
-    fn env_with(pairs: &[(&str, &str)]) -> MockEnv {
-        let all: HashMap<String, String> = pairs
-            .iter()
-            .map(|(key, value)| (String::from(*key), String::from(*value)))
-            .collect();
-        let for_raw = all.clone();
-        let mut env = MockEnv::new();
-        env.expect_all().returning(move || all.clone());
-        env.expect_raw().returning(move |key| {
-            for_raw
-                .get(key)
-                .cloned()
-                .ok_or(std::env::VarError::NotPresent)
-        });
-        env
-    }
-
-    #[test]
-    fn a_mixed_case_override_is_honoured() {
-        let env = env_with(&[("scw_default_volume_id", "vol-cache")]);
-
-        assert_eq!(
-            volume_id_from_environment(&env),
-            Ok(Some(String::from("vol-cache"))),
-            "the loader matches keys case-insensitively, so cleanup must too"
-        );
-    }
-
-    #[test]
-    fn an_absent_override_falls_through_to_the_file() {
-        let env = env_with(&[]);
-
-        assert_eq!(volume_id_from_environment(&env), Ok(None));
-    }
-
-    #[test]
-    fn an_empty_override_falls_through_to_the_file() {
-        let env = env_with(&[(VOLUME_ID_ENV_VAR, "   ")]);
-
-        assert_eq!(volume_id_from_environment(&env), Ok(None));
-    }
-
-    #[test]
-    fn an_undecodable_override_is_an_error_not_a_fallthrough() {
-        let mut env = MockEnv::new();
-        env.expect_all()
-            .returning(|| HashMap::from([(String::from(VOLUME_ID_ENV_VAR), String::new())]));
-        env.expect_raw().returning(|_key| {
-            Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
-                "x",
-            )))
-        });
-
-        let error = volume_id_from_environment(&env)
-            .expect_err("an unreadable override must not fall through to the file");
-
-        assert!(error.contains(VOLUME_ID_ENV_VAR), "{error}");
-    }
-}
+mod tests;

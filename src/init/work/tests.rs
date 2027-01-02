@@ -57,6 +57,7 @@ impl FormatFailure {
             Self::Forwarding => runner.push_error(SyncError::Forwarding {
                 program: String::from("ssh"),
                 message: String::from("output pipe closed"),
+                captured: String::new(),
             }),
             Self::Wait => runner.push_error(SyncError::Wait {
                 program: String::from("ssh"),

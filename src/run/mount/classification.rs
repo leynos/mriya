@@ -7,7 +7,10 @@
 
 use std::fmt;
 
-use crate::sync::{CacheMountOutcome, SyncError};
+use crate::{
+    run_control::StopReason,
+    sync::{CacheMountOutcome, SyncError},
+};
 
 /// The result of a mount attempt whose SSH call completed.
 #[derive(Debug)]
@@ -41,6 +44,16 @@ impl fmt::Display for MountFailure {
         match self {
             Self::Transport { message } => write!(formatter, "{message}"),
             Self::Command(err) => write!(formatter, "{err}"),
+        }
+    }
+}
+
+impl MountFailure {
+    /// Returns the stop reason when the mount failed because the run stopped.
+    pub(super) const fn stop_reason(&self) -> Option<StopReason> {
+        match self {
+            Self::Command(SyncError::Cancelled { reason, .. }) => Some(*reason),
+            Self::Command(_) | Self::Transport { .. } => None,
         }
     }
 }

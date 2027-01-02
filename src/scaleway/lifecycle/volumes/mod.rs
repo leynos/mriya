@@ -341,6 +341,7 @@ fn recorded_family(resource: &ResourceRef) -> StorageFamily {
 #[cfg(test)]
 mod attachment_tests;
 pub(super) mod deadline;
+mod tag;
 
 /// Applies the local zone and tag filters to a volume listing.
 fn filter_instance_volumes(

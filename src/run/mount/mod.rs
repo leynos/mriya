@@ -20,6 +20,7 @@ use super::{RunError, RunOrchestrator};
 use crate::{
     backend::{Backend, InstanceNetworking, InstanceRequest},
     bench::{observe::Observation, record::PhaseKind},
+    run_control::RunControl,
     sync::CommandRunner,
     volume::VolumeBackend,
 };
@@ -42,7 +43,10 @@ where
     /// [`RunError::Mount`], not a sync failure, because the mount is not part
     /// of the workspace transfer. A transport failure is reported separately,
     /// because the mount's result is unknown and the same SSH break would
-    /// corrupt the sync that follows.
+    /// corrupt the sync that follows. When a stop reason was recorded before or
+    /// after the call, [`RunError::Stopped`] takes precedence over the mount
+    /// or transport diagnostic so the run exits with 130, 143, or 124 while the
+    /// diagnostic stays in the message.
     pub(super) fn mount_volume_if_needed(
         &self,
         networking: &InstanceNetworking,
@@ -55,13 +59,30 @@ where
         let mounted = self.observe_cache_restore(|| self.mount_cache(networking));
         match mounted {
             Ok(()) => Ok(()),
-            Err(MountFailure::Command(source)) => {
+            Err(failure) => Err(self.mount_failure(failure)),
+        }
+    }
+
+    /// Converts a mount failure into the run error vocabulary.
+    fn mount_failure(&self, failure: MountFailure) -> RunError<B::Error> {
+        let observed_reason = failure
+            .stop_reason()
+            .or_else(|| self.control.as_ref().and_then(RunControl::poll_stop));
+        match failure {
+            MountFailure::Command(source) => {
                 let message = source.to_string();
-                Err(RunError::Mount { message, source })
+                if let Some(reason) = observed_reason {
+                    return RunError::Stopped { reason, message };
+                }
+                RunError::Mount { message, source }
             }
-            Err(failure @ MountFailure::Transport { .. }) => Err(RunError::CacheMount {
-                message: failure.to_string(),
-            }),
+            other @ MountFailure::Transport { .. } => {
+                let message = other.to_string();
+                if let Some(reason) = observed_reason {
+                    return RunError::Stopped { reason, message };
+                }
+                RunError::CacheMount { message }
+            }
         }
     }
 
@@ -130,9 +151,13 @@ where
     /// status of 255 or an absent status reports a transport failure because
     /// SSH itself did not complete the call.
     fn mount_cache(&self, networking: &InstanceNetworking) -> Result<MountOutcome, MountFailure> {
-        self.syncer
-            .mount_cache(networking, self.env.as_ref())
-            .map_err(MountFailure::Command)
-            .and_then(observe)
+        let result = self.control.as_ref().map_or_else(
+            || self.syncer.mount_cache(networking, self.env.as_ref()),
+            |control| {
+                self.syncer
+                    .mount_cache_controlled(networking, self.env.as_ref(), control)
+            },
+        );
+        result.map_err(MountFailure::Command).and_then(observe)
     }
 }

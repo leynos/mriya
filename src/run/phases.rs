@@ -6,12 +6,12 @@
 
 use std::fmt::Display;
 
-use super::{RunError, RunOrchestrator, StepFailure};
+use super::{HookContext, RunError, RunOrchestrator, StepFailure};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::record::PhaseKind,
     bootstrap::BootstrapFailure,
-    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, WorkspaceSource},
+    sync::{CommandRunner, ControlledCall, RemoteCommandOutput, SyncDestination, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -43,6 +43,7 @@ where
                         syncer: &self.syncer,
                         handle,
                         readiness: self.access_readiness,
+                        control: self.control.as_ref(),
                     },
                     self.env.as_ref(),
                 ),
@@ -63,6 +64,10 @@ where
                     message: stop.message,
                     source,
                 },
+                BootstrapFailure::Stopped { reason, .. } => RunError::Stopped {
+                    reason,
+                    message: stop.message,
+                },
             }),
         }
     }
@@ -77,15 +82,22 @@ where
         dest: &SyncDestination,
     ) -> Result<(), StepFailure<B::Error>> {
         let synced = self.observe_sync(PhaseKind::Sync, || {
-            self.syncer
-                .sync_workspace_with_env(source, dest, self.env.as_ref())
+            self.control.as_ref().map_or_else(
+                || {
+                    self.syncer
+                        .sync_workspace_with_env(source, dest, self.env.as_ref())
+                },
+                |control| {
+                    let call = ControlledCall::new(control, self.env.as_ref());
+                    self.syncer.sync_controlled(source.as_path(), dest, &call)
+                },
+            )
         });
         match synced {
             Ok(()) => Ok(()),
-            Err(err) => Err(StepFailure::Error(RunError::Sync {
-                message: err.to_string(),
-                source: err,
-            })),
+            Err(err) => Err(StepFailure::Error(
+                self.classify_sync_error(err, HookContext::Sync),
+            )),
         }
     }
 
@@ -102,14 +114,22 @@ where
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, StepFailure<B::Error>> {
         match self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer
-                .run_remote_with_env(networking, remote_command, self.env.as_ref())
+            self.control.as_ref().map_or_else(
+                || {
+                    self.syncer
+                        .run_remote_with_env(networking, remote_command, self.env.as_ref())
+                },
+                |control| {
+                    let call = ControlledCall::new(control, self.env.as_ref());
+                    self.syncer
+                        .run_remote_controlled(networking, remote_command, &call)
+                },
+            )
         }) {
             Ok(result) => Ok(result),
-            Err(err) => Err(StepFailure::Error(RunError::Remote {
-                message: err.to_string(),
-                source: err,
-            })),
+            Err(err) => Err(StepFailure::Error(
+                self.classify_sync_error(err, HookContext::Remote),
+            )),
         }
     }
 }

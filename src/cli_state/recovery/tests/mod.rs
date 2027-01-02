@@ -36,6 +36,7 @@ mod address_resolution;
 mod address_resolution_multi;
 mod address_resolution_unknown;
 mod engine;
+mod failure_paths;
 mod root_resolution;
 
 /// One scripted cleanup call.

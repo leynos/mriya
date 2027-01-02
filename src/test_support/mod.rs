@@ -4,7 +4,6 @@ use std::{ffi::OsString, time::Instant};
 
 /// Scripted command runner that returns pre-seeded responses in FIFO order.
 ///
-/// Used to drive deterministic command outcomes without spawning processes.
 /// A response is either a captured output or an error, and an error can be
 /// queued in place so a test can arm it for a specific call rather than for the
 /// next call made.
@@ -13,7 +12,7 @@ pub struct ScriptedRunner {
     /// Queued responses, handed out oldest first.
     responses: std::rc::Rc<
         std::cell::RefCell<
-            std::collections::VecDeque<Result<crate::sync::CommandOutput, crate::sync::SyncError>>,
+            std::collections::VecDeque<Result<ScriptedResponse, crate::sync::SyncError>>,
         >,
     >,
     /// Every call made through the runner, in order.
@@ -22,6 +21,19 @@ pub struct ScriptedRunner {
     next_error: std::rc::Rc<std::cell::RefCell<Option<ScopedError>>>,
     /// Deadlines supplied to `run_until`, in call order.
     deadlines: std::rc::Rc<std::cell::RefCell<Vec<Instant>>>,
+}
+
+/// One scripted command outcome.
+#[derive(Clone, Debug)]
+struct ScriptedResponse {
+    /// Output the runner returns.
+    output: crate::sync::CommandOutput,
+    /// Whether the output bypasses the workload completion protocol.
+    ///
+    /// A raw response models an SSH-level result such as OpenSSH exiting 255;
+    /// a non-raw response models the workload's own status and is wrapped the
+    /// way the remote shell wrapper would report it.
+    raw: bool,
 }
 
 /// An error armed for a specific program.
@@ -92,13 +104,55 @@ impl ScriptedRunner {
         stdout: impl Into<String>,
         stderr: impl Into<String>,
     ) {
-        self.responses
-            .borrow_mut()
-            .push_back(Ok(crate::sync::CommandOutput {
+        self.push_scripted(
+            crate::sync::CommandOutput {
                 code,
                 stdout: stdout.into(),
                 stderr: stderr.into(),
-            }));
+            },
+            false,
+        );
+    }
+
+    /// Pushes an explicit command output that bypasses the workload
+    /// completion protocol.
+    ///
+    /// Use this to model an SSH transport result, such as OpenSSH exiting 255
+    /// or terminating without a status, for a call whose command is wrapped by
+    /// the completion protocol. Ordinary [`ScriptedRunner::push_output`] calls
+    /// model the workload's own result and are wrapped as the remote shell
+    /// would report them.
+    ///
+    /// # Parameters
+    ///
+    /// - `code`: process exit status, or `None` when SSH terminated without one.
+    /// - `stdout`: captured standard output.
+    /// - `stderr`: captured standard error.
+    ///
+    /// # Returns
+    ///
+    /// `()` after the raw response is queued at the back of the queue.
+    pub fn push_raw_output(
+        &self,
+        code: Option<i32>,
+        stdout: impl Into<String>,
+        stderr: impl Into<String>,
+    ) {
+        self.push_scripted(
+            crate::sync::CommandOutput {
+                code,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            },
+            true,
+        );
+    }
+
+    /// Pushes one response with its raw flag.
+    fn push_scripted(&self, output: crate::sync::CommandOutput, raw: bool) {
+        self.responses
+            .borrow_mut()
+            .push_back(Ok(ScriptedResponse { output, raw }));
     }
 
     /// Pushes an error response at the back of the queue.
@@ -112,13 +166,14 @@ impl ScriptedRunner {
 
     /// Pushes a specific exit code ahead of every response already queued.
     pub fn push_front_exit_code(&self, code: i32) {
-        self.responses
-            .borrow_mut()
-            .push_front(Ok(crate::sync::CommandOutput {
+        self.responses.borrow_mut().push_front(Ok(ScriptedResponse {
+            output: crate::sync::CommandOutput {
                 code: Some(code),
                 stdout: String::new(),
                 stderr: String::new(),
-            }));
+            },
+            raw: true,
+        }));
     }
 
     /// Forces the next invocation of `program` to return the provided error.
@@ -167,12 +222,58 @@ impl ScriptedRunner {
             return Err(error);
         }
 
+        let response = self.next_response(program)?;
+        Ok(finish_response(args, response))
+    }
+
+    /// Pops the next scripted response, reporting a script underrun as a
+    /// spawn error naming `program`.
+    fn next_response(&self, program: &str) -> Result<ScriptedResponse, crate::sync::SyncError> {
         self.responses.borrow_mut().pop_front().unwrap_or_else(|| {
             Err(crate::sync::SyncError::Spawn {
                 program: program.to_owned(),
                 message: String::from("no scripted response available"),
             })
         })
+    }
+}
+
+/// Wraps a non-raw workload response in the completion record when the
+/// invocation carries the protocol nonce.
+fn finish_response(
+    args: &[std::ffi::OsString],
+    response: ScriptedResponse,
+) -> crate::sync::CommandOutput {
+    let nonce = args
+        .last()
+        .and_then(|arg| arg.to_str())
+        .and_then(crate::sync::extract_completion_nonce);
+    match nonce {
+        Some(found_nonce) if !response.raw => wrap_scripted_workload(response.output, &found_nonce),
+        _ => response.output,
+    }
+}
+
+/// Wraps one scripted workload result the way the remote shell wrapper would.
+///
+/// A workload status is delivered as a completion record on stderr while SSH
+/// itself succeeds. An absent status is left unwrapped so the caller observes
+/// a missing record, exactly as a transport failure does.
+fn wrap_scripted_workload(
+    output: crate::sync::CommandOutput,
+    nonce: &str,
+) -> crate::sync::CommandOutput {
+    match output.code {
+        Some(status) => crate::sync::CommandOutput {
+            code: Some(0),
+            stdout: output.stdout,
+            stderr: format!(
+                "{}{}",
+                output.stderr,
+                crate::sync::completion_record_line(nonce, status)
+            ),
+        },
+        None => output,
     }
 }
 
@@ -196,46 +297,8 @@ impl crate::sync::CommandRunner for ScriptedRunner {
     }
 }
 
-/// Renders `(id, zone, tags)` triples as comma-separated JSON objects.
-///
-/// Values are inserted without JSON escaping, so they must not contain
-/// quotes, backslashes, or any JSON control character. A newline is the easy
-/// one to miss: it needs no quote or backslash, yet inserting it unescaped
-/// yields invalid JSON rather than the ID the script meant.
-fn json_tagged_resources(items: &[(&str, &str, &[&str])]) -> String {
-    items
-        .iter()
-        .map(|(id, zone, tags)| {
-            let tags_json = tags
-                .iter()
-                .map(|tag| format!("\"{tag}\""))
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("{{\"id\":\"{id}\",\"zone\":\"{zone}\",\"tags\":[{tags_json}]}}")
-        })
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// Produces a minimal JSON payload matching `scw instance server list -o json`.
-#[must_use]
-pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
-    let items = json_tagged_resources(servers);
-    format!(
-        "{{\"servers\":[{items}],\"total_count\":{}}}",
-        servers.len()
-    )
-}
-
-/// Produces a minimal JSON payload matching `scw block volume list -o json`.
-#[must_use]
-pub fn json_volumes(volumes: &[(&str, &str, &[&str])]) -> String {
-    let items = json_tagged_resources(volumes);
-    format!(
-        "{{\"volumes\":[{items}],\"total_count\":{}}}",
-        volumes.len()
-    )
-}
+mod json;
+pub use json::{json_servers, json_volumes};
 
 /// Reporter that records every fact it is given, in call order.
 ///

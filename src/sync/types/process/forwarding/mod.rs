@@ -13,6 +13,9 @@ use std::{
 use super::{DEADLINE_POLL_INTERVAL, completed_in_time};
 use crate::sync::{SyncError, registry::scope_cancelled};
 
+mod completion;
+use completion::{CompletionFilter, StreamBytes, StreamEnd};
+
 /// Spawns a thread that copies `reader` to this process's stderr (or stdout)
 /// as it arrives while also capturing it.
 ///
@@ -29,31 +32,106 @@ pub(crate) fn forward_stream(
     is_stderr: bool,
     program: &str,
 ) -> thread::JoinHandle<Result<String, SyncError>> {
+    forward_stream_with_completion(reader, is_stderr, program, None)
+}
+
+/// Spawns a forwarder that consumes a completion record for `nonce` from the
+/// displayed stderr while still capturing it for verification.
+///
+/// The workload's own bytes are forwarded unchanged. Only the exact control
+/// record for this invocation is withheld from the local display stream. A
+/// stream error after some bytes were captured still returns those bytes as
+/// `Err(SyncError::Forwarding { captured, .. })`, so a caller can preserve the
+/// output and keep the error detail.
+pub(crate) fn forward_stream_with_completion(
+    reader: impl Read + Send + 'static,
+    is_stderr: bool,
+    program: &str,
+    completion_nonce: Option<String>,
+) -> thread::JoinHandle<Result<String, SyncError>> {
     let program_name = program.to_owned();
     thread::spawn(move || {
-        let mut buffer = [0_u8; 8192];
-        let mut captured = Vec::new();
         let mut buffered_reader = BufReader::new(reader);
+        let mut state = ForwardState {
+            program: program_name,
+            is_stderr,
+            captured: Vec::new(),
+            filter: completion_nonce
+                .filter(|_| is_stderr)
+                .map(|nonce| CompletionFilter::new(&nonce)),
+        };
+        match state.pump(&mut buffered_reader) {
+            Ok(()) => Ok(state.captured_text()),
+            Err(error) => Err(error.with_captured(&state.captured)),
+        }
+    })
+}
 
+/// State owned by one stream-forwarding thread.
+struct ForwardState {
+    /// Program name used in forwarding errors.
+    program: String,
+    /// Whether this stream is the child's stderr.
+    is_stderr: bool,
+    /// Bytes captured from the child stream.
+    captured: Vec<u8>,
+    /// Completion filter when stderr carries a control record.
+    filter: Option<CompletionFilter>,
+}
+
+impl ForwardState {
+    /// Copies every chunk from `reader`, forwarding visible bytes as they
+    /// arrive.
+    fn pump<R: Read>(&mut self, reader: &mut R) -> Result<(), SyncError> {
+        let mut buffer = [0_u8; 8192];
         loop {
-            let read = buffered_reader
+            let read = reader
                 .read(&mut buffer)
                 .map_err(|err| SyncError::Forwarding {
-                    program: program_name.clone(),
+                    program: self.program.clone(),
                     message: err.to_string(),
+                    captured: self.captured_text(),
                 })?;
-
             if read == 0 {
                 break;
             }
-
             let (chunk, _) = buffer.split_at(read);
-            write_chunk(chunk, is_stderr, &program_name)?;
-            captured.extend_from_slice(chunk);
+            self.captured.extend_from_slice(chunk);
+            self.forward_chunk(chunk)?;
         }
+        self.flush_completion()
+    }
 
-        Ok(String::from_utf8_lossy(&captured).into_owned())
-    })
+    /// Returns the captured bytes decoded lossily as UTF-8.
+    fn captured_text(&self) -> String { String::from_utf8_lossy(&self.captured).into_owned() }
+
+    /// Forwards one chunk after filtering any control record.
+    fn forward_chunk(&mut self, chunk: &[u8]) -> Result<(), SyncError> {
+        match self.filter.as_mut() {
+            Some(active) => {
+                let visible = active.consume(StreamBytes::new(chunk), StreamEnd::Open);
+                write_if_visible(&visible, self.is_stderr, &self.program)
+            }
+            None => write_chunk(chunk, self.is_stderr, &self.program),
+        }
+    }
+
+    /// Flushes bytes still held by the completion filter at end of stream.
+    fn flush_completion(&mut self) -> Result<(), SyncError> {
+        let Some(active) = self.filter.as_mut() else {
+            return Ok(());
+        };
+        let visible = active.consume(StreamBytes::new(&[]), StreamEnd::Eof);
+        write_if_visible(&visible, self.is_stderr, &self.program)
+    }
+}
+
+/// Writes `chunk` to the matching local stream when it is non-empty.
+fn write_if_visible(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncError> {
+    if chunk.is_empty() {
+        return Ok(());
+    }
+    write_chunk(chunk, is_stderr, program)
 }
 
 /// Writes and flushes one chunk to the selected process stream.
@@ -72,6 +150,7 @@ fn write_chunk(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncE
     result.map_err(|err| SyncError::Forwarding {
         program: program.to_owned(),
         message: err.to_string(),
+        captured: String::new(),
     })
 }
 
@@ -143,6 +222,7 @@ fn detach_cancelled(
     }
     Err(SyncError::Cancelled {
         program: wait.program.to_owned(),
+        reason: crate::run_control::StopReason::Interrupted,
         stop_note,
     })
 }
@@ -219,10 +299,11 @@ pub(crate) fn wait_for_forwarder(
         thread::sleep(DEADLINE_POLL_INTERVAL);
     }
     if handle.is_finished() {
-        let captured = handle
-            .join()
-            .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))??;
-        return Ok((captured, String::new()));
+        return match handle.join() {
+            Err(_) => Err(forwarder_panicked(wait.program, wait.stream_name)),
+            Ok(Ok(captured)) => Ok((captured, String::new())),
+            Ok(Err(error)) => Ok((error.captured().to_owned(), format!(" ({error})"))),
+        };
     }
     Ok((
         String::new(),
@@ -235,8 +316,12 @@ fn forwarder_panicked(program: &str, stream_name: &str) -> SyncError {
     SyncError::Forwarding {
         program: program.to_owned(),
         message: format!("{stream_name} forwarder panicked"),
+        captured: String::new(),
     }
 }
 
 /// How long a forwarder is given to finish after its process group is killed.
 const FORWARDER_CLEANUP_GRACE: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+mod completion_tests;

@@ -11,6 +11,8 @@
 //! gone: reintroducing one makes these cases pass silently through the fake
 //! path instead of stopping, so the status and output assertions fail.
 
+use std::io::Write as _;
+
 use rstest::rstest;
 
 #[path = "common/isolated_cli.rs"]
@@ -84,6 +86,75 @@ fn cli_run_ignores_retired_fake_run_controls(#[case] variable: &str, #[case] val
             );
         }
     }
+}
+
+/// A zero or malformed timeout is rejected before any provider request.
+#[rstest]
+#[case::zero_flag(&["--timeout-seconds", "0"], &[], "greater than zero")]
+#[case::malformed_env(&[], &[("MRIYA_RUN_TIMEOUT_SECONDS", "soon")], "positive integer")]
+fn cli_run_rejects_an_invalid_run_timeout(
+    #[case] options: &[&str],
+    #[case] variables: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let environment = isolated_cli::RunEnvironment {
+        default_instance_type: test_constants::DEFAULT_INSTANCE_TYPE,
+        default_image: isolated_cli::DEFAULT_IMAGE_LABEL,
+        home: None,
+        variables,
+    };
+    let run = isolated_cli::isolated_run_command(&environment)
+        .expect("the isolated mriya command should be created");
+    let output = run
+        .execute(options)
+        .expect("the isolated mriya run should complete");
+    let captured = isolated_cli::CliOutput::from_process_output(output);
+
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(
+        captured.stderr.contains("invalid run timeout"),
+        "stderr: {}",
+        captured.stderr
+    );
+    assert!(
+        captured.stderr.contains(expected),
+        "stderr: {}",
+        captured.stderr
+    );
+}
+
+/// A zero timeout in the selected configuration file is rejected too.
+#[test]
+fn cli_run_rejects_a_zero_config_file_timeout() {
+    let mut config = tempfile::NamedTempFile::new().expect("create temp config");
+    writeln!(config, "[run]\ntimeout_seconds = 0").expect("write config");
+    let environment = isolated_cli::RunEnvironment {
+        default_instance_type: test_constants::DEFAULT_INSTANCE_TYPE,
+        default_image: isolated_cli::DEFAULT_IMAGE_LABEL,
+        home: None,
+        variables: &[],
+    };
+    let run = isolated_cli::isolated_run_command_with_selector(
+        &environment,
+        Some(config.path().as_os_str()),
+    )
+    .expect("the isolated mriya command should be created");
+    let output = run
+        .execute(&[])
+        .expect("the isolated mriya run should complete");
+    let captured = isolated_cli::CliOutput::from_process_output(output);
+
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(
+        captured.stderr.contains("invalid run timeout"),
+        "stderr: {}",
+        captured.stderr
+    );
+    assert!(
+        captured.stderr.contains("greater than zero"),
+        "stderr: {}",
+        captured.stderr
+    );
 }
 
 /// A non-empty `MRIYA_CONFIG_PATH` naming a missing file fails the run before

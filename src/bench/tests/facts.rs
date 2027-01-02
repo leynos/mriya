@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use camino::Utf8Path;
-use cap_std::{ambient_authority, fs_utf8::Dir};
+use cap_std::fs::PermissionsExt as _;
+use rstest::rstest;
 
 use super::{
     super::{
@@ -67,34 +68,18 @@ fn the_shared_observer_forwards_to_its_recorder() {
     assert_eq!(recorder.observations().len(), 1);
 }
 
-/// Runs `git` in `directory`, failing the test when it exits non-zero.
-fn git(directory: &Utf8Path, args: &[&str]) {
-    let status = std::process::Command::new("git")
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(directory)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", directory.as_str())
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?} failed");
-}
+#[rstest]
+fn a_tree_pin_records_the_commit_and_detects_a_dirty_tree(
+    #[from(crate::bench::campaign::test_repository::repository)]
+    repository_result: std::result::Result<
+        crate::bench::campaign::test_repository::TestRepository,
+        String,
+    >,
+) {
+    let repository = repository_result.expect("the temporary repository builds");
+    let directory = repository.path();
 
-#[test]
-fn a_tree_pin_records_the_commit_and_detects_a_dirty_tree() {
-    let temporary = tempfile::tempdir().expect("a temporary directory");
-    let directory = Utf8Path::from_path(temporary.path())
-        .expect("the temporary path is UTF-8")
-        .to_owned();
-    let handle = Dir::open_ambient_dir(&directory, ambient_authority())
-        .expect("the temporary directory opens");
-    handle.write("README.md", "hello").expect("the file writes");
-    git(&directory, &["init", "-q"]);
-    git(&directory, &["add", "."]);
-    git(&directory, &["commit", "-q", "-m", "initial"]);
-
-    let clean = tree_pin(&directory, "rsync").expect("the clean tree pins");
+    let clean = tree_pin(directory, "rsync").expect("the clean tree pins");
     assert_eq!(
         (
             clean.commit.len(),
@@ -106,9 +91,62 @@ fn a_tree_pin_records_the_commit_and_detects_a_dirty_tree() {
     );
     assert!(clean.tree_digest.starts_with("content-fnv64:") && clean.remote.is_empty());
 
-    handle
+    repository
+        .dir()
         .write("README.md", "hello again")
         .expect("the file rewrites");
-    let dirty = tree_pin(&directory, "rsync").expect("the dirty tree pins");
+    let dirty = tree_pin(directory, "rsync").expect("the dirty tree pins");
     assert!(dirty.dirty && dirty.commit == clean.commit && dirty.tree_digest != clean.tree_digest);
+}
+
+#[rstest]
+fn a_tree_pin_reports_a_missing_rsync_binary(
+    #[from(crate::bench::campaign::test_repository::repository)]
+    repository_result: std::result::Result<
+        crate::bench::campaign::test_repository::TestRepository,
+        String,
+    >,
+) {
+    let repository = repository_result.expect("the temporary repository builds");
+    let directory = repository.path();
+
+    let error = tree_pin(directory, "/nonexistent/mriya-rsync-binary")
+        .expect_err("a missing rsync binary cannot list the tree");
+    assert!(error.contains("rsync listing"), "{error}");
+}
+
+#[rstest]
+fn a_tree_pin_reports_a_failing_rsync_binary(
+    #[from(crate::bench::campaign::test_repository::repository)]
+    repository_result: std::result::Result<
+        crate::bench::campaign::test_repository::TestRepository,
+        String,
+    >,
+) {
+    let repository = repository_result.expect("the temporary repository builds");
+    let directory = repository.path();
+    repository
+        .dir()
+        .write("failing-rsync", "#!/bin/sh\nexit 1\n")
+        .expect("the script writes");
+    repository
+        .dir()
+        .set_permissions("failing-rsync", cap_std::fs::Permissions::from_mode(0o755))
+        .expect("the script is executable");
+
+    let error = tree_pin(directory, &directory.join("failing-rsync").into_string())
+        .expect_err("a failing rsync cannot list the tree");
+    assert!(error.contains("rsync listing failed"), "{error}");
+}
+
+#[test]
+fn a_tree_pin_requires_a_git_repository() {
+    let temporary = tempfile::tempdir().expect("a temporary directory");
+    let directory = Utf8Path::from_path(temporary.path())
+        .expect("the temporary path is UTF-8")
+        .to_owned();
+
+    let error =
+        tree_pin(&directory, "rsync").expect_err("a directory without Git cannot be pinned");
+    assert!(error.contains("git rev-parse HEAD failed"), "{error}");
 }

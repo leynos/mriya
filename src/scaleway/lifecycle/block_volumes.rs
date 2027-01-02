@@ -4,7 +4,7 @@ use tokio::time::sleep;
 
 use super::{
     api::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
-    deadline::{deadline_after, pause_until_after},
+    deadline::{has_passed, pause_until_after},
     instances::ExpectedScope,
     models::{BlockVolumeList, BlockVolumeModel, Presence},
 };
@@ -93,6 +93,34 @@ impl ScalewayBackend {
         let response: BlockVolumeList =
             checked_json(Operation("list block volumes"), request).await?;
         Ok(response.volumes)
+    }
+
+    /// Replaces a Block Storage volume's tags with the production identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns a classified provider error when the provider refuses or the
+    /// response names a different volume.
+    pub(in crate::scaleway) async fn tag_block_volume(
+        &self,
+        zone: &str,
+        volume_id: &str,
+        tags: &[String],
+    ) -> Result<(), ScalewayBackendError> {
+        let url = self.block_zone_url(zone, &format!("volumes/{volume_id}"));
+        let request = self
+            .authorized(self.http_client.patch(&url))
+            .json(&serde_json::json!({ "tags": tags }));
+        let volume: BlockVolumeModel = checked_json(Operation("tag block volume"), request).await?;
+        if volume.id != volume_id {
+            return Err(ScalewayBackendError::Provider {
+                message: format!(
+                    "tag block volume returned {}, but {volume_id} was requested",
+                    volume.id
+                ),
+            });
+        }
+        Ok(())
     }
 
     /// Deletes a Block Storage volume.
@@ -193,8 +221,9 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        let deadline = deadline_after(self.wait_timeout);
+        let deadline = self.wait_deadline();
         loop {
+            ensure_volume_window(deadline, resource)?;
             match self.get_block_volume(resource).await {
                 Ok(volume) if !volume.is_in_use() => return Ok(()),
                 Ok(_) => {}
@@ -205,15 +234,32 @@ impl ScalewayBackend {
             // The check precedes the sleep and the loop re-checks it before the
             // next GET: a request must not start after the polling window.
             let Some(delay) = pause_until_after(deadline, self.poll_interval) else {
-                return Err(ScalewayBackendError::VolumeTimeout {
-                    action: String::from("wait for the volume to leave in_use"),
-                    volume_id: resource.id().to_owned(),
-                });
+                return Err(volume_timeout(resource));
             };
             // Never sleep past the deadline: the loop then re-checks it before
             // issuing another GET, so no probe starts outside the window.
             sleep(delay).await;
         }
+    }
+}
+
+/// Fails with [`ScalewayBackendError::VolumeTimeout`] once the idle-polling
+/// window has closed.
+fn ensure_volume_window(
+    deadline: tokio::time::Instant,
+    resource: &ResourceRef,
+) -> Result<(), ScalewayBackendError> {
+    if has_passed(deadline) {
+        return Err(volume_timeout(resource));
+    }
+    Ok(())
+}
+
+/// Builds the timeout error for a volume that stayed `in_use`.
+fn volume_timeout(resource: &ResourceRef) -> ScalewayBackendError {
+    ScalewayBackendError::VolumeTimeout {
+        action: String::from("wait for the volume to leave in_use"),
+        volume_id: resource.id().to_owned(),
     }
 }
 

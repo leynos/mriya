@@ -125,8 +125,9 @@ Planned, not implemented:
 - `mriya bake-image` for pre-baked images.
 - Backends other than Scaleway — Hetzner Cloud, DigitalOcean, and AWS EC2.
 - A native SSH client in place of the system `ssh` binary.
-- Configurable lifecycle timeouts beyond the fixed readiness and cloud-init
-  budgets.
+- Configurable readiness and cloud-init timeouts. A run has a configurable
+  overall work budget and teardown budget, but the individual readiness and
+  cloud-init phase limits remain fixed.
 - Structured progress reporting beyond the provisioning lines and the phase
   observations a benchmark can attach.
 

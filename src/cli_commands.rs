@@ -4,7 +4,10 @@
 //! then hand the work to an orchestrator. Keeping them out of `main.rs` leaves
 //! the entry point focused on dispatch, exit codes, and error reporting.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::{Duration, SystemTime},
+};
 
 use camino::Utf8PathBuf;
 use mriya::{
@@ -14,12 +17,18 @@ use mriya::{
     InitConfig,
     InitOrchestrator,
     InstanceRequest,
+    RunControl,
+    RunIdentity,
     RunOrchestrator,
     ScalewayBackend,
     ScalewayConfig,
     StreamingCommandRunner,
     SyncConfig,
     Syncer,
+    TEARDOWN_BUDGET_SECONDS,
+    load_run_timeout_from_process,
+    report_forced_exit,
+    spawn_signal_supervisor,
 };
 
 #[cfg(test)]
@@ -61,7 +70,21 @@ pub(crate) async fn run_command(
         }
     }
 
-    let (backend, request) = build_backend_and_request(&args)?;
+    let timeout = load_run_timeout_from_process(args.timeout_seconds.as_deref())
+        .map_err(|error| CliError::InvalidTimeout(error.to_string()))?;
+    let identity = RunIdentity::generate_for_timeout(SystemTime::now(), timeout.as_duration())
+        .map_err(|error| CliError::RunSetup(error.to_string()))?;
+    let deadline = timeout
+        .deadline_from_tokio(tokio::time::Instant::now())
+        .map_err(|error| CliError::InvalidTimeout(error.to_string()))?;
+    let control = RunControl::with_tokio_deadline(deadline);
+
+    let (base_backend, request) = build_backend_and_request(&args)?;
+    let run_tag = identity.run_tag().to_owned();
+    control.set_run_context(run_tag, request.project_id.clone(), request.zone.clone());
+    let backend = base_backend
+        .with_run_identity(identity)
+        .with_run_control(control.clone());
 
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
@@ -81,10 +104,14 @@ pub(crate) async fn run_command(
         &mockable::DefaultEnv,
     )?;
 
-    let orchestrator = RunOrchestrator::new(backend, syncer);
+    let orchestrator = RunOrchestrator::new(backend, syncer)
+        .with_run_control(control.clone())
+        .with_teardown_budget(Duration::from_secs(TEARDOWN_BUDGET_SECONDS));
     validate_command_args(&args.command)?;
     let remote_command = render_remote_command(&args.command);
-    let outcome = orchestrator
+    let supervisor = spawn_signal_supervisor(control.clone(), report_forced_exit)
+        .map_err(|error| CliError::RunSetup(error.to_string()))?;
+    let result = orchestrator
         .execute_owned(mriya::run::RunInputs {
             request: &request,
             ledger: &ledger,
@@ -92,7 +119,9 @@ pub(crate) async fn run_command(
             remote_command: &remote_command,
             cancellation,
         })
-        .await?;
+        .await;
+    supervisor.stop();
+    let outcome = result?;
 
     report_warnings(&outcome.warnings);
     outcome.output.exit_code.ok_or(CliError::MissingExitCode)

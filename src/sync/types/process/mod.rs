@@ -13,8 +13,6 @@ use std::{
 };
 
 use super::{command::CommandRunner, destination::CommandOutput};
-#[cfg(unix)]
-use crate::sync::registry::should_isolate_group;
 use crate::sync::{
     SyncError,
     registry::{
@@ -27,13 +25,24 @@ use crate::sync::{
     },
 };
 
+mod controlled;
 mod forwarding;
 mod group_stop;
 mod result;
+mod spawn;
+mod streams;
 
+pub(in crate::sync) use controlled::run_streaming_controlled;
+pub(super) use result::{RunResultParts, collect_output, compose_run_result};
+use spawn::{
+    completion_nonce_from_args,
+    ensure_before_deadline,
+    isolate_process_group,
+    request_spawn_pidfd,
+};
+use streams::{StreamHandles, join_streams};
 #[cfg(test)]
-pub(super) use result::collect_output;
-pub(super) use result::{RunResultParts, compose_run_result};
+mod live_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(all(test, unix))]
@@ -41,7 +50,9 @@ mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
-pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+#[cfg(test)]
+pub(crate) use forwarding::{ForwarderWait, join_forwarder};
+pub(super) use forwarding::{forward_stream, forward_stream_with_completion};
 #[cfg(unix)]
 pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
 #[cfg(all(test, unix))]
@@ -80,10 +91,36 @@ impl CommandRunner for ProcessCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         run_streaming(program, args, Some(deadline), None)
     }
+
+    /// A controlled call uses the cancellation-aware streaming path so a stop
+    /// signal or the outer run budget terminates the whole process group.
+    fn run_controlled(
+        &self,
+        command: &super::ControlledCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_controlled(command, None, control)
+    }
+
+    fn run_until_tracked(
+        &self,
+        call: &super::TrackedCommand<'_>,
+        control: &crate::run_control::RunControl,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming_tracked(
+            StreamingRequest {
+                program: call.program,
+                args: call.args,
+                deadline: Some(call.deadline),
+                scope: None,
+            },
+            Some(control),
+        )
+    }
 }
 
 /// How often a deadline-bounded wait checks whether its child has exited.
-const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+pub(super) const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The stop operation a streaming run uses at its deadline and when its scope
 /// was already cancelled.
@@ -91,15 +128,15 @@ type StopCallback<'a> = &'a dyn Fn(u64) -> String;
 
 /// What a streaming run executes.
 #[derive(Clone, Copy)]
-struct StreamingRequest<'a> {
+pub(super) struct StreamingRequest<'a> {
     /// Program to execute.
-    program: &'a str,
+    pub(super) program: &'a str,
     /// Arguments passed to the program.
-    args: &'a [OsString],
+    pub(super) args: &'a [OsString],
     /// Optional deadline bounding the run.
-    deadline: Option<Instant>,
+    pub(super) deadline: Option<Instant>,
     /// Operation scope whose cancellation may terminate the child.
-    scope: Option<u64>,
+    pub(super) scope: Option<u64>,
 }
 
 /// Runs a child, forwarding its streams, and waits for it.
@@ -114,13 +151,28 @@ pub(super) fn run_streaming(
     deadline: Option<Instant>,
     scope: Option<u64>,
 ) -> Result<CommandOutput, SyncError> {
-    let request = StreamingRequest {
-        program,
-        args,
-        deadline,
-        scope,
-    };
-    run_streaming_with_stop(request, &terminate_registered_child)
+    run_streaming_with_control(
+        StreamingRequest {
+            program,
+            args,
+            deadline,
+            scope,
+        },
+        &terminate_registered_child,
+        None,
+    )
+}
+
+/// Runs a child and optionally publishes its registration for forced exit.
+///
+/// The control is used only to publish the active registration; its stop
+/// state never cancels the child. That keeps a teardown command immune to the
+/// first signal while still letting a second signal stop its pinned group.
+pub(in crate::sync) fn run_streaming_tracked(
+    request: StreamingRequest<'_>,
+    control: Option<&crate::run_control::RunControl>,
+) -> Result<CommandOutput, SyncError> {
+    run_streaming_with_control(request, &terminate_registered_child, control)
 }
 
 /// [`run_streaming`] with the deadline stop supplied by the caller.
@@ -128,9 +180,19 @@ pub(super) fn run_streaming(
 /// Tests inject a stop that fails without reaping the leader, so the
 /// registration-retention path after the runner returns is exercised
 /// deterministically without relying on a real failed signal.
+#[cfg(test)]
 fn run_streaming_with_stop(
     request: StreamingRequest<'_>,
     stop: StopCallback<'_>,
+) -> Result<CommandOutput, SyncError> {
+    run_streaming_with_control(request, stop, None)
+}
+
+/// Streaming implementation shared by bounded and optionally tracked calls.
+fn run_streaming_with_control(
+    request: StreamingRequest<'_>,
+    stop: StopCallback<'_>,
+    control: Option<&crate::run_control::RunControl>,
 ) -> Result<CommandOutput, SyncError> {
     let StreamingRequest {
         program,
@@ -148,6 +210,7 @@ fn run_streaming_with_stop(
     let isolated = isolate_process_group(&mut command, deadline);
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
 
+    let completion_nonce = completion_nonce_from_args(args);
     let stdout_handle = child
         .stdout
         .take()
@@ -155,10 +218,13 @@ fn run_streaming_with_stop(
     let stderr_handle = child
         .stderr
         .take()
-        .map(|stderr| forward_stream(stderr, true, program));
+        .map(|stderr| forward_stream_with_completion(stderr, true, program, completion_nonce));
 
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
+    if let Some(active) = control {
+        active.register_active_group(id);
+    }
     // Cancellation may have won the race between spawn and registration. The
     // direct child is stopped either way; the group-stop note is carried into
     // the result because a refused group can leave a descendant running even
@@ -183,6 +249,9 @@ fn run_streaming_with_stop(
     // sweep can still signal its group safely; complete reaps it now and
     // returns the stored note.
     let cancelled_stop_note = complete_registered_child(id);
+    if let Some(active) = control {
+        active.clear_active_group(id);
+    }
     compose_run_result(
         program,
         RunResultParts {
@@ -192,99 +261,6 @@ fn run_streaming_with_stop(
         },
         cancelled_stop_note,
     )
-}
-
-/// The two forwarder handles a streaming child produced.
-struct StreamHandles {
-    /// Captures and forwards the child's standard output.
-    stdout: Option<thread::JoinHandle<Result<String, SyncError>>>,
-    /// Captures and forwards the child's standard error.
-    stderr: Option<thread::JoinHandle<Result<String, SyncError>>>,
-}
-
-/// Joins both stream forwarders, keeping each stream's outcome separate.
-///
-/// Both joins happen even when the child failed: each reports whether output
-/// collection had to be detached, and dropping a handle would hide a
-/// descendant that still holds the other stream open.
-fn join_streams(
-    program: &str,
-    deadline: Option<Instant>,
-    scope: Option<u64>,
-    handles: StreamHandles,
-) -> (Result<String, SyncError>, Result<String, SyncError>) {
-    let StreamHandles { stdout, stderr } = handles;
-    let joined_stdout = join_forwarder(
-        stdout,
-        &ForwarderWait {
-            program,
-            stream_name: "stdout",
-            deadline,
-            scope,
-        },
-    );
-    let joined_stderr = join_forwarder(
-        stderr,
-        &ForwarderWait {
-            program,
-            stream_name: "stderr",
-            deadline,
-            scope,
-        },
-    );
-    (joined_stdout, joined_stderr)
-}
-
-/// Returns an error when `deadline` has already passed.
-fn ensure_before_deadline(program: &str, deadline: Option<Instant>) -> Result<(), SyncError> {
-    if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        return Err(SyncError::DeadlineExceeded {
-            program: program.to_owned(),
-            stop_note: String::new(),
-        });
-    }
-    Ok(())
-}
-
-/// Requests a pidfd bound to the child at spawn on Linux.
-///
-/// Binding at spawn is what makes the pin race-free: a pidfd opened from a
-/// numeric PID after spawn can name a replacement if the original child was
-/// reaped and its PID reused first. Standard library spawn requests a pidfd
-/// only when it can create one without that race; if none is available, the
-/// registration refuses to signal and reports a survivor warning.
-#[cfg(target_os = "linux")]
-fn request_spawn_pidfd(command: &mut Command) {
-    use std::os::linux::process::CommandExt as _;
-
-    command.create_pidfd(true);
-}
-
-/// Does nothing where pidfds do not exist; pinning is refused there.
-#[cfg(not(target_os = "linux"))]
-fn request_spawn_pidfd(_command: &mut Command) {}
-
-/// Moves `command` into its own process group when it must be stoppable.
-///
-/// A bounded command — and any command cancellation can reach — gets its own
-/// process group, so stopping it also stops the descendants it started. A
-/// command that inherits a terminal keeps the foreground group: moving it
-/// would stop the command on `SIGTTIN` at its first read from standard input.
-fn isolate_process_group(command: &mut Command, deadline: Option<Instant>) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        let isolate = deadline.is_some() || should_isolate_group();
-        if isolate {
-            command.process_group(0);
-        }
-        isolate
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (command, deadline);
-        false
-    }
 }
 
 /// Runs a captured command, classifying only a start failure as
@@ -375,7 +351,7 @@ fn wait_bounded(
 pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
 /// Builds the error a failed spawn reports.
-fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
+pub(super) fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
     SyncError::Spawn {
         program: program.to_owned(),
         message: err.to_string(),

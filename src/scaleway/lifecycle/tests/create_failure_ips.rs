@@ -38,9 +38,9 @@ use crate::{
 /// failed-create rollback and points `backend` at it.
 ///
 /// The create path already recorded the server and root, so cleanup's unknown
-/// outcome only triggers the tag-reconciliation poll. A zero window returns
-/// without listing, because the server is already gone and the fake holds only
-/// what the rollback could not delete.
+/// outcome only triggers the tag-reconciliation poll, bounded by a short
+/// window. The fake holds only what the rollback could not delete: the
+/// surviving block volume reads as available, so the idle wait returns at once.
 async fn fake_after_rollback(
     ip_ids: &[&str],
     block_volume_ids: &[&str],
@@ -55,6 +55,9 @@ async fn fake_after_rollback(
                     id: (*id).to_owned(),
                     address: String::from("192.0.2.10"),
                     dynamic: true,
+                    tags: Vec::new(),
+                    project: String::new(),
+                    zone: String::new(),
                 },
             );
         }
@@ -67,6 +70,8 @@ async fn fake_after_rollback(
                     volume_type: String::from("sbs_volume"),
                     size: 20_000_000_000,
                     attached_to: None,
+                    tags: Vec::new(),
+                    project: String::new(),
                 },
             );
         }
@@ -74,7 +79,10 @@ async fn fake_after_rollback(
     let mut backend = backend_fixture();
     backend.instance_api_base = String::from(api.instance_base());
     backend.block_api_base = String::from(api.block_base());
-    backend.wait_timeout = Duration::ZERO;
+    // A short window lets the idle read observe the surviving root as
+    // available while bounding the tag-reconciliation poll.
+    backend.wait_timeout = Duration::from_millis(10);
+    backend.poll_interval = Duration::from_millis(50);
     Ok((api, backend))
 }
 

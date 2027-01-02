@@ -38,22 +38,20 @@ fn run_remote_with_fake_output(
 }
 
 #[rstest]
-#[case(None, "")]
-#[case(Some(7), "")]
-fn run_remote_propagates_exit_codes(
+#[case(0, "")]
+#[case(7, "")]
+fn run_remote_propagates_verified_exit_codes(
     base_config: SyncConfig,
     networking: InstanceNetworking,
-    #[case] exit_code: Option<i32>,
+    #[case] exit_code: i32,
     #[case] expected_stdout: &str,
 ) {
-    let (runner, output) =
-        run_remote_with_fake_output(base_config, &networking, |runner| match exit_code {
-            None => runner.push_missing_exit_code(),
-            Some(code) => runner.push_exit_code(code),
-        })
-        .expect("run_remote should succeed regardless of exit code presence");
+    let (runner, output) = run_remote_with_fake_output(base_config, &networking, |runner| {
+        runner.push_exit_code(exit_code);
+    })
+    .expect("run_remote should verify a pushed exit code");
 
-    assert_eq!(output.exit_code, exit_code);
+    assert_eq!(output.exit_code, Some(exit_code));
     assert_eq!(output.stdout, expected_stdout);
 
     let invocations = runner.invocations();
@@ -157,10 +155,22 @@ fn run_remote_invokes_ssh_with_wrapped_command(
         invocation.program, "ssh",
         "expected ssh binary invocation, got: {invocation:?}"
     );
-    assert_eq!(
-        invocation.args.last(),
-        Some(&OsString::from(expected_wrapped.as_str())),
-        "expected wrapped remote command to be passed as last argument"
+    let payload = invocation
+        .args
+        .last()
+        .and_then(|arg| arg.to_str())
+        .expect("the last ssh argument is UTF-8");
+    assert!(
+        payload.starts_with("sh -c "),
+        "the workload must run in a child shell: {payload}"
+    );
+    assert!(
+        payload.contains(&expected_wrapped),
+        "expected the completion wrapper to carry the wrapped remote command: {payload}"
+    );
+    assert!(
+        payload.contains("__MRIYA_COMPLETION__:"),
+        "the wrapper must emit a completion record: {payload}"
     );
 
     let command = invocation.command_string();

@@ -96,9 +96,8 @@ async fn an_owned_block_volume_waits_for_in_use_to_clear(
 #[rstest]
 #[tokio::test]
 async fn a_block_volume_that_stays_in_use_is_reported(
-    mut short_wait_backend: ScalewayBackend,
+    short_wait_backend: ScalewayBackend,
 ) -> Result<()> {
-    short_wait_backend.wait_timeout = std::time::Duration::ZERO;
     let ledger = ledger_with(&[(
         ResourceRef::block_volume("vol-block", "zone"),
         Disposition::Owned,

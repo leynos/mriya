@@ -6,7 +6,14 @@
 
 use std::time::Duration;
 
-use mriya::{AccessReadiness, RunCleanupFailure, RunError, RunOrchestrator, sync::Syncer};
+use mriya::{
+    AccessReadiness,
+    RunCleanupFailure,
+    RunError,
+    RunOrchestrator,
+    run_control::{RunControl, StopReason},
+    sync::{SyncError, Syncer},
+};
 use rstest::{fixture, rstest};
 
 use super::test_helpers::{RunContext, RunContextResult, build_run_context};
@@ -120,4 +127,132 @@ fn a_mount_transport_failure_with_a_failed_cleanup_reports_the_residue(
         vec!["detach_volume"],
         "a failed detach never reaches the destroy step"
     );
+}
+
+/// Runs one orchestrator call with an installed stop and scripted backend.
+fn run_with_control(
+    context: &RunContext,
+    runner: impl mriya::sync::CommandRunner + 'static,
+    control: RunControl,
+    backend: &super::test_doubles::ScriptedBackend,
+) -> mriya::RunError<super::test_doubles::ScriptedBackendError> {
+    let syncer = Syncer::new(context.sync_config.clone(), runner)
+        .expect("the sync configuration should validate");
+    let orchestrator = RunOrchestrator::new(backend.clone(), syncer)
+        .with_ssh_readiness_policy(AccessReadiness::new(Duration::from_millis(20)))
+        .with_run_control(control)
+        .with_teardown_budget(Duration::from_secs(120));
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
+    runtime
+        .block_on(async {
+            orchestrator
+                .execute(&context.request, &context.source, "echo ok")
+                .await
+        })
+        .expect_err("the scenario must fail")
+}
+
+/// A stop recorded when the cache mount transport fails decides the exit
+/// status while the transport diagnostic stays in the message.
+#[rstest]
+#[case::sigint(StopReason::Interrupted, 130)]
+#[case::sigterm(StopReason::Terminated, 143)]
+fn a_mount_transport_failure_after_a_stop_keeps_the_stop_status(
+    volume_context: RunContextResult,
+    #[case] reason: StopReason,
+    #[case] expected: i32,
+) {
+    let context = volume_context.expect("the fixture should build");
+    let control = RunControl::new();
+    // The fixture queued the readiness probe; the next call is the cache
+    // mount, which reports SSH's transport status.
+    context
+        .runner
+        .push_raw_output(Some(255), "", "transport failed");
+    let stop_control = control.clone();
+    let runner = StopAfterSecondCallRunner {
+        inner: context.runner.clone(),
+        control: stop_control,
+        reason,
+        calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let error = run_with_control(&context, runner, control, &context.backend);
+
+    assert_eq!(
+        error.stop_reason(),
+        Some(reason),
+        "the stop status must win over the mount transport failure: {error:?}"
+    );
+    assert_eq!(
+        error
+            .stop_reason()
+            .map(mriya::exit_status::stop_exit_status),
+        Some(expected),
+        "the stop must decide the exit status"
+    );
+    assert!(
+        error.to_string().contains("SSH failed while mounting"),
+        "the transport diagnostic must stay in the message: {error}"
+    );
+}
+
+/// Runner wrapper that records `reason` on its control on the second call.
+#[derive(Clone, Debug)]
+struct StopAfterSecondCallRunner {
+    /// Scripted runner supplying the outcomes.
+    inner: mriya::test_support::ScriptedRunner,
+    /// Shared run control that receives the stop.
+    control: RunControl,
+    /// Stop reason recorded on the second call.
+    reason: StopReason,
+    /// Calls observed so far.
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl mriya::sync::CommandRunner for StopAfterSecondCallRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+    ) -> Result<mriya::sync::CommandOutput, SyncError> {
+        let index = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let result = mriya::sync::CommandRunner::run(&self.inner, program, args);
+        if index == 1 {
+            let _recorded = self.control.request_stop(self.reason);
+        }
+        result
+    }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+        deadline: std::time::Instant,
+    ) -> Result<mriya::sync::CommandOutput, SyncError> {
+        let index = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let result = mriya::sync::CommandRunner::run_until(&self.inner, program, args, deadline);
+        if index == 1 {
+            let _recorded = self.control.request_stop(self.reason);
+        }
+        result
+    }
+
+    fn run_until_tracked(
+        &self,
+        call: &mriya::sync::TrackedCommand<'_>,
+        control: &RunControl,
+    ) -> Result<mriya::sync::CommandOutput, SyncError> {
+        let index = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let result = mriya::sync::CommandRunner::run_until(
+            &self.inner,
+            call.program,
+            call.args,
+            call.deadline,
+        );
+        let _ = control;
+        if index == 1 {
+            let _recorded = self.control.request_stop(self.reason);
+        }
+        result
+    }
 }

@@ -12,13 +12,20 @@ use super::{
 };
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
-    ownership::{ResourceKind, ResourceLedger},
+    ownership::{AllocationScope, ResourceKind, ResourceLedger, StorageFamily},
     scaleway::lifecycle::{
+        CreateFailure,
         CreatedInstance,
         CreatedServer,
         ResolvedBoot,
         ShutdownOutcome,
-        records::{RecordCreateError, created_root, persist_created_server, record_created_root},
+        records::{
+            CreatedRoot,
+            RecordCreateError,
+            created_root,
+            persist_created_server,
+            record_created_root,
+        },
     },
 };
 
@@ -109,40 +116,41 @@ impl ScalewayBackend {
 
         // The server is billing from this point, so record it, its public
         // address, and the create-reported root identifier before any step
-        // that can fail or be cancelled. The family lookup then awaits the
-        // provider with that evidence already durable; an unresolved or failed
-        // lookup leaves the allocation unknown rather than settling it.
-        let scope = ledger.scope();
-        persist_created_server(&server, &scope.zone, ledger)
-            .map_err(|error| record_failure(error, request, ledger))?;
-        // The guard was written in the same snapshot as the server. Stop
-        // before any further await or rollback: deleting the server could lose
-        // the only route to an address the response could not account for.
-        if ledger.has_unaccounted_public_addresses() {
-            return Err(ScalewayBackendError::AllocationOutcomeUnknown {
-                kind: ResourceKind::Server,
-                tag: ledger.tag().as_str().to_owned(),
-                zone: request.zone.clone(),
-                detail: format!(
-                    "the create response listed a public address that could not be accounted for, so server {} was left unresolved",
-                    server.id
-                ),
-            });
-        }
-        let root = created_root(self, &scope, &server).await;
-        record_created_root(root, &scope.zone, ledger)
-            .map_err(|error| record_failure(error, request, ledger))?;
-        settle_create(ledger);
+        // that can fail or be cancelled.
+        let (scope, root_identity) = self
+            .record_create_and_resolve_root(&server, request, ledger)
+            .await?;
+
+        self.tag_created_resources(&scope.zone, &server, root_identity.as_ref())
+            .await?;
 
         let handle = InstanceHandle {
             id: server.id.clone(),
             zone: request.zone.clone(),
             boot_volume: None,
         };
+        if self.stopped_before_boot(&handle) {
+            let stopped = CreatedInstance {
+                request,
+                server: &server,
+                plan: &resolved.plan,
+                handle,
+            };
+            return self.finish_or_clean_created(stopped, ledger).await;
+        }
 
         if let Some(user_data) = request.cloud_init_user_data.as_deref() {
             self.apply_user_data_before_boot(&server, &handle, user_data)
                 .await?;
+        }
+        if self.stopped_before_boot(&handle) {
+            let stopped = CreatedInstance {
+                request,
+                server: &server,
+                plan: &resolved.plan,
+                handle,
+            };
+            return self.finish_or_clean_created(stopped, ledger).await;
         }
 
         // The user-data step above is the only path that performs the full
@@ -160,23 +168,61 @@ impl ScalewayBackend {
             plan: &resolved.plan,
             handle,
         };
-        match self.finish_created_server(created, ledger).await {
-            Ok(finished) => Ok(finished),
-            Err(failure) => {
-                self.notify_lifecycle(
-                    &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                        provider: String::from(PROVIDER_NAME),
-                        location: failure.handle.zone.clone(),
-                        reason: format!(
-                            "instance {} was created but could not be finished: {}",
-                            failure.handle.id, failure.error
-                        ),
-                        resource_id: Some(failure.handle.id.clone()),
-                    },
-                );
-                Err(self.clean_up_after_failed_create(failure).await)
-            }
+        self.finish_or_clean_created(created, ledger).await
+    }
+
+    /// Persists the created server and resolves and records its root volume.
+    async fn record_create_and_resolve_root(
+        &self,
+        server: &CreatedServer,
+        request: &InstanceRequest,
+        ledger: &ResourceLedger,
+    ) -> Result<(AllocationScope, Option<(String, StorageFamily)>), ScalewayBackendError> {
+        let scope = ledger.scope();
+        persist_created_server(server, &scope.zone, ledger)
+            .map_err(|error| record_failure(error, request, ledger))?;
+        // The guard was written in the same snapshot as the server. Stop
+        // before any further await or rollback: deleting the server could lose
+        // the only route to an address the response could not account for.
+        if ledger.has_unaccounted_public_addresses() {
+            return Err(ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!(
+                    "the create response listed a public address that could not be accounted for, so server {} was left unresolved",
+                    server.id
+                ),
+            });
         }
+        let root = created_root(self, &scope, server).await;
+        let root_identity = match &root {
+            CreatedRoot::Resolved { volume_id, family } => Some((volume_id.clone(), *family)),
+            _ => None,
+        };
+        record_created_root(root, &scope.zone, ledger)
+            .map_err(|error| record_failure(error, request, ledger))?;
+        settle_create(ledger);
+        Ok((scope, root_identity))
+    }
+
+    /// Reports an uncertain allocation and cleans up after a failed create.
+    pub(in crate::scaleway) async fn handle_failed_create(
+        &self,
+        failure: Box<CreateFailure>,
+    ) -> ScalewayBackendError {
+        self.notify_lifecycle(
+            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider: String::from(PROVIDER_NAME),
+                location: failure.handle.zone.clone(),
+                reason: format!(
+                    "instance {} was created but could not be finished: {}",
+                    failure.handle.id, failure.error
+                ),
+                resource_id: Some(failure.handle.id.clone()),
+            },
+        );
+        self.clean_up_after_failed_create(failure).await
     }
 
     /// Checks that the created server is stopped, then uploads its user-data.

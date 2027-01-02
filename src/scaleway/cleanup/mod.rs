@@ -22,17 +22,22 @@
 mod addresses;
 mod reconcile;
 mod root_evidence;
+mod root_tag;
 mod server;
+mod teardown;
 
 use addresses::{address_retention, clean_owned_ips};
 use reconcile::{reconcile_missing_server, reconcile_missing_volume};
 use root_evidence::{ReportedRoot, settle_reported_root};
+use root_tag::tag_owned_roots;
 use server::clean_owned_server;
 
 use crate::{
     cleanup::{CleanupFailure, CleanupReport},
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef, StorageFamily},
     scaleway::{
+        RunIdentity,
+        ScalewayBackend,
         ScalewayBackendError,
         cleanup_support::{CleanupAccumulator, VolumeState, owned_ids},
         cleanup_volumes::{self, AmbientProtection, VolumeProtection},
@@ -52,9 +57,28 @@ enum TeardownAttempt {
 }
 
 /// The provider capabilities ownership-aware cleanup needs.
-pub(super) trait CleanupProvider: ProviderReads + ProviderWrites {}
+pub(super) trait CleanupProvider: ProviderReads + ProviderWrites {
+    /// Returns the production identity whose tags owned resources must carry.
+    ///
+    /// Cleanup tags an owned root before its server is deleted so a later
+    /// failure cannot strand an untagged volume. A backend without an
+    /// installed identity returns `None`, leaving tagging to the caller.
+    fn production_identity(&self) -> Option<&RunIdentity> { None }
 
-impl<T: ProviderReads + ProviderWrites> CleanupProvider for T {}
+    /// Records a recovered resource for forced-exit diagnostics.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: short resource kind such as `instance` or `volume`.
+    /// - `id`: provider identifier of the recovered resource.
+    fn record_known_resource(&self, kind: &str, id: &str) { let _ = (kind, id); }
+}
+
+impl CleanupProvider for ScalewayBackend {
+    fn production_identity(&self) -> Option<&RunIdentity> { self.run_identity.as_ref() }
+
+    fn record_known_resource(&self, kind: &str, id: &str) { self.record_resource(kind, id); }
+}
 
 /// Removes every owned resource and verifies the resulting state.
 ///
@@ -81,6 +105,24 @@ pub(in crate::scaleway) async fn cleanup_ledger<P: CleanupProvider>(
     cleanup_ledger_with(provider, ledger, &AmbientProtection).await
 }
 
+/// Removes every owned resource, stopping new work once `deadline` passes.
+///
+/// The budget is cooperative: a provider request already in flight is awaited
+/// to its bounded response, and resources not reached are reported residual
+/// rather than abandoned.
+///
+/// # Errors
+///
+/// Returns [`CleanupFailure`] naming the residual resources and the causes
+/// that prevented verification.
+pub(in crate::scaleway) async fn cleanup_ledger_until<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    deadline: Option<std::time::Instant>,
+) -> Result<CleanupReport, CleanupFailure> {
+    cleanup_ledger_inner(provider, ledger, &AmbientProtection, deadline).await
+}
+
 /// Removes every owned resource using an injected volume protection.
 ///
 /// # Errors
@@ -92,23 +134,32 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     ledger: &ResourceLedger,
     protection: &impl VolumeProtection,
 ) -> Result<CleanupReport, CleanupFailure> {
+    cleanup_ledger_inner(provider, ledger, protection, None).await
+}
+
+/// Shared cleanup implementation with an optional cooperative deadline.
+async fn cleanup_ledger_inner<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    protection: &impl VolumeProtection,
+    deadline: Option<std::time::Instant>,
+) -> Result<CleanupReport, CleanupFailure> {
     let mut acc = CleanupAccumulator::new(ledger.scope().project_id);
+    acc.set_deadline(deadline);
 
     reconcile_missing_server(provider, ledger, &mut acc).await;
     reconcile_missing_volume(provider, ledger, &mut acc).await;
 
     let root_resolved = resolve_reported_root(provider, ledger, &mut acc).await;
-    let public_addresses_unaccounted = ledger.has_unaccounted_public_addresses();
-    if public_addresses_unaccounted {
-        ledger.mark_outcome_unknown_tolerant();
-    }
-    clean_owned_servers(
+    let root_tagged = tag_owned_roots(provider, ledger, &mut acc).await;
+    clean_owned_servers_with_guards(
         provider,
         ledger,
         &mut acc,
         ServerCleanupGuards {
             root_resolved,
-            public_addresses_unaccounted,
+            root_tagged,
+            ..ServerCleanupGuards::default()
         },
     )
     .await;
@@ -117,14 +168,7 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     clean_owned_ips(provider, ledger, &mut acc, &address_retention(ledger)).await;
     verify_preserved(provider, ledger, &mut acc).await;
 
-    acc.report.warnings.extend(ledger.warnings());
-    let CleanupAccumulator {
-        report, failure, ..
-    } = acc;
-    if failure.is_empty() {
-        return Ok(report);
-    }
-    Err(failure)
+    acc.finish(ledger.warnings())
 }
 
 /// Applies the reported-root outcome to the ledger and accumulator.
@@ -137,6 +181,10 @@ async fn resolve_reported_root<P: CleanupProvider>(
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
 ) -> bool {
+    if acc.deadline_expired() {
+        acc.add_cause("teardown budget expired before the reported root was settled");
+        return false;
+    }
     apply_reported_root(ledger, acc, settle_reported_root(provider, ledger).await)
 }
 
@@ -186,6 +234,30 @@ fn record_owned_root(
     true
 }
 
+/// Computes the address guard, marks an unknown outcome, and tears down
+/// owned servers with the supplied root guards.
+async fn clean_owned_servers_with_guards<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+    root_guards: ServerCleanupGuards,
+) {
+    let public_addresses_unaccounted = ledger.has_unaccounted_public_addresses();
+    if public_addresses_unaccounted {
+        ledger.mark_outcome_unknown_tolerant();
+    }
+    clean_owned_servers(
+        provider,
+        ledger,
+        acc,
+        ServerCleanupGuards {
+            public_addresses_unaccounted,
+            ..root_guards
+        },
+    )
+    .await;
+}
+
 /// Tears down owned servers, blocking them first while a guard is unresolved.
 ///
 /// A resolved root and accounted addresses let each server be torn down
@@ -206,21 +278,33 @@ async fn clean_owned_servers<P: CleanupProvider>(
                 "the server is retained while the create-time root volume is unproven",
             );
         }
+        if !guards.root_tagged {
+            acc.block(
+                server.clone(),
+                "the server is retained while the owned root volume could not be tagged",
+            );
+        }
         if guards.public_addresses_unaccounted {
             acc.block(
                 server.clone(),
                 "the server is retained while a reported public address is unaccounted for",
             );
         }
+        if acc.deadline_expired() {
+            acc.budget_expired(server);
+            continue;
+        }
         clean_owned_server(provider, &server, ledger, acc).await;
     }
 }
 
 /// The guards that decide whether an owned server may be torn down.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct ServerCleanupGuards {
     /// Whether the create-time root volume resolved or was confirmed absent.
     root_resolved: bool,
+    /// Whether every owned root carries the installed production identity.
+    root_tagged: bool,
     /// Whether a reported public address remains unaccounted for.
     public_addresses_unaccounted: bool,
 }
@@ -245,6 +329,10 @@ async fn verify_preserved<P: CleanupProvider>(
         .collect::<Vec<_>>();
 
     for resource in preserved {
+        if acc.deadline_expired() {
+            acc.budget_expired(resource);
+            continue;
+        }
         match volume_state(provider, &resource, &acc.project_id).await {
             Ok(VolumeState::Detached) => acc.preserved(resource),
             Ok(VolumeState::AttachedTo(server)) => acc.add(

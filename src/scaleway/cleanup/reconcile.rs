@@ -3,6 +3,7 @@
 //! These helpers discover a server or volume whose create response was lost,
 //! record it durably, and keep an unresolved outcome from being settled.
 
+use super::CleanupProvider;
 use crate::{
     ownership::{Disposition, PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
@@ -124,16 +125,21 @@ fn record_reconciled_volume(
 ///
 /// This is the recovery path for an interrupted allocation: the tag was
 /// persisted before the create request, and the server it found is ours.
-pub(super) async fn reconcile_missing_server<R: ProviderReads>(
-    reads: &R,
+pub(super) async fn reconcile_missing_server<P: CleanupProvider>(
+    reads: &P,
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
 ) {
     let Some(pending) = server_reconciliation_state(ledger) else {
         return;
     };
+    if acc.deadline_expired() {
+        acc.add_cause("teardown budget expired before server reconciliation");
+        return;
+    }
     match find_or_reconcile_server(reads, ledger, pending).await {
         Ok(Some(server)) => {
+            reads.record_known_resource("instance", &server.id);
             if let Err(error) = record_reconciled_server(&server, ledger, pending) {
                 // The recovered server and its attachments are in memory
                 // only. Keep the journal unresolved, report the server as
@@ -182,18 +188,25 @@ async fn find_or_reconcile_server<R: ProviderReads>(
 /// removed while a volume the provider accepted stayed allocated. A lookup
 /// failure leaves the unknown-outcome flag set, so the journal survives
 /// until a later recovery can reconcile it.
-pub(super) async fn reconcile_missing_volume<R: ProviderReads>(
-    reads: &R,
+pub(super) async fn reconcile_missing_volume<P: CleanupProvider>(
+    reads: &P,
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
 ) {
     if !volume_reconciliation_needed(ledger) {
         return;
     }
+    if acc.deadline_expired() {
+        acc.add_cause("teardown budget expired before volume reconciliation");
+        return;
+    }
     let pending = matches!(ledger.pending_create(), Some(PendingCreate::Volume));
     let scope = ledger.scope();
     match reads.reconcile_volume(&ledger.tag(), &scope).await {
-        Ok(Some(volume)) => record_reconciled_volume(&volume, ledger, acc, pending),
+        Ok(Some(volume)) => {
+            reads.record_known_resource("volume", &volume.id);
+            record_reconciled_volume(&volume, ledger, acc, pending);
+        }
         Ok(None) => acc.add_cause(format!(
             "allocation outcome unknown: no server or volume matched tag {tag}",
             tag = ledger.tag()

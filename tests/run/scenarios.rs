@@ -154,9 +154,9 @@ fn scenario_preserve_remote_status_on_teardown_failure(run_context_result: RunCo
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Report a missing remote status when teardown fails"
+    name = "Report a workload transport failure when teardown fails"
 )]
-fn scenario_missing_remote_status_on_teardown_failure(run_context_result: RunContextResult) {
+fn scenario_workload_transport_failure_on_teardown_failure(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
 

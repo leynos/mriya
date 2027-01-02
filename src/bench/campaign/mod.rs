@@ -62,7 +62,9 @@ pub(crate) use scaleway_facts::{
     bounded_command,
     elapsed_nanos,
     intended_workers,
+    measurement_summary,
     outcome_of,
+    partial_phases,
     phase_records,
     redact_remote,
     run_identifier,
@@ -74,3 +76,5 @@ pub(crate) use scaleway_facts::{
 pub(crate) use scaleway_measure::{SharedObserver, attempt_deadline, current_directory};
 #[cfg(test)]
 pub(crate) use tree_pin::tree_pin;
+#[cfg(test)]
+pub(crate) mod test_repository;

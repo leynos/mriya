@@ -13,6 +13,7 @@ mod campaign_doubles;
 mod campaign_errors;
 mod driver;
 mod facts;
+mod facts_more;
 mod observe;
 mod plan;
 mod probe;

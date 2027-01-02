@@ -275,7 +275,10 @@ where
 /// unknown (so recovery must reconcile the tag first) or the removal failed.
 /// An in-memory ledger has no journal to keep, so its unknown-outcome note
 /// names the allocation tag instead of promising a replay that cannot happen.
-fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<RunWarning>) -> Option<RecoveryHint> {
+pub(super) fn clear_journal(
+    ledger: &ResourceLedger,
+    warnings: &mut Vec<RunWarning>,
+) -> Option<RecoveryHint> {
     let journal = ledger.journal_path();
     if ledger.has_unknown_outcome() {
         warnings.push(unknown_outcome_warning(ledger, journal.as_ref()));

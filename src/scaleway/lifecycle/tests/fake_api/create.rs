@@ -82,6 +82,9 @@ pub(super) fn allocate_dynamic_ip(state: &mut FakeState) -> FakeIp {
         id: state.next_id("ip"),
         address: String::from("192.0.2.10"),
         dynamic: true,
+        tags: Vec::new(),
+        project: String::new(),
+        zone: String::new(),
     };
     state.ips.insert(ip.id.clone(), ip.clone());
     ip
@@ -144,6 +147,8 @@ fn create_root_volume(
         volume_type,
         size,
         attached_to: Some(server_id.to_owned()),
+        tags: Vec::new(),
+        project: String::new(),
     };
     if is_sbs {
         state.block_volumes.insert(root_id, root.clone());

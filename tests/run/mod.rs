@@ -11,12 +11,16 @@ mod invocation_steps;
 mod mount_observation;
 
 mod cleanup_signal;
+mod controlled_cloud_init;
+mod controlled_stop;
 mod owned_execution;
 mod reporting;
 mod rsync_operands;
 mod scenarios;
 mod shared_readiness_budget;
+mod stop_on_ready;
 mod teardown_detach;
 mod teardown_steps;
 mod test_doubles;
 mod test_helpers;
+mod transport_classification;

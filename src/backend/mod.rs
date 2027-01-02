@@ -1,6 +1,11 @@
 //! Backend abstraction for provisioning disposable compute instances.
 
-use std::{future::Future, net::IpAddr, pin::Pin};
+use std::{
+    future::Future,
+    net::IpAddr,
+    pin::Pin,
+    time::{Duration, Instant},
+};
 
 use thiserror::Error;
 
@@ -8,6 +13,7 @@ use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan},
     cleanup::{CleanupFailure, CleanupReport},
     ownership::ResourceLedger,
+    run_control::{RunControl, StopReason},
 };
 
 mod request;
@@ -43,6 +49,17 @@ pub enum BackendError {
     /// Raised when a request is missing a required field.
     #[error("missing or empty field: {0}")]
     Validation(String),
+}
+
+/// Outcome of a controlled readiness wait.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReadinessWait {
+    /// The instance accepts TCP connections on its SSH port.
+    Ready(InstanceNetworking),
+    /// The shared run control recorded a stop before readiness completed.
+    Stopped(StopReason),
+    /// The caller's readiness budget expired, not the run deadline.
+    TimedOut,
 }
 
 /// Future returned by backend operations.
@@ -134,6 +151,45 @@ pub trait Backend {
         handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error>;
 
+    /// Waits for TCP readiness while observing a shared run control.
+    ///
+    /// A controlled wait must not drop the backend lifecycle future when a
+    /// signal arrives: stopping admission means returning a typed stop so the
+    /// caller can still reach teardown. The default delegates to
+    /// [`Backend::wait_for_ready`], which keeps existing backends usable; a
+    /// backend that polls provider state should override it and stop polling
+    /// once `control` records a stop or `budget` expires.
+    ///
+    /// # Parameters
+    ///
+    /// - `handle`: the instance to wait for.
+    /// - `budget`: maximum time the readiness wait may take.
+    /// - `control`: shared run control carrying the deadline and stop reason.
+    ///
+    /// # Returns
+    ///
+    /// [`ReadinessWait::Ready`] with the reachable networking details,
+    /// [`ReadinessWait::Stopped`] when `control` recorded a stop, or
+    /// [`ReadinessWait::TimedOut`] when only `budget` expired. The default
+    /// implementation ignores `budget` and `control` and reports `Ready` or
+    /// the backend error from [`Backend::wait_for_ready`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's error when readiness cannot be determined before a
+    /// stop or budget expiry.
+    fn wait_for_ready_controlled<'a>(
+        &'a self,
+        handle: &'a InstanceHandle,
+        budget: Duration,
+        control: &'a RunControl,
+    ) -> BackendFuture<'a, ReadinessWait, Self::Error> {
+        let _ = budget;
+        let ready = self.wait_for_ready(handle);
+        let _ = control;
+        Box::pin(async move { ready.await.map(ReadinessWait::Ready) })
+    }
+
     /// Destroys the instance and ensures no provider resources remain.
     ///
     /// # Parameters
@@ -192,4 +248,39 @@ pub trait Backend {
         &'a self,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure>;
+
+    /// Removes every owned resource, bounded by `deadline` when one is given.
+    ///
+    /// Teardown has its own budget, separate from the run deadline. The default
+    /// delegates to [`Backend::cleanup`] so existing backends keep their
+    /// behaviour; a backend that polls provider state should override it and
+    /// stop starting new cleanup work once `deadline` passes.
+    ///
+    /// # Parameters
+    ///
+    /// - `ledger`: every resource the run recorded, with its disposition.
+    /// - `deadline`: absolute teardown deadline, or `None` for no separate teardown budget.
+    ///
+    /// # Returns
+    ///
+    /// A [`CleanupReport`] listing what was removed, what was preserved, and
+    /// any non-fatal warnings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CleanupFailure`] with the resource identifiers that may remain
+    /// and the causes that prevented verification. The default implementation
+    /// ignores `deadline` and returns the result of [`Backend::cleanup`].
+    fn cleanup_until<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+        deadline: Option<Instant>,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        let _ = deadline;
+        self.cleanup(ledger)
+    }
 }
+
+#[cfg(test)]
+#[path = "defaults_tests.rs"]
+mod defaults_tests;

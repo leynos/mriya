@@ -81,7 +81,7 @@ where
                 return Err(finish_failure(
                     ledger,
                     RunFailureInputs {
-                        primary: RunError::Provision(error),
+                        primary: RunError::provision(error),
                         warnings: Vec::new(),
                     },
                     cancellation,
@@ -212,6 +212,7 @@ where
         self.mount_volume_if_needed(phase.networking, phase.request)
             .map_err(StepFailure::Error)?;
 
+        self.check_control()?;
         check_cancelled(cancellation)?;
         let dest = self.syncer.destination_for(phase.networking);
         self.sync_step(phase.source, &dest)?;
@@ -221,13 +222,16 @@ where
                 .await?;
         }
 
+        self.check_control()?;
         check_cancelled(cancellation)?;
         let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
+        self.check_control()?;
         check_cancelled(cancellation)?;
         let output = self.run_remote(phase.networking, phase.remote_command)?;
         // A signal that arrived while the blocking SSH call ran killed the
         // child; the command's own status is then meaningless, and the run is
         // reported as cancelled rather than as a remote failure.
+        self.check_control()?;
         check_cancelled(cancellation)?;
         let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
         Ok(ObservedRun {

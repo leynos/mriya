@@ -18,7 +18,7 @@ use super::{
     LeaderRelease,
     RegisteredChild,
     lock_registry,
-    mark_identity_lost,
+    reap::mark_identity_lost,
     terminate::terminate,
 };
 

@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     ownership::{AllocationScope, AllocationTag},
+    run_control::RunControl,
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -174,6 +175,55 @@ async fn reconciliation_finds_or_rejects_tagged_resources(
             "{result:?}"
         ),
     }
+    Ok(())
+}
+
+/// Reconciliation reads are pure queries: finding a tagged server or volume
+/// must not mutate the run inventory, because recording is the command
+/// caller's responsibility.
+#[rstest]
+#[case::server_polled(ReconcileCase::ServerPolled)]
+#[case::server_found(ReconcileCase::ServerFound)]
+#[case::volume_polled(ReconcileCase::VolumePolled)]
+#[tokio::test]
+async fn reconciliation_reads_leave_the_run_inventory_unchanged(
+    backend_fixture: ScalewayBackend,
+    #[case] case: ReconcileCase,
+) -> Result<()> {
+    let control = RunControl::new();
+    let backend = backend_fixture.with_run_control(control.clone());
+    let scope = AllocationScope::new("zone", "proj");
+    let tag = AllocationTag::generate();
+    let replies = case.pages(tag.as_str()).into_iter().map(ok).collect();
+    let (result, _) = with_stub(backend, replies, async |stubbed| {
+        if case.finds_volume() {
+            stubbed
+                .reconcile_volume(&tag, &scope)
+                .await
+                .map(|volume| volume.map(|found| found.id))
+        } else if case.polls() {
+            stubbed
+                .reconcile_server(&tag, &scope)
+                .await
+                .map(|server| server.map(|found| found.id))
+        } else {
+            stubbed
+                .find_server_by_tag(&tag, &scope)
+                .await
+                .map(|server| server.map(|found| found.id))
+        }
+    })
+    .await?;
+    assert_eq!(
+        result?,
+        case.expected_id().map(String::from),
+        "the tagged resource must be returned"
+    );
+    assert!(
+        control.known_resources().is_empty(),
+        "a reconciliation read must not record resources: {:?}",
+        control.known_resources()
+    );
     Ok(())
 }
 

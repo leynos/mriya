@@ -2,6 +2,8 @@
 //!
 //! Cancellation-specific bounds live in the [`cancellation`] submodule.
 
+mod controlled;
+
 use std::{
     ffi::OsString,
     fmt::Write as _,

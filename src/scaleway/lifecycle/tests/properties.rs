@@ -167,7 +167,7 @@ proptest! {
             let settings = PollSettings {
                 ssh_port: port,
                 poll_interval: Duration::from_millis(1),
-                wait_timeout: Duration::from_millis(100),
+                wait_deadline: tokio::time::Instant::now() + Duration::from_millis(100),
             };
             poll_for_public_ip(&handle, settings, || {
                 ready(fetch_result(queue.pop_front().unwrap_or(Observation::Absent)))

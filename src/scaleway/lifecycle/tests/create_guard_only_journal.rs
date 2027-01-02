@@ -61,6 +61,9 @@ fn seed_present_resources(api: &FakeApi) {
         id: String::from("ip-dup"),
         address: String::from("192.0.2.10"),
         dynamic: true,
+        tags: Vec::new(),
+        project: String::new(),
+        zone: String::new(),
     };
     let mut state = api.lock();
     state.ips.insert(ip.id.clone(), ip.clone());

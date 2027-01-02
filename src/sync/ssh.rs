@@ -16,8 +16,12 @@ use super::{
     Syncer,
     mount_cache_command,
     remote_command::{CacheReleaseError, release_cache_command, remote_status_detail},
+    workload::local_stop_error,
 };
-use crate::backend::InstanceNetworking;
+use crate::{
+    backend::InstanceNetworking,
+    run_control::{RunControl, StopReason},
+};
 
 /// Longest the cache release may take before its SSH child is terminated.
 const CACHE_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -33,6 +37,16 @@ pub struct BoundedRemoteCommand<'a> {
     pub deadline: Instant,
 }
 
+/// One cache-release call: target, teardown budget, and optional tracking.
+pub(crate) struct CacheReleaseCall<'a> {
+    /// Target instance networking.
+    pub(crate) networking: &'a InstanceNetworking,
+    /// Teardown budget that may tighten the release deadline.
+    pub(crate) teardown_deadline: Option<Instant>,
+    /// Shared control whose active registration tracks the release child.
+    pub(crate) control: Option<&'a RunControl>,
+}
+
 /// One SSH invocation: where it goes, what it runs, and how it is bounded.
 pub(super) struct SshCall<'a> {
     /// Destination the call targets.
@@ -41,6 +55,12 @@ pub(super) struct SshCall<'a> {
     pub(super) command: &'a str,
     /// Absolute deadline for the child; `None` lets it finish on its own.
     pub(super) deadline: Option<Instant>,
+    /// Optional control whose active group tracks the child for forced exit.
+    ///
+    /// Teardown commands publish their child here so a second signal can stop
+    /// the pinned SSH process group. The control's recorded stop never cancels
+    /// the call, preserving immunity to the first signal.
+    pub(super) track: Option<&'a RunControl>,
 }
 
 impl<'a> SshCall<'a> {
@@ -54,7 +74,14 @@ impl<'a> SshCall<'a> {
             networking,
             command,
             deadline,
+            track: None,
         }
+    }
+
+    /// Attaches a run control that tracks the child for forced exit.
+    pub(super) const fn tracking(mut self, control: Option<&'a RunControl>) -> Self {
+        self.track = control;
+        self
     }
 }
 
@@ -190,25 +217,30 @@ impl<R: CommandRunner> Syncer<R> {
     /// a warning. `env` supplies `HOME` for a `~/` identity, exactly as for
     /// the mount and workload calls.
     ///
+    /// When `teardown_deadline` is earlier than the release timeout, the
+    /// release is bounded by the teardown budget so the following cleanup
+    /// still starts with time left.
+    ///
     /// # Errors
     ///
     /// Returns [`CacheReleaseError::CommandFailed`] when the remote command
     /// ran but exited unsuccessfully, or [`CacheReleaseError::Transport`] when
     /// the SSH call could not run or was stopped at the release deadline.
-    pub(crate) fn release_cache(
+    pub(crate) fn release_cache_until(
         &self,
-        networking: &InstanceNetworking,
+        call: &CacheReleaseCall<'_>,
         env: &(impl Env + ?Sized),
     ) -> Result<(), CacheReleaseError> {
         let command = release_cache_command(&self.config.volume_mount_path);
         // A stalled unmount must not stop cleanup: the volume is detached
         // next, and the warning already explains the failure.
-        let deadline = Instant::now() + CACHE_RELEASE_TIMEOUT;
-        let call = BoundedRemoteCommand {
-            command: &command,
-            deadline,
-        };
-        match self.run_remote_raw_until_with_env(networking, &call, env) {
+        let release_deadline = Instant::now() + CACHE_RELEASE_TIMEOUT;
+        let deadline = call
+            .teardown_deadline
+            .map_or(release_deadline, |budget| budget.min(release_deadline));
+        let ssh_call =
+            SshCall::new(call.networking, &command, Some(deadline)).tracking(call.control);
+        match self.run_ssh(&ssh_call, env) {
             Ok(output) if output.exit_code == Some(0) => Ok(()),
             Ok(output) => Err(CacheReleaseError::CommandFailed {
                 detail: remote_status_detail(&output),
@@ -231,61 +263,103 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args(call.networking, call.command, env)?;
-        let output = call.deadline.map_or_else(
-            || self.runner.run(&self.config.ssh_bin, &args),
-            |deadline| self.runner.run_until(&self.config.ssh_bin, &args, deadline),
-        )?;
-
+        let output = self.runner_for_call(call, &args)?;
         Ok(RemoteCommandOutput::from(output))
+    }
+
+    /// Dispatches one SSH call to the runner with its deadline and tracking.
+    fn runner_for_call(
+        &self,
+        call: &SshCall<'_>,
+        args: &[std::ffi::OsString],
+    ) -> Result<crate::sync::CommandOutput, SyncError> {
+        match (call.deadline, call.track) {
+            (Some(deadline), Some(control)) => self.runner.run_until_tracked(
+                &crate::sync::TrackedCommand {
+                    program: &self.config.ssh_bin,
+                    args,
+                    deadline,
+                },
+                control,
+            ),
+            (Some(deadline), None) => self.runner.run_until(&self.config.ssh_bin, args, deadline),
+            (None, _) => self.runner.run(&self.config.ssh_bin, args),
+        }
+    }
+
+    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
+    ///
+    /// # Parameters
+    ///
+    /// - `networking`: public address and SSH port of the target.
+    /// - `remote_command`: workload command run in the remote workspace.
+    /// - `env`: environment supplying `HOME` for a `~/` identity.
+    ///
+    /// # Returns
+    ///
+    /// The verified workload output carrying the command's exit status and
+    /// captured streams.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote`].
+    pub fn run_remote_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_remote_verified_with_env(
+            networking,
+            remote_command,
+            &super::controlled::VerifiedCall { env, control: None },
+        )
+    }
+}
+
+/// Returns an error when `control` has already recorded a stop.
+pub(super) fn stop_error_if_stopped(control: &RunControl, program: &str) -> Result<(), SyncError> {
+    control
+        .poll_stop()
+        .map_or(Ok(()), |reason| Err(local_stop_error(program, reason)))
+}
+
+/// Classifies a runner error under a control that recorded a stop.
+pub(super) fn classify_runner_error(
+    control: &RunControl,
+    program: &str,
+    error: SyncError,
+) -> SyncError {
+    if let Some(reason) = control.poll_stop() {
+        return local_stop_error_with_note(program, reason, &error);
+    }
+    error
+}
+
+/// Builds a cancellation error preserving any process-group cleanup note.
+fn local_stop_error_with_note(program: &str, reason: StopReason, error: &SyncError) -> SyncError {
+    match error {
+        SyncError::Cancelled { stop_note, .. }
+        | SyncError::DeadlineExceeded { stop_note, .. }
+        | SyncError::Wait { stop_note, .. } => SyncError::Cancelled {
+            program: program.to_owned(),
+            reason,
+            stop_note: stop_note.clone(),
+        },
+        _ => local_stop_error(program, reason),
+    }
+}
+
+/// Returns the earlier of a per-call deadline and the control's deadline.
+pub(super) fn effective_deadline(call: Option<Instant>, control: &RunControl) -> Option<Instant> {
+    match (call, control.deadline()) {
+        (Some(call_deadline), Some(control_deadline)) => Some(call_deadline.min(control_deadline)),
+        (Some(call_deadline), None) => Some(call_deadline),
+        (None, Some(control_deadline)) => Some(control_deadline),
+        (None, None) => None,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    //! Environment injection at the cache-mount boundary.
-
-    use rstest::rstest;
-
-    use super::{CacheMountOutcome, Syncer};
-    use crate::{
-        backend::InstanceNetworking,
-        sync::{
-            SyncConfig,
-            tests::fixtures::{base_config, networking},
-        },
-        test_helpers::mock_env,
-        test_support::ScriptedRunner,
-    };
-
-    /// The mount call expands a `~/` identity through the injected `HOME`.
-    #[rstest]
-    fn mount_cache_reads_home_from_the_injected_environment(
-        base_config: SyncConfig,
-        networking: InstanceNetworking,
-    ) {
-        let runner = ScriptedRunner::new();
-        runner.push_success();
-        let config = SyncConfig {
-            ssh_identity_file: Some(String::from("~/.ssh/id_ed25519")),
-            ..base_config
-        };
-        let syncer = Syncer::new(config, runner.clone()).expect("config should validate");
-        let env = mock_env(&[("HOME", "/home/tester")]);
-
-        let outcome = syncer
-            .mount_cache(&networking, &env)
-            .expect("the scripted mount succeeds");
-
-        assert!(matches!(outcome, CacheMountOutcome::Mounted));
-        let invocation = runner
-            .invocations()
-            .into_iter()
-            .next()
-            .expect("the mount makes one SSH call");
-        let command = invocation.command_string();
-        assert!(
-            command.contains("/home/tester/.ssh/id_ed25519"),
-            "the injected HOME must expand the identity: {command}"
-        );
-    }
-}
+#[path = "ssh_tests.rs"]
+mod tests;

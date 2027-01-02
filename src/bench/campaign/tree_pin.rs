@@ -143,6 +143,11 @@ pub(super) fn git_output(source: &Utf8PathBuf, args: &GitArguments<'_>) -> Drive
 }
 
 /// Runs one `git` invocation with standard input and returns its trimmed output.
+///
+/// Standard input is written from a separate thread while the process output
+/// is drained. `git hash-object --stdin-paths` streams hashes back as it reads
+/// paths; writing the whole path list before reading would fill both pipes and
+/// deadlock on a large tree.
 fn git_output_with_input(
     source: &Utf8PathBuf,
     args: &GitArguments<'_>,
@@ -157,20 +162,35 @@ fn git_output_with_input(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|err| format!("git {}: {err}", args.0.join(" ")))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .map_err(|err| format!("git {}: {err}", args.0.join(" ")))?;
-    }
+    let Some(mut stdin) = child.stdin.take() else {
+        return Err(format!(
+            "git {}: standard input was not piped",
+            args.0.join(" ")
+        ));
+    };
+    let payload = input.to_owned();
+    let writer = std::thread::spawn(move || stdin.write_all(payload.as_bytes()));
     let output = child
         .wait_with_output()
         .map_err(|err| format!("git {}: {err}", args.0.join(" ")))?;
+    let written = writer
+        .join()
+        .map_err(|_| format!("git {}: stdin writer panicked", args.0.join(" ")))?;
     if !output.status.success() {
+        // A git failure may close stdin before reading it, so its status is
+        // more informative than the writer's resulting pipe error.
         return Err(format!(
             "git {} failed: {}",
             args.0.join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    if let Err(err) = written {
+        return Err(format!("git {}: {err}", args.0.join(" ")));
+    }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
+
+#[cfg(test)]
+#[path = "tree_pin_tests.rs"]
+mod tests;

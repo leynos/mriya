@@ -7,6 +7,7 @@
 //! preserved rather than deleted.
 
 pub(in crate::scaleway) mod persist;
+mod root;
 pub(in crate::scaleway) mod unrecorded;
 
 pub(in crate::scaleway) use persist::{
@@ -15,6 +16,7 @@ pub(in crate::scaleway) use persist::{
     persist_recovered_server,
     record_created_root,
 };
+pub(in crate::scaleway) use root::created_root;
 use thiserror::Error;
 pub(in crate::scaleway) use unrecorded::{
     ClassifyError,
@@ -24,12 +26,10 @@ pub(in crate::scaleway) use unrecorded::{
 };
 
 use super::{
-    cache_family::{resolve_cache_family, resolve_family_or_absence},
-    create::{CreatedServer, CreatedVolume, reported_volume_type},
+    cache_family::resolve_cache_family,
     models::{ServerModel, VolumeModel},
 };
 use crate::{
-    boot_volume::BootVolumeType,
     ownership::{
         AllocationScope,
         Disposition,
@@ -151,48 +151,6 @@ pub(in crate::scaleway) fn recorded_volume(
         .or_else(|| ledger.find(ResourceKind::BlockVolume, id))
 }
 
-/// Resolves the root volume a create response reported.
-///
-/// The caller persists the server, its address, and any reported root
-/// identifier first through [`persist_created_server`] or
-/// [`persist_recovered_server`], so a cancellation or failure while this lookup
-/// awaits cannot lose the create-time root evidence. This query runs separately
-/// and its result is passed to [`record_created_root`]; an unresolved family is
-/// returned as data rather than an error so the persistence step can report it
-/// as unknown. A response that reported no usable root, or a server recovered
-/// by tag rather than from the create response, yields
-/// [`CreatedRoot::Unproven`] so it is never treated as having no root.
-pub(in crate::scaleway) async fn created_root<R: ProviderReads>(
-    reads: &R,
-    scope: &AllocationScope,
-    server: &CreatedServer,
-) -> CreatedRoot {
-    if !server.from_create_response {
-        return CreatedRoot::Unproven {
-            reason: String::from(
-                "the server was recovered by tag, so its current attachment map is not \
-                 create-time root evidence",
-            ),
-        };
-    }
-    let Some(volume) = server.reported_root_volume() else {
-        return CreatedRoot::Unproven {
-            reason: String::from("the create response reported no usable root volume"),
-        };
-    };
-    match root_storage_family(reads, scope, &volume).await {
-        Ok(Some(family)) => CreatedRoot::Resolved {
-            volume_id: volume.id.clone(),
-            family,
-        },
-        Ok(None) => CreatedRoot::Absent,
-        Err(reason) => CreatedRoot::Unresolved {
-            volume_id: volume.id.clone(),
-            reason,
-        },
-    }
-}
-
 /// Returns the resource kind that owns a volume of `family`.
 ///
 /// The family, not the attachment index, decides which API later reads or
@@ -202,26 +160,6 @@ pub(super) const fn volume_kind(family: StorageFamily) -> ResourceKind {
     match family {
         StorageFamily::Block => ResourceKind::BlockVolume,
         StorageFamily::Instance => ResourceKind::InstanceVolume,
-    }
-}
-
-/// Resolves the storage family of a create response's root volume.
-///
-/// A reported type is authoritative. Without one both identity-checked
-/// presence reads decide: `Ok(None)` means they confirmed the reported volume
-/// absent. A failed or contradictory presence read is propagated so the caller
-/// keeps the allocation unresolved instead of guessing the API.
-async fn root_storage_family<R: ProviderReads>(
-    reads: &R,
-    scope: &AllocationScope,
-    volume: &CreatedVolume,
-) -> Result<Option<StorageFamily>, String> {
-    match reported_volume_type(volume) {
-        Some(BootVolumeType::Sbs) => Ok(Some(StorageFamily::Block)),
-        Some(BootVolumeType::Local) => Ok(Some(StorageFamily::Instance)),
-        None => resolve_family_or_absence(reads, &volume.id, &scope.zone, &scope.project_id)
-            .await
-            .map_err(|error| error.to_string()),
     }
 }
 

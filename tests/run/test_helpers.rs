@@ -40,6 +40,8 @@ pub struct RunContext {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunFailureKind {
     Provision,
+    Stopped,
+    Transport,
     Wait,
     SshReadiness,
     Provisioning,

@@ -10,59 +10,11 @@ use thiserror::Error;
 
 use super::ObservedRun;
 pub use super::cancel_error::RunCancellation;
-use crate::{
-    readiness::AccessReadinessFailure,
-    sync::{RemoteCommandOutput, SyncError},
-};
+use crate::{readiness::AccessReadinessFailure, run_control::StopReason, sync::SyncError};
 
-/// A non-fatal warning gathered before or during a run.
-///
-/// Warnings carry typed data or an opaque diagnostic string from the backend.
-/// The presentation layer renders the operator-facing wording.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RunWarning {
-    /// An allocation outcome is unknown; recovery must reconcile the tag.
-    UnknownOutcome {
-        /// Allocation tag recorded for the run.
-        tag: String,
-        /// Journal reference, when the ledger has a journal.
-        journal: Option<crate::ownership::JournalRef>,
-    },
-    /// Removing the recovery journal failed.
-    JournalRemovalFailed {
-        /// Human-readable removal failure.
-        message: String,
-    },
-    /// A preserved resource was detached and left in place.
-    Preserved {
-        /// Resource left detached.
-        resource: crate::ownership::ResourceRef,
-    },
-    /// A warning reported by ownership-aware cleanup.
-    Cleanup(String),
-    /// The cache volume could not be released before cleanup.
-    CacheRelease {
-        /// Mount path the unmount targeted.
-        mount_path: String,
-        /// Why the release failed.
-        detail: String,
-    },
-    /// A step failed while a signal was being handled.
-    StepFailedDuringSignal {
-        /// Rendered failure from the racing step.
-        message: String,
-    },
-    /// Any other warning carried as text.
-    Other(String),
-}
-
-impl From<String> for RunWarning {
-    fn from(message: String) -> Self { Self::Other(message) }
-}
-
-impl From<&str> for RunWarning {
-    fn from(message: &str) -> Self { Self::Other(message.to_owned()) }
-}
+mod warning;
+use warning::describe_completion;
+pub use warning::{RunOutcome, RunWarning};
 
 mod cleanup_failure;
 pub use cleanup_failure::RunCleanupFailure;
@@ -74,8 +26,31 @@ where
     BackendError: std::error::Error + 'static,
 {
     /// Raised when provisioning a new instance fails.
-    #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
+    #[error("failed to create instance: {message}")]
+    Provision {
+        /// Human-readable description of the provisioning failure.
+        message: String,
+        /// Underlying provider-specific error.
+        #[source]
+        source: BackendError,
+    },
+    /// Raised when a run stops because of a signal or its finite time budget.
+    #[error("run stopped: {message}")]
+    Stopped {
+        /// First stop reason, which decides the CLI exit status.
+        reason: StopReason,
+        /// Human-readable description, including teardown notes when present.
+        message: String,
+    },
+    /// Raised when the remote workload's result could not be verified.
+    #[error("remote workload transport failed: {message}")]
+    Transport {
+        /// Human-readable description of why completion could not be verified.
+        message: String,
+        /// Underlying transport or protocol error.
+        #[source]
+        source: SyncError,
+    },
     /// Raised when the backend does not report the instance reachable over TCP.
     #[error("instance did not become ready: {message}")]
     Wait {
@@ -180,6 +155,21 @@ where
         /// cache volume that could not be unmounted.
         warnings: Vec<RunWarning>,
     },
+    /// Raised when teardown could not confirm the instance is gone, either
+    /// because a cache detach failed or because its own budget expired.
+    ///
+    /// The instance is deliberately retained rather than risking the cache
+    /// volume, or because the cleanup attempt did not complete in time. The
+    /// message names the residual resources so an operator can sweep them.
+    #[error("failed to tear down instance: {message}{status}", status = describe_completion(completed.as_deref()))]
+    TeardownRetained {
+        /// Why cleanup stopped, including any residual resource identifiers.
+        message: String,
+        /// The completed workload, when teardown followed successful work.
+        completed: Option<Box<ObservedRun>>,
+        /// The first stop reason, when the primary outcome was a stop.
+        reason: Option<StopReason>,
+    },
     /// Raised when ownership-aware cleanup cannot verify its postconditions.
     ///
     /// The wrapper is its own source, so a chain walker reaches the typed
@@ -203,6 +193,27 @@ impl<BackendError> RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
+    /// Builds a provisioning failure from its typed backend error.
+    ///
+    /// The backend error's rendered text is kept as the message so the
+    /// diagnostic stays identical to the provider's own wording while the
+    /// source chain still reaches the typed error.
+    ///
+    /// # Parameters
+    ///
+    /// - `source`: backend error raised while provisioning the instance.
+    ///
+    /// # Returns
+    ///
+    /// A [`RunError::Provision`] carrying `source` and its rendered message.
+    #[must_use]
+    pub fn provision(source: BackendError) -> Self {
+        Self::Provision {
+            message: source.to_string(),
+            source,
+        }
+    }
+
     /// Returns the workload that completed before a teardown failure.
     ///
     /// For example, a run whose remote command exited 7 and whose teardown
@@ -216,6 +227,10 @@ where
     pub const fn completed_run(&self) -> Option<&ObservedRun> {
         match self {
             Self::Teardown {
+                completed: Some(run),
+                ..
+            }
+            | Self::TeardownRetained {
                 completed: Some(run),
                 ..
             } => Some(run),
@@ -238,6 +253,10 @@ where
             Self::Teardown {
                 completed: Some(run),
                 ..
+            }
+            | Self::TeardownRetained {
+                completed: Some(run),
+                ..
             } => run.output.exit_code,
             // A cleanup failure also preserves the completed output, even
             // though it does not retain the full observed run.
@@ -247,132 +266,118 @@ where
             _ => None,
         }
     }
-}
 
-/// Successful run result, including notes the CLI prints on standard error.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunOutcome {
-    /// Output of the remote command.
-    pub output: RemoteCommandOutput,
-    /// Non-fatal notes, such as a cache volume that could not be unmounted.
-    pub warnings: Vec<RunWarning>,
-}
-
-#[cfg(test)]
-mod tests {
-    //! Unit tests for composing the structured failure messages.
-
-    use rstest::rstest;
-
-    use super::*;
-    use crate::cleanup::CleanupFailure;
-
-    #[derive(Debug, thiserror::Error)]
-    #[error("backend said no")]
-    struct Backend;
-
-    fn output(code: Option<i32>) -> RemoteCommandOutput {
-        RemoteCommandOutput {
-            exit_code: code,
-            stdout: String::new(),
-            stderr: String::new(),
+    /// Returns the first stop reason for a stopped run.
+    ///
+    /// A cleanup wrapper preserves the primary outcome, so its stop reason is
+    /// reported through the wrapper as well; that keeps the CLI's signal or
+    /// timeout status intact while the cleanup residue stays visible.
+    ///
+    /// # Returns
+    ///
+    /// The recorded stop reason, or `None` when this is not a stopped run.
+    #[must_use]
+    pub fn stop_reason(&self) -> Option<StopReason> {
+        match self {
+            Self::Stopped { reason, .. } => Some(*reason),
+            Self::TeardownRetained { reason, .. } => *reason,
+            Self::Cleanup { failure } => failure.primary.as_deref().and_then(Self::stop_reason),
+            _ => None,
         }
     }
 
-    #[rstest]
-    fn cleanup_failure_renders_every_part() {
-        let mut cleanup = CleanupFailure::new();
-        cleanup.add_cause("backend said no");
-        let failure: RunCleanupFailure<Backend> = RunCleanupFailure {
-            primary: Some(Box::new(RunError::Provision(Backend))),
-            output: Some(output(Some(7))),
-            cleanup: Some(cleanup),
-            cleanup_verified: false,
-            recovery: Some(crate::ownership::RecoveryHint::journal_kept(
-                crate::ownership::JournalRef::parse("/var/state/mriya/runs/a.json")
-                    .expect("the test reference is non-blank"),
-            )),
-            interrupted: false,
-            signal: None,
-            warnings: Vec::new(),
-        };
-        let rendered = failure.to_string();
-        assert!(
-            rendered.starts_with("cleanup failed: backend said no"),
-            "{rendered}"
-        );
-        assert!(
-            !rendered.contains("cleanup failed: cleanup failed:"),
-            "the cleanup failure prefix must appear once: {rendered}"
-        );
-        assert!(
-            rendered.contains("after: failed to create instance"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("remote command exited with status 7"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains(
-                "run `mriya recover` to finish cleanup recorded in /var/state/mriya/runs/a.json"
-            ),
-            "a kept journal must carry the replay instruction: {rendered}"
-        );
-        assert!(
-            rendered.contains("cleanup failed: backend said no"),
-            "the primary error must survive the instruction: {rendered}"
-        );
-        assert!(
-            rendered.contains("remote command exited with status 7"),
-            "the completed output must survive the instruction: {rendered}"
-        );
+    /// Returns whether this failure is a verified workload transport failure.
+    ///
+    /// A cleanup wrapper around a transport failure still reports transport,
+    /// so a lost workload result is not turned into an ordinary remote failure
+    /// merely because teardown also had trouble.
+    ///
+    /// # Returns
+    ///
+    /// `true` when the failure, or its wrapped primary failure, is a verified
+    /// workload transport failure.
+    #[must_use]
+    pub fn is_transport(&self) -> bool {
+        match self {
+            Self::Transport { .. } => true,
+            Self::Cleanup { failure } => failure.primary.as_deref().is_some_and(Self::is_transport),
+            _ => false,
+        }
     }
 
-    #[rstest]
-    fn an_interrupted_cleanup_names_recover() {
-        let failure: RunCleanupFailure<Backend> = RunCleanupFailure {
-            primary: None,
-            output: None,
-            cleanup: None,
-            cleanup_verified: false,
-            recovery: Some(crate::ownership::RecoveryHint::journal_kept(
-                crate::ownership::JournalRef::parse("/tmp/journal.json")
-                    .expect("the test reference is non-blank"),
-            )),
-            interrupted: true,
-            signal: None,
-            warnings: Vec::new(),
+    /// Appends the shared teardown note to this error's own diagnostic.
+    ///
+    /// The provisioned scope calls this after the handle has passed to
+    /// teardown, so a failed teardown is reported beside the original failure
+    /// instead of replacing it. A provisioning failure keeps its typed source
+    /// and gains the note in its message. Teardown, cleanup, and cancellation
+    /// failures already carry their own teardown outcome, so they keep their
+    /// existing diagnostic unchanged.
+    ///
+    /// # Parameters
+    ///
+    /// - `teardown_error`: the teardown failure note, or `None` when teardown succeeded or did not
+    ///   run.
+    ///
+    /// # Returns
+    ///
+    /// This error with the note appended to its own diagnostic when one was
+    /// supplied.
+    #[must_use]
+    pub fn with_teardown_note(self, teardown_error: Option<&String>) -> Self {
+        let Some(note) = teardown_error else {
+            return self;
         };
-
-        let rendered = failure.to_string();
-        assert!(rendered.contains("second signal"), "{rendered}");
-        assert!(rendered.contains("mriya recover"), "{rendered}");
+        let message = crate::teardown::append_teardown_note(self.own_message(), Some(note));
+        self.replace_message(message)
     }
 
-    #[rstest]
-    fn a_verified_cleanup_reads_as_success_of_that_step() {
-        let failure: RunCleanupFailure<Backend> = RunCleanupFailure {
-            primary: Some(Box::new(RunError::Provision(Backend))),
-            output: None,
-            cleanup: None,
-            cleanup_verified: true,
-            recovery: None,
-            interrupted: false,
-            signal: None,
-            warnings: vec![RunWarning::Other(String::from("preserved volume vol-1"))],
-        };
+    /// Returns this error's own diagnostic message before teardown notes.
+    fn own_message(&self) -> String {
+        match self {
+            Self::Stopped { message, .. }
+            | Self::Transport { message, .. }
+            | Self::Wait { message, .. }
+            | Self::SshReadiness { message, .. }
+            | Self::BootstrapTimeout { message }
+            | Self::Provisioning { message, .. }
+            | Self::ProvisioningTimeout { message }
+            | Self::Sync { message, .. }
+            | Self::Mount { message, .. }
+            | Self::CacheMount { message }
+            | Self::Remote { message, .. }
+            | Self::TeardownRetained { message, .. }
+            | Self::Provision { message, .. } => message.clone(),
+            Self::Teardown { .. } | Self::Cleanup { .. } | Self::Cancelled(_) => self.to_string(),
+        }
+    }
 
-        let rendered = failure.to_string();
-        assert!(
-            rendered.contains(
-                "failed to create instance: backend said no; cleanup verified every postcondition"
-            ),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("note: preserved volume vol-1"),
-            "{rendered}"
-        );
+    /// Replaces the error's own diagnostic, preserving variant payloads.
+    fn replace_message(self, message: String) -> Self {
+        match self {
+            Self::Provision { source, .. } => Self::Provision { message, source },
+            Self::Stopped { reason, .. } => Self::Stopped { reason, message },
+            Self::Transport { source, .. } => Self::Transport { message, source },
+            Self::Wait { source, .. } => Self::Wait { message, source },
+            Self::SshReadiness { source, .. } => Self::SshReadiness { message, source },
+            Self::BootstrapTimeout { .. } => Self::BootstrapTimeout { message },
+            Self::Provisioning { source, .. } => Self::Provisioning { message, source },
+            Self::ProvisioningTimeout { .. } => Self::ProvisioningTimeout { message },
+            Self::Sync { source, .. } => Self::Sync { message, source },
+            Self::Mount { source, .. } => Self::Mount { message, source },
+            Self::CacheMount { .. } => Self::CacheMount { message },
+            Self::Remote { source, .. } => Self::Remote { message, source },
+            Self::TeardownRetained {
+                completed, reason, ..
+            } => Self::TeardownRetained {
+                message,
+                completed,
+                reason,
+            },
+            other @ (Self::Teardown { .. } | Self::Cleanup { .. } | Self::Cancelled(_)) => other,
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -30,11 +30,11 @@ jobs:
     with:
       # .cargo/config.toml links with `mold` on Linux; the reusable workflow installs it.
       install-mold: 'true'
-      # src/test_support.rs is test scaffolding compiled into the
+      # src/test_support/ is test scaffolding compiled into the
       # library unconditionally (unlike the #[cfg(test)]-gated
       # test_helpers and tests modules, which cargo-mutants skips);
       # its survivors are noise.
-      exclude-globs: "src/test_support.rs"
+      exclude-globs: "src/test_support/**"
       # Match the CI baseline (`make test` runs --all-features) so the
       # suite is built and run against mutants exactly as CI gates it.
       extra-args: "--all-features"

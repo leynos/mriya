@@ -190,7 +190,7 @@ impl PrefailStage {
             Self::Sync => CliError::Sync(String::from("fake")),
             Self::Backend => CliError::Backend(String::from("fake")),
             Self::Run => CliError::Run {
-                error: Box::new(RunError::Provision(ScalewayBackendError::Config(
+                error: Box::new(RunError::provision(ScalewayBackendError::Config(
                     String::from("fake"),
                 ))),
             },

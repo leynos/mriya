@@ -180,9 +180,15 @@ impl ScalewayBackend {
             .await
             .map_err(|error| fail(error, &handle))?;
         handle.boot_volume = Some(allocation);
+        if self.work_stopped_reason().is_some() {
+            return Ok(handle);
+        }
 
         self.attach_cache_for_request(request, &handle, ledger)
             .await?;
+        if self.work_stopped_reason().is_some() {
+            return Ok(handle);
+        }
 
         let zone = crate::scaleway::types::Zone::from(request.zone.as_str());
         if let Err(power_error) = self.power_on_if_needed(&zone, &server.snapshot_ref()).await {
@@ -214,6 +220,31 @@ impl ScalewayBackend {
         }
 
         Ok(handle)
+    }
+
+    /// Completes or rolls back a created instance, keeping the failure handle.
+    pub(in crate::scaleway) async fn finish_or_clean_created(
+        &self,
+        created: CreatedInstance<'_>,
+        ledger: &ResourceLedger,
+    ) -> Result<InstanceHandle, ScalewayBackendError> {
+        match self.finish_created_server(created, ledger).await {
+            Ok(finished) => Ok(finished),
+            Err(failure) => Err(self.handle_failed_create(failure).await),
+        }
+    }
+
+    /// Reports whether the run stopped before the server booted.
+    ///
+    /// A stop recorded before boot must not apply user-data or power on; the
+    /// caller still returns the server so teardown removes it, with its
+    /// identifier recorded for forced-exit diagnostics.
+    pub(in crate::scaleway) fn stopped_before_boot(&self, handle: &InstanceHandle) -> bool {
+        if self.work_stopped_reason().is_none() {
+            return false;
+        }
+        self.record_resource("instance", &handle.id);
+        true
     }
 
     /// Destroys the instance after a failed create and returns the original

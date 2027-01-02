@@ -58,6 +58,22 @@ pub(in crate::scaleway) trait ProviderReads: Sync {
         scope: &AllocationScope,
     ) -> Result<Option<ServerModel>, ScalewayBackendError>;
 
+    /// Finds a server by the exact production run tag for a stopped create.
+    ///
+    /// The default reports no match so existing test doubles keep their
+    /// behaviour; the Scaleway adapter lists by the exact run tag.
+    async fn reconcile_server_by_identity(
+        &self,
+        identity: &crate::scaleway::RunIdentity,
+        scope: &AllocationScope,
+    ) -> Result<Option<ServerModel>, ScalewayBackendError> {
+        let _ = (identity, scope);
+        Ok(None)
+    }
+
+    /// Reports whether the installed run control recorded a stop.
+    fn is_run_stopped(&self) -> bool { false }
+
     /// Polls by tag for a volume an unresolved create may have produced.
     async fn reconcile_volume(
         &self,
@@ -97,6 +113,17 @@ pub(in crate::scaleway) trait ProviderReads: Sync {
 pub(in crate::scaleway) trait ProviderEvents: Sync {
     /// Reports that an allocation outcome could not be settled.
     fn allocation_uncertain(&self, scope: &AllocationScope, detail: &str);
+
+    /// Records a recovered resource for forced-exit diagnostics.
+    ///
+    /// Reconciliation reads stay pure; the command that adopts a reconciled
+    /// resource announces it here so the run inventory names it.
+    ///
+    /// # Parameters
+    ///
+    /// - `kind`: short resource kind such as `instance` or `volume`.
+    /// - `id`: provider identifier of the recovered resource.
+    fn record_known_resource(&self, kind: &str, id: &str) { let _ = (kind, id); }
 }
 
 /// Provider mutations used by ownership-aware cleanup.
@@ -131,6 +158,13 @@ pub(in crate::scaleway) trait ProviderWrites: Sync {
         snapshot: &InstanceSnapshot,
         project_id: &str,
     ) -> Result<(), ScalewayBackendError>;
+
+    /// Tags owned volume `resource` with the installed production identity.
+    ///
+    /// Cleanup uses this so an owned root that never received its production
+    /// tags during create carries them before its server may be deleted.
+    /// Returns `Ok(())` when no production identity is installed.
+    async fn tag_owned_volume(&self, resource: &ResourceRef) -> Result<(), ScalewayBackendError>;
 }
 
 impl ProviderReads for ScalewayBackend {
@@ -172,6 +206,16 @@ impl ProviderReads for ScalewayBackend {
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
         Self::reconcile_server(self, tag, scope).await
     }
+
+    async fn reconcile_server_by_identity(
+        &self,
+        identity: &crate::scaleway::RunIdentity,
+        scope: &AllocationScope,
+    ) -> Result<Option<ServerModel>, ScalewayBackendError> {
+        self.find_server_by_identity(identity, scope).await
+    }
+
+    fn is_run_stopped(&self) -> bool { self.stopped_reason().is_some() }
 
     async fn reconcile_volume(
         &self,
@@ -217,6 +261,8 @@ impl ProviderEvents for ScalewayBackend {
     fn allocation_uncertain(&self, scope: &AllocationScope, detail: &str) {
         self.report_allocation_uncertain(scope, detail);
     }
+
+    fn record_known_resource(&self, kind: &str, id: &str) { self.record_resource(kind, id); }
 }
 
 impl ProviderWrites for ScalewayBackend {
@@ -257,5 +303,33 @@ impl ProviderWrites for ScalewayBackend {
         project_id: &str,
     ) -> Result<(), ScalewayBackendError> {
         Self::power_off_if_needed(self, zone, snapshot, project_id).await
+    }
+
+    async fn tag_owned_volume(&self, resource: &ResourceRef) -> Result<(), ScalewayBackendError> {
+        let Some(identity) = self.run_identity() else {
+            return Ok(());
+        };
+        let tags = identity.tags();
+        let zone = resource.zone();
+        let id = resource.id();
+        match resource.storage_family().or_else(|| {
+            Some(match resource.kind() {
+                crate::ownership::ResourceKind::BlockVolume => {
+                    crate::ownership::StorageFamily::Block
+                }
+                crate::ownership::ResourceKind::InstanceVolume => {
+                    crate::ownership::StorageFamily::Instance
+                }
+                _ => return None,
+            })
+        }) {
+            Some(crate::ownership::StorageFamily::Block) => {
+                self.tag_block_volume(zone, id, &tags).await
+            }
+            Some(crate::ownership::StorageFamily::Instance) => {
+                self.tag_instance_volume(zone, id, &tags).await
+            }
+            None => Ok(()),
+        }
     }
 }

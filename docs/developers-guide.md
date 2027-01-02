@@ -382,13 +382,19 @@ scenario requested, carried on `RunContext::requested_command`, so its ordering
 assertions fail when the remote command is skipped instead of passing on any
 trailing SSH call.
 
-`ScriptedRunner` in `src/test_support.rs` queues one outcome per invocation.
+`ScriptedRunner` in `src/test_support/mod.rs` queues one outcome per invocation.
 `push_front_exit_code` prepends a probe failure ahead of the fixture's queued
 success, `push_error` queues a runner error such as a bounded-call timeout, and
-`deadlines()` records the bound each call carried. Both behavioural suites
-script an authenticated readiness probe — the SSH payload `true` — before the
-cache mount or format command, and the run suite identifies that probe by its
-payload, so probe ordering is asserted rather than assumed.
+`deadlines()` records the bound each call carried. Ordinary `push_output`
+responses model a workload result: for a nonce-bearing workload invocation the
+runner wraps the queued status in the per-invocation completion record, exactly
+as the remote shell reports it, so a verified exit status is scripted with the
+workload's own number. `push_raw_output` bypasses that conversion to model an
+SSH transport result, such as OpenSSH exiting 255 or terminating without a
+status, for a wrapped invocation. Both behavioural suites script an
+authenticated readiness probe — the SSH payload `true` — before the cache mount
+or format command, and the run suite identifies that probe by its payload, so
+probe ordering is asserted rather than assumed.
 
 The cache-mount shell payload is executed, not searched.
 `src/sync/tests/mount_shell.rs` runs `mount_cache_command` under `/bin/sh` with
@@ -739,26 +745,39 @@ distinct boundary, and each publishes only what its parent needs:
   attached to it. The split keeps each file reviewable without changing the
   public surface, which re-exports both through `backend` and the crate root.
 
-- `src/scaleway/cleanup/mod.rs`, `src/scaleway/cleanup/addresses.rs` and
+- `Backend::wait_for_ready_controlled(handle, budget, control)` is the
+  signal-aware readiness seam. It returns a `ReadinessWait`: `Ready` with the
+  networking details, `Stopped` with the first `StopReason` when the shared
+  control recorded a stop, or `TimedOut` when only the readiness `budget`
+  expired. The provided default ignores `budget` and `control` and delegates to
+  `wait_for_ready`, mapping its success to `Ready`, so existing backends keep
+  working; the Scaleway backend overrides it to bound provider polls and TCP
+  connect attempts by the effective deadline and to quit once a stop is
+  recorded.
+
+- `src/scaleway/cleanup/mod.rs`, `src/scaleway/cleanup/server.rs`,
+  `src/scaleway/cleanup/teardown.rs`, `src/scaleway/cleanup/addresses.rs` and
   `src/scaleway/cleanup/reconcile.rs` own ownership-aware teardown and
-  interrupted-create reconciliation. `cleanup/mod.rs` powers each owned server
-  off, detaches preserved volumes, deletes the owned resources, and verifies
-  each absence; a server blocked by an unproven root is recorded as residual
-  with its identifier and zone and is still powered off without deletion.
-  `cleanup/addresses.rs` decides which owned public IPs may be released: an
-  owned address whose identifier is still listed in
-  `unaccounted_public_addresses` is retained as residual rather than released,
-  so a journal written before duplicate metadata was reconciled cannot delete
-  an address whose ownership was never proven. A present owned address is
-  released only when the provider reports it dynamic and the journal did not
-  record it static; `unproven_ownership_cause` retains a static report or a
-  recorded static entry as residual with no delete request, covering a legacy
-  unguarded journal an earlier build wrote after contradictory create reports.
-  When an unaccounted entry has no identifier, or the journal carries only the
-  boolean guard, every owned address is retained because no owned address can
-  be proven unrelated to it. `cleanup/reconcile.rs` finds a server or volume
-  whose create response was lost, records it before acting, and keeps the
-  pending marker until every recovered resource is durable.
+  interrupted-create reconciliation. `cleanup/server.rs` decides whether a
+  server is cleaned or blocked and re-checks a vanished server;
+  `cleanup/teardown.rs` runs one teardown pass: powering each owned server off,
+  re-reading its attachments, detaching preserved volumes, and deleting the
+  owned resources only once detachment is verified. A server blocked by an
+  unproven root is recorded as residual with its identifier and zone and is
+  still powered off without deletion. `cleanup/addresses.rs` decides which
+  owned public IPs may be released: an owned address whose identifier is still
+  listed in `unaccounted_public_addresses` is retained as residual rather than
+  released, so a journal written before duplicate metadata was reconciled
+  cannot delete an address whose ownership was never proven. A present owned
+  address is released only when the provider reports it dynamic and the journal
+  did not record it static; `unproven_ownership_cause` retains a static report
+  or a recorded static entry as residual with no delete request, covering a
+  legacy unguarded journal an earlier build wrote after contradictory create
+  reports. When an unaccounted entry has no identifier, or the journal carries
+  only the boolean guard, every owned address is retained because no owned
+  address can be proven unrelated to it. `cleanup/reconcile.rs` finds a server
+  or volume whose create response was lost, records it before acting, and keeps
+  the pending marker until every recovered resource is durable.
 
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
@@ -775,6 +794,14 @@ distinct boundary, and each publishes only what its parent needs:
   deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
+  `CommandRunner::run_controlled(&ControlledCommand<'_>, &RunControl)` is the
+  cancellation-aware entry point: `ControlledCommand` carries the program, its
+  arguments and an optional absolute deadline, and the provided default
+  dispatches to `run_until` when a deadline is present and to `run` otherwise,
+  so existing runners keep working. `CommandRunner::run_until_tracked` accepts a
+  `TrackedCommand<'_>` and the shared `RunControl` for teardown commands; its
+  default delegates to `run_until`, while the streaming runner publishes the
+  child's pinned process group on the control so a second signal can stop it.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -866,10 +893,10 @@ distinct boundary, and each publishes only what its parent needs:
   `GROUP_PIN_UNSUPPORTED_WARNING`. A leader released before a pinned stop still
   keeps its more specific `GROUP_UNREAPED_WARNING` where no group signal is
   possible. Library code never changes process-wide `SIGCHLD` behaviour.
-  `src/sync/types/process/forwarding.rs` owns the stdout/stderr forwarders and
-  their bounded joins. Keeping them apart lets each file stay inside the module
-  line limit and keeps the unsafe-free process-group invariant next to the code
-  that relies on it.
+  `src/sync/types/process/forwarding/mod.rs` owns the stdout/stderr forwarders
+  and their bounded joins. Keeping them apart lets each file stay inside the
+  module line limit and keeps the unsafe-free process-group invariant next to
+  the code that relies on it.
 
   Every process-group signal goes through the `crates/mriya-process-group`
   crate. Its `send_group_kill` takes a `SignallableGroup`, which can only be
@@ -934,9 +961,11 @@ distinct boundary, and each publishes only what its parent needs:
   `channel` allocates a process-unique operation scope and returns the handle
   with one read side, `cancellation` subscribes another, `cancel` publishes a
   `Signal`. Installing `SIGINT` and `SIGTERM` handlers belongs to the CLI
-  adapter: `src/signal_handlers.rs` owns `install_signal_handlers`, which wires
-  the listeners on Unix and returns `Unsupported` elsewhere, so the domain
-  `cancel` module carries no `tokio::signal` dependency.
+  adapter: `src/run_signal.rs` supervises `mriya run` with a shared
+  `RunControl` (first signal records a stop; a repeated signal forces exit), and
+  `src/signal_handlers.rs` owns `install_signal_handlers` for the remaining
+  commands, wiring the listeners on Unix and returning `Unsupported` elsewhere,
+  so the domain `cancel` module carries no `tokio::signal` dependency.
   `until_cancelled(future, cancellation)` races a future against the channel
   and drops it when cancellation wins, so a signal can interrupt an awaited
   provider call between request and response; it checks cancellation first, so
@@ -1106,7 +1135,7 @@ distinct boundary, and each publishes only what its parent needs:
   value for that tag, and applies the matching resolutions before cleanup until
   the guard clears.
 
-- `src/scaleway/cleanup_volumes.rs` deletes owned volumes and protects the
+- `src/scaleway/cleanup_volumes/mod.rs` deletes owned volumes and protects the
   cache. Its `VolumeProtection` port supplies the configuration guard and the
   current cache identifier, and `AmbientProtection` is the production
   implementation over `ConfigStore::new()` and `mockable::DefaultEnv`. The port
@@ -1122,11 +1151,14 @@ distinct boundary, and each publishes only what its parent needs:
   the two paths can differ. `run_or_destroy` hands the handle back on success
   for the benchmark's split deadlines, `release` tears down an
   already-completed attempt, and `with_provisioned` composes both for `init`
-  and the owned run path. Every resolved work outcome passes through teardown;
-  a cancelled future, a panic, a signal and provider-side deletion are outside
-  that guarantee. The rule for a new phase is that it belongs inside the work
-  closure, after readiness, and returns its error rather than tearing down
-  itself.
+  and the owned run path. Every resolved work outcome passes through teardown.
+  `mriya run` controls its signals and deadline through `RunControl`, so a
+  first signal records a stop and still reaches teardown; a future dropped
+  without a resolved outcome on the legacy or split path, a panic, an abrupt
+  process death, and provider-side deletion remain outside that guarantee and
+  are covered by the expiry sweep or `mriya recover`. The rule for a new phase
+  is that it belongs inside the work closure, after readiness, and returns its
+  error rather than tearing down itself.
 
 - `src/janitor/sweep.rs` owns the tag-scoped sweep and its boot-volume removal.
   Servers are listed once and deleted first; each tagged server's untagged root
@@ -1136,6 +1168,95 @@ distinct boundary, and each publishes only what its parent needs:
   recorded root, because the untagged volume has no other path back into a
   later sweep. The module adds no crate-root surface beyond `Janitor::sweep`;
   its helpers stay `pub(super)`.
+
+- `src/janitor/production.rs` holds the production expiry sweep configuration
+  and `ProductionJanitor`, which builds the Scaleway HTTP backend and delegates
+  to `scaleway::sweep_expired_runs`. `src/bin/mriya-janitor.rs` keeps the
+  original `scw` test-run mode as the default and adds `--production` with
+  `--zone`, `--secret-key`/`SCW_SECRET_KEY`, and `--interval-seconds`. A zero
+  interval runs once and exits non-zero when the report is not clean; a
+  positive interval repeats once per interval, logs residual resources,
+  failures, and warnings, and alerts on stderr when a pass leaves residue or
+  overruns its interval. The loop is intended to run on an always-on runner
+  independent of `mriya` and the target VM.
+
+- `src/scaleway/run_identity.rs` owns the UUID-based production run tag
+  (`mriya-run-<uuid>`) and absolute expiry tag
+  (`mriya-expires-<unix-seconds>`), their strict parser, and the 120-second
+  sweep grace. `src/scaleway/tagging.rs` applies the pair to servers, owned
+  roots and dynamic public addresses before boot. `src/scaleway/expiry_sweep/`
+  discovers candidates by exact tags only in the configured project and zones
+  (`discover.rs`), re-reads each candidate and establishes root or address
+  ownership through the verified server relationship (`fresh.rs`), and hands
+  one in-memory ledger per expired run to the shared `cleanup_ledger`
+  (`group.rs`). The sweep never widens to a project-wide delete, ignores
+  untagged, malformed, test-tagged, active, and foreign-project resources,
+  preserves retained caches, and continues after an individual run failure. The
+  provider-independent policy lives in `expiry_sweep/rules.rs` (scope matching,
+  expiry and grace checks, run grouping, conflict blocking, and attachment
+  disposition), and provider access goes through the `expiry_sweep/port.rs`
+  `SweepProvider` trait. `ScalewayBackend` implements that trait in the same
+  file; the sweep is generic over it and unit tests drive it with the in-memory
+  `FakeSweepProvider` (`fake.rs`), without HTTP. `src/scaleway/mod.rs` exposes
+  a concrete `sweep_expired_runs(&ScalewayBackend, ...)` wrapper for the
+  janitor, keeping the port trait crate-private.
+
+- `src/run_control/` owns the shared run budget, first stop reason, signal
+  delivery count, active local process group, and known-resource inventory.
+  Resource recording stays at command boundaries: reconciliation queries
+  (`find_server_by_identity`, `reconcile_server`, `reconcile_volume`) are pure
+  reads and never mutate the inventory; their callers record recovered
+  resources through `ProviderEvents::record_known_resource` or the cleanup
+  provider. Deadlines installed with `RunControl::with_tokio_deadline` are
+  measured on Tokio's clock (the CLI uses this so paused test runtimes observe
+  them), while ordinary `RunControl::with_deadline` deadlines use the system
+  clock. The shell-facing stop exit statuses (130, 143, 124) live in the CLI
+  adapter at `src/exit_status.rs`; the domain `StopReason` enum carries no exit
+  status, and the CLI and signal supervisor call
+  `exit_status::stop_exit_status(reason)`. Signal wording and the forced-exit
+  diagnostic text are rendered by `presentation::stop` (`render_stop_reason`,
+  `render_diagnostic_summary`, `render_forced_exit`); `RunControl` exposes only
+  facts (`DiagnosticSnapshot`). `Backend` keeps `RunControl` in its controlled
+  methods because the runtime control is the domain-owned port object that
+  carries the shared stop, deadline, and diagnostic facts across the run, sync,
+  and provider boundaries; keeping it out of the port would force every
+  controlled method to pass a separate stop flag, deadline, and inventory.
+  `src/run_policy.rs` validates and resolves the work timeout before any
+  provider request: `resolve_run_timeout` is the pure precedence resolver (CLI,
+  environment, configuration file, default), `RunTimeout::from_seconds`
+  validates against a fixed `MAX_RUN_TIMEOUT_SECONDS` ceiling without reading a
+  clock, `RunTimeout::deadline_from_tokio` reports an unrepresentable deadline,
+  and `load_run_timeout` reads the environment and configuration file around
+  the resolver. `src/run/flow/controlled.rs` runs the signal-aware lifecycle
+  without dropping the enclosing future: provider requests and phases observe
+  the control cooperatively and cleanup receives a separate 120-second budget
+  through `Backend::cleanup_until`. `src/run_signal.rs` installs
+  `SIGINT`/`SIGTERM` before allocation; the first signal records a stop, and a
+  repeated signal stops the active group once, prints the first stop reason
+  with the run tag, project, zone, and residual identifiers through a
+  fixed-time diagnostic write, and exits with the first status. Its unit and
+  child-process tests live in `src/run_signal_tests.rs` and
+  `src/run_signal_supervisor_tests.rs`. `src/sync/types/process/controlled.rs`
+  runs one child in its own process group, registers it with the pinned
+  registry and active group, terminates descendants before reaping the leader,
+  and bounds output draining. `src/sync/controlled.rs`,
+  `src/sync/workload/mod.rs`, `src/sync/workload/record.rs`,
+  `src/sync/completion.rs` and `src/sync/remote_command.rs` wrap only the
+  workload in the per-invocation completion record, verify exactly one matching
+  record alongside SSH success, and classify local stops before interpreting
+  SSH output. The completion payload builders and nonce extraction live in
+  `src/sync/completion.rs`, while `src/sync/workload/record.rs` parses and
+  strips the record from workload stderr. Direct SSH and rsync `--rsh` share
+  the keepalive options `ConnectTimeout=10`, `ServerAliveInterval=15`, and
+  `ServerAliveCountMax=3`.
+
+- Real-child tests for the controlled runner live in
+  `src/sync/tests/streaming/controlled.rs` and the fixture `rsync`/`ssh` phase
+  tests in `src/sync/tests/controlled_sessions.rs`; each records descendant
+  PIDs and asserts the group and descendants are gone after a stop or deadline.
+  The expiry sweep scenarios against the stateful loopback Scaleway API live in
+  `src/scaleway/lifecycle/tests/expiry_sweep.rs`. The test harness has no
+  cold-build or online-install steps.
 
 - `src/sync/registry/mod.rs` holds the process-wide registry of streaming
   children; `kill_active_children` is re-exported through `sync`, while
@@ -1164,7 +1285,18 @@ distinct boundary, and each publishes only what its parent needs:
   contract belongs to the sync adapter: `src/sync/remote_command.rs` builds the
   payload and its 255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies
   the completed call into `CacheMountOutcome`. The run layer never matches a
-  raw status.
+  raw status. `RunError::Provision { message, source }` is a struct variant
+  built by `RunError::provision(source)`, which keeps the provider's rendered
+  text as `message` and the typed error as `source`.
+  `RunError::Stopped { reason, message }` carries the first `StopReason` that
+  decides the CLI exit status, `RunError::Transport { message, source }` marks
+  an unverified workload result, and
+  `RunError::TeardownRetained { message, completed, reason }` reports a
+  retained instance when cache detachment or the teardown budget prevented
+  verified cleanup. `RunError::stop_reason()` and `RunError::is_transport()`
+  read through `RunError::Cleanup` as well as the direct variants, so a stopped
+  or transport-failed run keeps its status even when cleanup also reported
+  residue.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving
@@ -1320,7 +1452,7 @@ distinct boundary, and each publishes only what its parent needs:
   cache volume's storage family before anything is recorded or attached,
   rejecting an unprovable or contradictory family. It leaves ledger recording to
   `src/scaleway/lifecycle/records/persist.rs` and cleanup deletion policy to
-  `src/scaleway/cleanup_volumes.rs`.
+  `src/scaleway/cleanup_volumes/mod.rs`.
 
 - `src/scaleway/lifecycle/reconcile_create.rs` reconciles an ambiguous server
   create by allocation tag: it lists by tag, re-reads the matched server, and
@@ -1798,6 +1930,12 @@ CLI behavioural tests share `tests/common/test_binary.rs`. It invokes Cargo from
 ordinary `mriya` binary rather than a test-only variant, and selects it from
 Cargo's `compiler-artifact` JSON. Running from the manifest root preserves the
 configured target directory and inherited Cargo settings.
+`configure_build_command` centralizes that setup: it removes every name in
+`CALLING_BUILD_VARIABLES` (the calling test binary's own `CARGO_*`,
+`CARGO_BIN_EXE_*` and `OUT_DIR` values) so dependency build scripts do not see
+a different `rerun-if-env-changed` fingerprint from a plain workspace build,
+sets `CARGO_NET_OFFLINE=true`, and applies the shared build arguments in one
+place.
 
 The helper uses `std::process::Command::output()` to drain stdout and stderr
 concurrently. A nested build can fill stderr while its caller waits for stdout,
@@ -1829,13 +1967,13 @@ supplying the documented defaults so the cases read no process environment.
 - A test is warned after 60 s and terminated after five warning periods
   (300 s); the whole run is bounded at 45 minutes, above the largest per-test
   allowance.
-- The `cli_run`, `cli_smoke`, `cloud_init_behaviour`,
-  `instance_overrides_behaviour`, `feature_gate_contract` and `ui` binaries
-  start a child Cargo, which contends for the package-cache lock and for build
-  parallelism, so they run one at a time in the `nested-cargo-builds` group.
-  Each gets twenty warning periods (1,200 s), because a cold build looks like a
-  hang and a nested build can wait behind a shared compiler-admission queue
-  before it starts.
+- The `cli_run`, `cli_smoke`, `cli_janitor`, `cli_run_signals`,
+  `cloud_init_behaviour`, `instance_overrides_behaviour`,
+  `feature_gate_contract` and `ui` binaries start a child Cargo, which contends
+  for the package-cache lock and for build parallelism, so they run one at a
+  time in the `nested-cargo-builds` group. Each gets twenty warning periods
+  (1,200 s), because a cold build looks like a hang and a nested build can wait
+  behind a shared compiler-admission queue before it starts.
 - The `scaleway_cleanup` binary runs the opt-in live inventory scenarios. It is
   the only target that creates real, billable Scaleway resources, and it is
   gated on `MRIYA_RUN_SCALEWAY_TESTS` (`1`, `true`, or `yes`): an unconfigured

@@ -38,6 +38,7 @@ pub(crate) use cli_commands::{
     apply_instance_overrides_with,
     build_backend_and_request,
     build_backend_and_request_with,
+    resolve_cloud_init_for_run_with,
 };
 use cli_commands::{init_command, run_command};
 #[cfg(test)]
@@ -53,6 +54,9 @@ use mriya::{
 };
 
 mod cli_args;
+
+#[cfg(test)]
+mod cli_commands_tests;
 
 #[cfg(test)]
 mod main_request_tests;
@@ -109,6 +113,12 @@ pub(crate) enum CliError {
         /// Why the value was rejected.
         message: String,
     },
+    /// The configured run timeout was zero, malformed, or unrepresentable.
+    #[error("invalid run timeout: {0}")]
+    InvalidTimeout(String),
+    /// The run identity or signal supervisor could not be initialized.
+    #[error("run setup failed: {0}")]
+    RunSetup(String),
     /// The cloud-init flags were conflicting, empty, or named an unreadable file.
     #[error("invalid cloud-init configuration: {0}")]
     InvalidCloudInit(String),
@@ -157,7 +167,12 @@ fn main() {
 async fn async_main() -> i32 {
     let cli = Cli::parse();
     let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
-    if let Err(error) = signal_handlers::install_signal_handlers(&handle) {
+    // `mriya run` installs its own run-control signal supervisor before its
+    // first allocation request, so the legacy cancellation handler here would
+    // race it. `init` and `recover` keep the legacy handler.
+    if !matches!(&cli, Cli::Run(_))
+        && let Err(error) = signal_handlers::install_signal_handlers(&handle)
+    {
         writeln!(
             io::stderr(),
             "warning: signal handlers are unavailable, so Ctrl+C cannot clean up: {error}"
@@ -193,6 +208,12 @@ fn exit_code_for(err: &CliError) -> i32 {
 /// A cancellation whose cleanup also failed is a failure: the signal status
 /// would tell a script the interruption was handled when resources may remain.
 fn run_exit_code(error: &RunError<ScalewayBackendError>) -> i32 {
+    if let Some(reason) = error.stop_reason() {
+        return mriya::exit_status::stop_exit_status(reason);
+    }
+    if error.is_transport() {
+        return 255;
+    }
     match error {
         RunError::Cancelled(cancelled) if cancelled.cleanup.is_none() => {
             signal_exit_code(cancelled.signal)

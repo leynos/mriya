@@ -443,12 +443,15 @@ Unverified values, recorded rather than assumed:
 
 - Keep the system `ssh` client for MVP and stream stdout/stderr via a
   streaming command runner so local output mirrors the remote console.
-- Preserve remote exit codes verbatim in `mriya run`; when the local `ssh`
-  process ends without a status (for example, because a signal terminates it),
-  exit with code 1 and surface the missing status to the user. A remote command
-  killed by a signal is reported as 128 plus the signal number when the remote
-  shell forks (as it does with the default cache-routing preamble), and as 255
-  when the shell replaces itself with the command; both are returned unchanged.
+- Preserve verified remote exit codes verbatim in `mriya run`, including 255,
+  using the completion record described under
+  [Run lifetime and expiry sweep decision](#run-lifetime-and-expiry-sweep-decision-december-2026).
+  An SSH transport failure, disconnect, or missing or malformed completion
+  record is reported separately and exits 255 rather than being mistaken for a
+  workload status. A remote command killed by a signal reports whatever status
+  its remote shell or workload returned through that verified record (for
+  example, 143 for `SIGTERM` when the shell forks, or 255 when the shell
+  replaces itself with the command and exits through that path).
 - Load Scaleway and sync configuration via `ortho-config` defaults, config
   files, and environment variables without consuming unrelated CLI flags from
   `mriya run` itself.
@@ -527,6 +530,96 @@ sequenceDiagram
     O->>B: destroy(handle)
     Note over O,B: failed work detaches first, completed work does not
 ```
+
+### Run lifetime and expiry sweep decision (December 2026)
+
+A signal, a hung remote command, or a dead client can otherwise leave a server
+running and billing. The run lifetime is therefore bounded locally and backed
+by provider tags and an independent sweep.
+
+- **One finite work budget.** `mriya run` resolves a positive representable
+  budget from `--timeout-seconds`, `MRIYA_RUN_TIMEOUT_SECONDS`,
+  `[run].timeout_seconds`, or a 3,600-second default, in that order, before any
+  provider request. It covers allocation through workload completion. Teardown
+  has its own 120-second budget, and existing phase limits still apply when
+  shorter. A run stopped locally exits 124 for the timeout, 130 for `SIGINT`,
+  and 143 for `SIGTERM`. Verified remote exits keep their numeric statuses even
+  when they collide with these values, and transport failures exit 255;
+  infrastructure outcomes are labelled on stderr.
+- **Signal supervision without dropping futures.** A shared `RunControl`
+  carries the deadline, first stop reason, active local process group, and a
+  small resource inventory. The supervisor registers `SIGINT` and `SIGTERM`
+  before the first allocation. The first signal records the reason once, stops
+  admission to new work, and lets the run reach teardown; cleanup is not
+  enforced by dropping an enclosing lifecycle future or abandoning a blocking
+  worker. Cooperative phases check the control at boundaries and bound
+  in-flight provider requests by the remaining work budget, including each
+  readiness listing and page read. Cleanup uses a clone whose requests are not
+  cut by the exhausted work budget. A second signal makes one bounded attempt
+  to stop the active process group, prints the first stop status, run tag,
+  project, zone, and known residual resource identifiers through a bounded
+  diagnostic write, and exits with the first stop status. A first signal during
+  teardown leaves cleanup running and keeps the status; a second during
+  teardown may force exit.
+- **Cancellation-aware execution.** Controlled sync, readiness, mount,
+  cloud-init, and workload paths use a controlled process runner that places
+  each child in its own process group. A stop or deadline terminates the group,
+  including descendants holding inherited output pipes, before reaping the
+  leader, and drains output with a bounded grace. The create path records
+  identifiers as the provider reports them, bounds ambiguous creates by the
+  remaining budget, and reconciles a stopped create by exact run tag instead of
+  retrying the create.
+- **Verified workload completion and transport classification.** Only the
+  workload runs inside a POSIX `sh -c` child shell (`/bin/sh`) that writes one
+  per-invocation completion record after exit; Bash-only syntax is unsupported
+  unless the workload invokes Bash explicitly. Mriya requires SSH success plus
+  exactly one valid matching record; SSH status 255, a missing or malformed
+  record, or a truncated record is a typed transport failure, never a verified
+  workload status. A workload's own exit 255 stays verified through the record.
+  A local stop or timeout is classified before SSH output is interpreted. The
+  record is withheld from displayed stderr while workload output is preserved.
+  Raw SSH paths (readiness, cache mount, hooks, cloud-init probes) do not use
+  the protocol.
+- **SSH keepalive.** Direct SSH and rsync's `--rsh` share an option builder
+  that adds `ConnectTimeout=10`, `ServerAliveInterval=15`, and
+  `ServerAliveCountMax=3` while preserving argument encoding, identity,
+  host-key settings, and readiness retry semantics. A disconnect is therefore
+  detected by keepalive and reported separately from the workload status.
+- **Production identity and expiry tags.** Each production run generates a
+  UUID before create and puts the exact run tag (`mriya-run-<uuid>`) and
+  absolute expiry tag (`mriya-expires-<unix-seconds>`) on the server in the
+  create request, and on independently billable resources such as a root volume
+  as soon as ownership is established and before power-on, and on dynamic
+  public addresses. Where an implicit resource cannot carry tags atomically,
+  the sweep recovers ownership through its verified relationship to the tagged
+  server before deleting the server and records and tags the identifier where
+  supported. An attached cache, shared volume, or pre-existing address never
+  inherits the production expiry. `MRIYA_TEST_RUN_ID` and benchmark tags remain
+  independent selectors.
+- **Shared ownership-aware cleanup.** Managed runs and the production sweep use
+  the same cleanup routine: fresh state, power off if needed, confirm stopped,
+  identify owned residuals, confirm preserved cache detachment before deleting
+  the server, delete and verify absence of the server and independently
+  billable owned resources, and treat already-absent resources as success. A
+  failed detach leaves the server stopped, retains the cache, and reports
+  residual identifiers. Before server deletion, owned roots are tagged with the
+  installed production identity; a failed or expired tag write reports the root
+  residual and blocks server deletion so the volume stays recoverable. A failed
+  cleanup carries its partial report with the verified removals and warnings.
+  Cleanup diagnostics stay beside the primary interrupt, timeout, or transport
+  outcome.
+- **Independent production sweep.** `mriya-janitor --production` uses the
+  shared HTTP API cleanup routine, not `scw`, and lists only explicitly
+  configured projects and zones. It requires the exact production tag pair and
+  a valid expiry, re-reads candidates, and selects expired runs only after the
+  120-second cleanup grace. It never performs a project-wide delete or guesses
+  volume ownership. It runs either once or every configured interval on an
+  always-on runner independent of the CLI and target VM; repeated sweeps are
+  idempotent, and one failed run does not stop the others. Remaining resources,
+  missed windows, and failures are reported and alerted. The default `scw`
+  test-run mode and the stopped-create and pre-boot user-data pass-through stay
+  intact. Disappearance of a server or a guest shutdown is not treated as proof
+  that owned storage or address billing ended.
 
 ### Implementation status (25 December 2026)
 

@@ -53,6 +53,13 @@ pub(crate) struct RunCommand {
     /// Provide cloud-init user-data from a local file for this run.
     #[arg(long, value_name = "PATH", conflicts_with = "cloud_init")]
     pub(crate) cloud_init_file: Option<String>,
+    /// Maximum run time in seconds, from allocation through workload completion.
+    ///
+    /// Defaults to one hour and can also be set with
+    /// `MRIYA_RUN_TIMEOUT_SECONDS` or `[run].timeout_seconds` in the
+    /// configuration file.
+    #[arg(long, value_name = "SECONDS")]
+    pub(crate) timeout_seconds: Option<String>,
     /// Command to execute on the remote host (use -- to separate flags).
     #[arg(required = true, trailing_var_arg = true)]
     pub(crate) command: Vec<String>,
@@ -236,22 +243,25 @@ mod tests {
         assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
     }
 
-    /// An override before `--` applies to Mriya; the same spelling after `--`
+    /// A Mriya option before `--` applies locally; the same spelling after `--`
     /// stays in the remote command.
-    #[test]
-    fn run_applies_override_before_double_dash_only() {
-        let command = parse_run(&[
-            "mriya",
-            "run",
-            "--instance-type",
-            "LOCAL",
-            "--",
-            "--instance-type",
-            "REMOTE",
-        ]);
+    #[rstest]
+    #[case::instance_type("--instance-type", "LOCAL", "REMOTE")]
+    #[case::timeout("--timeout-seconds", "90", "3600")]
+    fn run_options_respect_the_double_dash_boundary(
+        #[case] flag: &str,
+        #[case] local: &str,
+        #[case] remote: &str,
+    ) {
+        let command = parse_run(&["mriya", "run", flag, local, "--", flag, remote]);
 
-        assert_eq!(command.instance_type.as_deref(), Some("LOCAL"));
-        assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
+        let parsed = match flag {
+            "--instance-type" => command.instance_type.as_deref(),
+            "--timeout-seconds" => command.timeout_seconds.as_deref(),
+            other => panic!("unexpected flag {other}"),
+        };
+        assert_eq!(parsed, Some(local));
+        assert_eq!(command.command, vec![flag, remote]);
     }
 
     /// `mriya init --force` parses, and an unknown flag is rejected.
