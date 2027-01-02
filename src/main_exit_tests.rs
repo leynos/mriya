@@ -127,6 +127,7 @@ fn teardown_failure_with_status(exit_code: Option<i32>) -> RunError<ScalewayBack
                 exit_code,
                 stdout: String::new(),
                 stderr: String::new(),
+                wrapper: mriya::sync::WrapperOutcome::WorkloadFinished,
             },
             pre_stdout: None,
             post_stdout: None,

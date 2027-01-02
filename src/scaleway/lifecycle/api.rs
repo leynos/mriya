@@ -388,5 +388,3 @@ mod tests {
         drop(server_stream);
     }
 }
-// weave: run 'weave explain src/scaleway/lifecycle/http.rs' for per-hunk detail, 'weave check' to
-// verify your resolution

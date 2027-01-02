@@ -6,9 +6,15 @@
 //! supplying both the configuration and the environment so no test reads or
 //! mutates the process environment.
 
-use mriya::{BootVolumeRequest, BootVolumeType};
+use mriya::{BootVolumeRequest, BootVolumeType, InstanceRequest, ScalewayConfig};
 
 use super::*;
+use crate::{
+    cli::Cli,
+    commands::{RequestSeams, build_backend_and_request_with},
+};
+
+mod provenance;
 
 /// The Scaleway secret key a request build needs; the value is never sent.
 const DUMMY_SECRET_KEY: &str = "dummy-secret";
@@ -37,6 +43,7 @@ fn default_config() -> ScalewayConfig {
         boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -50,9 +57,16 @@ fn request_from_args(config: &ScalewayConfig, args: &[&str]) -> InstanceRequest 
     let Cli::Run(command) = cli else {
         panic!("the arguments should select the run subcommand");
     };
-    let (_backend, request) =
-        build_backend_and_request_with(config, &command, &unset_environment())
-            .expect("the request should build");
+    let (_backend, request) = build_backend_and_request_with(
+        config,
+        &command.overrides,
+        &RequestSeams {
+            env: &unset_environment(),
+            clock: &FixedExpiryClock(1_700_000_000),
+            run_ids: &FixedRunIds("run-fixed"),
+        },
+    )
+    .expect("the request should build");
     request
 }
 
@@ -136,8 +150,12 @@ fn run_request_expands_a_tilde_cloud_init_file_through_the_injected_home() {
     };
     let (_backend, request) = build_backend_and_request_with(
         &default_config(),
-        &command,
-        &request_environment(Some(&home)),
+        &command.overrides,
+        &RequestSeams {
+            env: &request_environment(Some(&home)),
+            clock: &FixedExpiryClock(1_700_000_000),
+            run_ids: &FixedRunIds("run-fixed"),
+        },
     )
     .expect("the request should build");
 
@@ -231,6 +249,122 @@ fn run_request_leaves_unset_boot_volume_unset() {
 
     assert_eq!(request.boot_volume, BootVolumeRequest::default());
     assert!(request.boot_volume.is_unset());
+}
+
+#[test]
+fn run_parses_a_manifest_and_lifetime_override() {
+    let cli = Cli::try_parse_from([
+        "mriya",
+        "run",
+        "--manifest",
+        "run.json",
+        "--max-lifetime-minutes",
+        "30",
+        "--",
+        "echo",
+        "ok",
+    ])
+    .expect("the run arguments should parse");
+    let Cli::Run(command) = cli else {
+        panic!("the arguments should select the run subcommand");
+    };
+
+    assert_eq!(command.manifest.as_deref(), Some("run.json"));
+    assert_eq!(command.overrides.max_lifetime_minutes, Some(30));
+}
+
+#[test]
+fn a_lifetime_override_outside_the_range_is_rejected() {
+    let config = default_config();
+
+    assert!(crate::commands::max_lifetime_minutes(&config, Some(0)).is_err());
+    assert!(crate::commands::max_lifetime_minutes(&config, Some(1441)).is_err());
+    assert_eq!(
+        crate::commands::max_lifetime_minutes(&config, Some(60)).ok(),
+        Some(60)
+    );
+}
+
+#[test]
+fn expiry_sets_a_run_id_and_advances_by_the_requested_minutes() {
+    let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+    // Start from an unstamped request so a no-op implementation cannot pass.
+    request.run_id = None;
+    request.expires_at_unix_seconds = None;
+    let before = 1_700_000_000_u64;
+
+    crate::commands::apply_expiry_at(&mut request, 60, before, String::from("run-fixed"));
+
+    assert_eq!(
+        request.run_id.as_deref(),
+        Some("run-fixed"),
+        "the supplied run identifier must be stored verbatim"
+    );
+    assert_eq!(
+        request.expires_at_unix_seconds,
+        Some(before + 3_600),
+        "sixty minutes must add exactly 3,600 seconds"
+    );
+}
+
+/// A clock reporting a fixed Unix second.
+struct FixedExpiryClock(u64);
+
+impl mriya::provenance::Clock for FixedExpiryClock {
+    fn now_rfc3339(&self) -> String { String::from("2026-01-01T00:00:00Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, mriya::provenance::ClockError> { Ok(self.0) }
+}
+
+/// A run identifier source returning one fixed value.
+struct FixedRunIds(&'static str);
+
+impl mriya::provenance::RunIdSource for FixedRunIds {
+    fn next_run_id(&self) -> String { String::from(self.0) }
+}
+
+/// A clock that cannot be read.
+struct FailingExpiryClock;
+
+impl mriya::provenance::Clock for FailingExpiryClock {
+    fn now_rfc3339(&self) -> String { String::from("2026-01-01T00:00:00Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, mriya::provenance::ClockError> {
+        Err(mriya::provenance::ClockError::new("clock failure"))
+    }
+}
+
+#[test]
+fn expiry_reads_the_injected_clock_and_run_identifier() {
+    let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+    request.run_id = None;
+    request.expires_at_unix_seconds = None;
+
+    crate::commands::apply_expiry(
+        &mut request,
+        15,
+        &FixedExpiryClock(1_700_000_000),
+        String::from("run-injected"),
+    )
+    .expect("the fixed clock should be readable");
+
+    assert_eq!(request.run_id.as_deref(), Some("run-injected"));
+    assert_eq!(request.expires_at_unix_seconds, Some(1_700_000_900));
+}
+
+#[test]
+fn expiry_refuses_a_clock_failure_rather_than_leaving_the_run_unbounded() {
+    let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+
+    let err = crate::commands::apply_expiry(
+        &mut request,
+        15,
+        &FailingExpiryClock,
+        String::from("run-injected"),
+    )
+    .expect_err("a failing clock must be reported");
+
+    assert!(err.to_string().contains("clock"), "{err}");
 }
 
 #[test]

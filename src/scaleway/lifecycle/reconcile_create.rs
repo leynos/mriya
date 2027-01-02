@@ -61,6 +61,7 @@ pub(in crate::scaleway) async fn reconcile_created_server<R: ProviderReads, E: P
         id: server.id,
         zone: scope.zone.clone(),
         boot_volume: None,
+        provisioned: None,
     };
     let fetched = reads.get_instance(&handle).await.map_err(|error| {
         unknown_allocation(

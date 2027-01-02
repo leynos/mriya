@@ -1,4 +1,8 @@
 //! Init module behavioural test suite.
+//!
+//! This suite aggregates the `mriya init` behavioural tests under
+//! `tests/init/`. It collects the BDD scenarios, environment-format checks and
+//! shared fixtures for the init command and its config-store integration.
 
 mod bdd_steps;
 mod env_format;

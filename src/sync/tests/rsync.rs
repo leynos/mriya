@@ -6,7 +6,13 @@ use camino::Utf8Path;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::{super::*, fixtures::base_config};
+use super::{
+    super::{
+        transfer::{RsyncFilter, RsyncTransfer},
+        *,
+    },
+    fixtures::base_config,
+};
 use crate::test_support::ScriptedRunner;
 
 /// The options every sync passes before its operands.
@@ -15,7 +21,7 @@ const COMMON_OPTIONS: [&str; 5] = [
     "--delete",
     "--filter=:- .gitignore",
     "--exclude",
-    ".git/",
+    ".git",
 ];
 
 /// Builds the complete local argv the builder must produce.
@@ -84,6 +90,36 @@ fn build_rsync_args_local_pins_complete_argv(base_config: SyncConfig) {
         args,
         expected_local_args(&source, "/tmp/dst"),
         "the local argv must keep every option before the terminator"
+    );
+}
+
+#[rstest]
+fn build_rsync_args_exact_deletes_excluded_destination_metadata(base_config: SyncConfig) {
+    let syncer = syncer_without_identity(base_config);
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let transfer = RsyncTransfer::new(&source, &destination, RsyncFilter::Exact);
+
+    let args = syncer
+        .build_rsync_args_with_filter(&transfer, &mockable::DefaultEnv)
+        .expect("args should build");
+
+    assert_eq!(
+        args,
+        vec![
+            OsString::from("-az"),
+            OsString::from("--delete"),
+            OsString::from("--checksum"),
+            OsString::from("--delete-excluded"),
+            OsString::from("--exclude"),
+            OsString::from(".git"),
+            OsString::from("--"),
+            OsString::from(format!("{source}/")),
+            OsString::from("/tmp/dst"),
+        ],
+        "an exact transfer must remove excluded destination metadata and exclude .git files too"
     );
 }
 
@@ -225,4 +261,132 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
         path: Utf8PathBuf::from("/tmp/dst"),
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
+}
+
+/// A bounded transfer supplies its deadline to the runner.
+///
+/// The comparison's arm transfer uses this entry point so a transfer cannot
+/// outrun the declared lifetime; the recorded deadline is the proof that the
+/// bound reached the runner rather than being dropped on the way.
+#[rstest]
+fn a_bounded_transfer_supplies_its_deadline(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    syncer
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect("a zero-status transfer succeeds");
+
+    assert_eq!(syncer.runner().deadlines(), vec![deadline]);
+}
+
+/// A runner that leaves `supports_deadlines` at its default ignores bounds.
+///
+/// Implementing only `run` is the documented contract for a runner without
+/// deadline support, so the bounded transfer must refuse it before starting
+/// any command. Every invocation is counted so the refusal test can prove the
+/// runner was never reached.
+struct DefaultDeadlineRunner {
+    /// Number of commands this runner was asked to run.
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl DefaultDeadlineRunner {
+    /// Creates a runner with its own invocation counter.
+    fn new() -> Self {
+        Self {
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl CommandRunner for DefaultDeadlineRunner {
+    fn run(&self, _program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(CommandOutput {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+/// A bounded transfer refuses a runner whose bounded methods ignore the bound.
+#[rstest]
+fn a_bounded_transfer_refuses_a_runner_that_ignores_deadlines(base_config: SyncConfig) {
+    let runner = DefaultDeadlineRunner::new();
+    let calls = std::sync::Arc::clone(&runner.calls);
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    assert!(
+        !syncer.supports_deadlines(),
+        "the default runner reports no deadline support"
+    );
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    let err = syncer
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect_err("a runner that ignores deadlines must be refused");
+
+    assert!(
+        matches!(err, SyncError::DeadlineUnsupported { ref program } if program == "rsync"),
+        "the refusal must name the bounded program: {err:?}"
+    );
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the unsupported runner must not be invoked"
+    );
+}
+
+/// A bounded transfer stopped at its deadline is reported as such.
+#[rstest]
+fn a_bounded_transfer_stopped_at_its_deadline_reports_expiry(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    runner.push_error(SyncError::DeadlineExceeded {
+        program: String::from("rsync"),
+        stop_note: String::new(),
+    });
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    let err = syncer
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect_err("a deadline stop is an error");
+
+    assert!(
+        matches!(err, SyncError::DeadlineExceeded { .. }),
+        "the typed expiry must survive: {err:?}"
+    );
 }

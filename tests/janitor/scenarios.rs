@@ -1,4 +1,8 @@
 //! BDD scenarios for the janitor sweep.
+//!
+//! These scenarios bind the janitor feature file to the sweep step
+//! definitions under `tests/janitor/`. They exercise expiry selection, cleanup
+//! and dry-run reporting over scripted `scw` output.
 
 use rstest_bdd_macros::scenario;
 

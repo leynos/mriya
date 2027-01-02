@@ -37,6 +37,7 @@ pub(super) fn observed() -> ObservedRun {
             exit_code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
+            wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
         },
         pre_stdout: None,
         post_stdout: None,

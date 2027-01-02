@@ -4,6 +4,7 @@ use rstest::rstest;
 
 use super::super::{
     RemoteCommandOutput,
+    WrapperOutcome,
     remote_command::{release_cache_command, remote_status_detail},
 };
 
@@ -36,6 +37,7 @@ fn remote_status_detail_describes_every_outcome(
         exit_code,
         stdout: String::new(),
         stderr: stderr.to_owned(),
+        wrapper: WrapperOutcome::WorkloadFinished,
     };
     assert_eq!(remote_status_detail(&output), expected);
 }

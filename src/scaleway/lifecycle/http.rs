@@ -392,6 +392,7 @@ impl ScalewayBackend {
             id: instance_id.to_owned(),
             zone: zone.as_str().to_owned(),
             boot_volume: None,
+            provisioned: None,
         };
         self.send_instance_action(&handle, "poweron").await
     }

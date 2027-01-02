@@ -1,4 +1,8 @@
 //! Shared fixtures for init BDD scenarios.
+//!
+//! This module supplies the scripted init backend, request and environment
+//! fixtures shared by the init BDD steps. Keeping them here lets every
+//! scenario assert on consistent reported results and config-store writes.
 
 use mriya::{
     AccessReadiness,

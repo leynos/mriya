@@ -52,6 +52,13 @@ pub(in crate::scaleway) fn recovered_server(body: &[u8], id: &str) -> CreatedSer
             .unwrap_or_default()
             .to_owned(),
         allowed_actions: Vec::new(),
+        image: server
+            .get("image")
+            .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
+        commercial_type: server
+            .get("commercial_type")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         public_ip: addresses.single,
         public_ips: addresses.list,
         volumes: server
@@ -70,6 +77,8 @@ fn fallback_server(id: &str) -> CreatedServer {
         project: String::new(),
         state: String::new(),
         allowed_actions: Vec::new(),
+        image: None,
+        commercial_type: None,
         public_ip: None,
         public_ips: Vec::new(),
         volumes: None,

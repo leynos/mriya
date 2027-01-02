@@ -7,12 +7,18 @@ use std::{fmt::Display, time::Instant};
 
 use tokio::time::sleep;
 
-use super::{RunOrchestrator, StepFailure, error::RunError, support::check_cancelled};
+use super::{
+    RunOrchestrator,
+    RunStop,
+    StepFailure,
+    error::RunError,
+    support::{check_cancelled, check_gate},
+};
 use crate::{
     backend::{Backend, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
     cancel::Cancellation,
-    sync::{CommandRunner, SyncError},
+    sync::{BoundedRemoteCommand, CommandRunner, SyncError, WrapperOutcome},
 };
 
 impl<B, R> RunOrchestrator<B, R>
@@ -21,8 +27,12 @@ where
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Polls for cloud-init's `boot-finished` marker until it appears or the
-    /// timeout elapses.
+    /// Polls for cloud-init's `boot-finished` marker until it appears, the
+    /// timeout elapses, the run gate fires, or a signal arrives.
+    ///
+    /// For example, the marker `/var/lib/cloud/instance/boot-finished`
+    /// appearing ends the wait successfully, while the deadline passing reports
+    /// [`RunError::ProvisioningTimeout`].
     pub(super) async fn wait_for_cloud_init(
         &self,
         networking: &InstanceNetworking,
@@ -44,25 +54,30 @@ where
     }
 
     /// Polls for the completion marker until it appears, the deadline passes,
-    /// or a signal arrives.
+    /// the gate fires, or a signal arrives.
+    ///
+    /// The wait deadline and sleep use Tokio's clock, so a test on a paused
+    /// runtime can drive the timeout without waiting in real time.
     async fn poll_cloud_init(
         &self,
         networking: &InstanceNetworking,
         cancellation: &Cancellation,
     ) -> Result<(), StepFailure<B::Error>> {
-        let deadline = Instant::now() + self.cloud_init_wait_timeout;
+        let deadline = tokio::time::Instant::now() + self.cloud_init_wait_timeout;
+        let probe_deadline = Instant::now() + self.cloud_init_wait_timeout;
         let cloud_init_finished_marker = "/var/lib/cloud/instance/boot-finished";
         let command = format!("sudo test -f {cloud_init_finished_marker}");
 
-        while Instant::now() <= deadline {
+        loop {
+            check_gate(&self.gate, "during the cloud-init wait")?;
             check_cancelled(cancellation)?;
-            if self.probe_cloud_init(networking, &command, deadline)? {
+            if self.probe_cloud_init(networking, &command, probe_deadline)? {
                 return Ok(());
             }
 
-            let now = Instant::now();
-            if now > deadline {
-                break;
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(self.cloud_init_timeout_error());
             }
             // Never sleep past the deadline: a two-second interval with a
             // one-second budget must not extend the wait to two seconds.
@@ -73,8 +88,6 @@ where
                 }
             }
         }
-
-        Err(self.cloud_init_timeout_error())
     }
 }
 
@@ -105,18 +118,29 @@ where
     /// remaining duration means work spent before this call cannot extend the
     /// wait past when it was declared to end. A probe cut off at the bound has
     /// no exit code, so it is reported as the provisioning timeout rather than
-    /// as a provisioning failure.
+    /// as a provisioning failure. A wrapper stop or failure keeps its own
+    /// classification so the run is not reported as a provisioning failure.
     fn probe_cloud_init(
         &self,
         networking: &InstanceNetworking,
         command: &str,
         deadline: Instant,
     ) -> Result<bool, StepFailure<B::Error>> {
+        let call = BoundedRemoteCommand { command, deadline };
         match self
             .syncer
-            .run_remote_raw_until(networking, command, deadline)
+            .run_remote_raw_until_with_env(networking, &call, self.env.as_ref())
         {
-            Ok(output) => Ok(matches!(output.exit_code, Some(0))),
+            Ok(output) => match output.wrapper {
+                WrapperOutcome::WorkloadFinished => Ok(matches!(output.exit_code, Some(0))),
+                WrapperOutcome::DeadlineExceeded => Err(StepFailure::Error(
+                    RunStop::Expired
+                        .into_error(RunStop::Expired.message("during the cloud-init wait")),
+                )),
+                WrapperOutcome::WrapperFailed => Err(StepFailure::Error(RunError::WrapperFailed {
+                    message: String::from(super::error::WRAPPER_FAILED_REASON),
+                })),
+            },
             Err(SyncError::DeadlineExceeded { .. }) => Err(self.cloud_init_timeout_error()),
             Err(error) => Err(StepFailure::Error(RunError::Provisioning {
                 message: error.to_string(),

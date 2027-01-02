@@ -31,6 +31,7 @@ fn a_signal_during_cleanup_keeps_the_step_failure(run_context_result: RunContext
             source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
+            staged: false,
         }))
         .expect_err("the sync failure must fail the run");
 

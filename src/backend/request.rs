@@ -44,6 +44,21 @@ pub struct InstanceRequest {
     /// cloud-init can provision packages and other system configuration before
     /// the remote command begins.
     pub cloud_init_user_data: Option<String>,
+    /// Identifier reported in the run manifest and applied as a provider tag.
+    ///
+    /// The tag lets an operator find an instance that outlived the local
+    /// process, so the identifier is generated before provisioning rather than
+    /// after a handle exists.
+    pub run_id: Option<String>,
+    /// Unix timestamp at which this process stops the run.
+    ///
+    /// This is the local deadline recorded unchanged in the manifest and
+    /// enforced by the command gate. The provider's `mriya-expires-<seconds>`
+    /// tag is derived from it with a fixed ten-minute (600 second) grace
+    /// period added by the backend, so a sweep becomes eligible ten minutes
+    /// after the local deadline; the tag lets the sweep act without the local
+    /// manifest or process.
+    pub expires_at_unix_seconds: Option<u64>,
 }
 
 impl InstanceRequest {
@@ -62,8 +77,8 @@ impl InstanceRequest {
     /// # Errors
     ///
     /// Returns [`BackendError::Validation`] when any required string field is
-    /// empty, when the boot size is zero, or when the cloud-init payload is
-    /// not valid user-data.
+    /// empty or the cloud-init payload is not valid user-data, and
+    /// [`BackendError::InvalidValue`] when a supplied expiry is zero.
     pub fn validate(&self) -> Result<(), BackendError> {
         let required = [
             ("image_label", self.image_label.as_str()),
@@ -84,8 +99,9 @@ impl InstanceRequest {
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError::Validation`] when a supplied boot size is zero,
-    /// or when a supplied cloud-init payload is not valid user-data.
+    /// Returns [`BackendError::Validation`] when a supplied boot size is zero
+    /// or the cloud-init payload is not valid user-data, and
+    /// [`BackendError::InvalidValue`] when a supplied expiry is zero.
     fn validate_optional_fields(&self) -> Result<(), BackendError> {
         self.boot_volume
             .validate()
@@ -97,7 +113,31 @@ impl InstanceRequest {
                 "cloud_init_user_data",
             )));
         }
+        if self
+            .run_id
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(BackendError::Validation(String::from("run_id")));
+        }
+        if self.expires_at_unix_seconds == Some(0) {
+            // `None` is valid: not every request declares a lifetime. A
+            // supplied zero is a value failure, not a missing field.
+            return Err(BackendError::InvalidValue(String::from(
+                "expires_at_unix_seconds must be non-zero when supplied",
+            )));
+        }
         Ok(())
+    }
+
+    /// Returns the run identifier with surrounding whitespace removed.
+    ///
+    /// The provider's `mriya-run-<id>` tag trims the identifier, so every
+    /// consumer that records it must apply the same rule or the manifest and
+    /// the tag can disagree.
+    #[must_use]
+    pub fn canonical_run_id(&self) -> Option<String> {
+        self.run_id.as_deref().map(str::trim).map(str::to_owned)
     }
 }
 
@@ -124,6 +164,10 @@ pub struct InstanceRequestBuilder {
     boot_volume: BootVolumeRequest,
     /// Optional cloud-init payload; kept verbatim, with no trimming.
     cloud_init_user_data: Option<String>,
+    /// Optional run identifier; trimmed on build.
+    run_id: Option<String>,
+    /// Optional local deadline; the backend derives the sweep tag from it.
+    expires_at_unix_seconds: Option<u64>,
 }
 
 impl InstanceRequestBuilder {
@@ -199,6 +243,24 @@ impl InstanceRequestBuilder {
         self
     }
 
+    /// Sets the optional run identifier recorded in the manifest and tag.
+    #[must_use]
+    pub fn run_id(mut self, value: Option<String>) -> Self {
+        self.run_id = value;
+        self
+    }
+
+    /// Sets the Unix timestamp at which the local run stops.
+    ///
+    /// The backend adds its fixed ten-minute (600 second) grace period when it
+    /// writes the provider's expiry tag, so the sweep does not race the
+    /// process's own teardown.
+    #[must_use]
+    pub const fn expires_at_unix_seconds(mut self, value: Option<u64>) -> Self {
+        self.expires_at_unix_seconds = value;
+        self
+    }
+
     /// Builds and validates the [`InstanceRequest`], trimming string inputs.
     ///
     /// # Errors
@@ -215,8 +277,84 @@ impl InstanceRequestBuilder {
             volume_id: self.volume_id.map(|value| value.trim().to_owned()),
             boot_volume: self.boot_volume,
             cloud_init_user_data: self.cloud_init_user_data,
+            run_id: self.run_id.map(|value| value.trim().to_owned()),
+            expires_at_unix_seconds: self.expires_at_unix_seconds,
         };
         request.validate()?;
         Ok(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Request validation and run-identifier normalization.
+
+    use super::InstanceRequestBuilder;
+    use crate::backend::BackendError;
+
+    /// A builder with every required field populated.
+    fn builder() -> InstanceRequestBuilder {
+        InstanceRequestBuilder::new()
+            .image_label("ubuntu")
+            .instance_type("DEV1-S")
+            .zone("fr-par-1")
+            .project_id("project")
+            .architecture("x86_64")
+    }
+
+    #[test]
+    fn a_blank_run_id_is_rejected() {
+        let result = builder().run_id(Some(String::from("   "))).build();
+
+        assert!(
+            matches!(&result, Err(BackendError::Validation(field)) if field.as_str() == "run_id"),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_padded_run_id_is_trimmed_on_build_and_canonicalized() {
+        let request = builder()
+            .run_id(Some(String::from("  run-7  ")))
+            .build()
+            .expect("the request should validate");
+
+        assert_eq!(request.run_id.as_deref(), Some("run-7"));
+        assert_eq!(request.canonical_run_id().as_deref(), Some("run-7"));
+    }
+
+    #[test]
+    fn an_absent_run_id_is_allowed() {
+        let request = builder().build().expect("the request should validate");
+
+        assert_eq!(request.run_id, None);
+        assert_eq!(request.canonical_run_id(), None);
+    }
+
+    #[test]
+    fn a_zero_expiry_is_rejected_as_an_invalid_value() {
+        let result = builder().expires_at_unix_seconds(Some(0)).build();
+
+        assert!(
+            matches!(&result, Err(BackendError::InvalidValue(field)) if field.contains("expires_at_unix_seconds")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn an_absent_expiry_is_allowed() {
+        let request = builder().build().expect("the request should validate");
+
+        assert_eq!(request.expires_at_unix_seconds, None);
+    }
+
+    #[test]
+    fn a_non_zero_expiry_is_accepted() {
+        let request = builder()
+            .expires_at_unix_seconds(Some(1_700_000_000))
+            .build()
+            .expect("the request should validate");
+
+        assert_eq!(request.expires_at_unix_seconds, Some(1_700_000_000));
     }
 }

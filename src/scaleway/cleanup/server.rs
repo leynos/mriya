@@ -166,6 +166,7 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
         id: server.id.clone(),
         zone: zone.clone(),
         boot_volume: None,
+        provisioned: None,
     };
 
     if !power_off_before_teardown(provider, server, &zone, acc).await {

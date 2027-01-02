@@ -46,11 +46,23 @@ fn run_with_reporter(
         RunOrchestrator::new(backend.clone(), syncer)
             .with_reporter(Arc::new(reporter.clone()) as Arc<dyn ProvisioningReporter>);
 
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     let runtime = tokio::runtime::Runtime::new().expect("runtime should start");
     runtime
         .block_on(async {
             orchestrator
-                .execute(request, &context.source, "echo ok")
+                .execute_inputs(&mriya::RunInputs {
+                    request,
+                    ledger: &ledger,
+                    source: (&context.source).into(),
+                    remote_command: "echo ok",
+                    cancellation: &cancellation,
+                    staged: false,
+                })
                 .await
         })
         .expect("the run should succeed");

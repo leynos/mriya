@@ -56,6 +56,7 @@ fn injected_config() -> mriya::ScalewayConfig {
         boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 

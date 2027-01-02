@@ -87,6 +87,9 @@ fn a_failed_deadline_stop_keeps_the_leader_registered_after_the_runner_returns()
             args: &["30".into()],
             deadline: Some(Instant::now() + Duration::from_millis(50)),
             scope: None,
+            forward: true,
+            removed_env: &[],
+            isolate_process_group: true,
         },
         &|id| {
             observed_id.set(Some(id));

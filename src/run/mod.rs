@@ -9,32 +9,71 @@
 //! than from a single instance handle. Remote exit codes are preserved so
 //! callers observe the same status locally.
 
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{
+    fmt::Display,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use mockable::{DefaultEnv, Env};
+use mockable::Env;
 
+mod builder;
+#[cfg(test)]
+#[path = "builder_tests.rs"]
+mod builder_tests;
 mod cancel_error;
 mod cloud_init_wait;
+mod compare;
+mod compare_finish;
+mod compare_invocation;
+mod compare_prepare;
+mod compare_support;
+mod compare_teardown;
+mod deadline;
+mod destination;
 mod error;
+mod execution;
 mod finish;
 mod flow;
+mod gate;
+pub mod host;
 mod mount;
 mod observation;
 mod phases;
+#[cfg(test)]
+#[path = "phases_tests.rs"]
+mod phases_tests;
+pub mod record;
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod record_tests;
+mod schedule;
 mod support;
+mod teardown_note;
 
 pub use cancel_error::RunCancellation;
+pub use compare::{PairedArm, PairedOutcome, PairedRequest};
+pub use deadline::{
+    DEFAULT_COMMAND_LIFETIME,
+    RequestDeadlineError,
+    default_command_deadline,
+    request_deadline,
+};
 pub use error::{RunCleanupFailure, RunError, RunOutcome, RunWarning};
+pub use gate::{MonotonicClock, RunGate, RunStop, SYSTEM_MONOTONIC_CLOCK, SystemMonotonicClock};
+pub use host::{HOST_PROBE_COMMAND, HostProbe, HostProbeError, parse_host_probe, probe_host};
+pub use record::RunRecorder;
+pub use schedule::{PairedArmSchedule, ScheduledInvocation};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    bench::observe::{NoopObserver, RunObserver},
+    bench::observe::RunObserver,
     cancel::Cancellation,
     cleanup::{CleanupFailure, CleanupReport},
     ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer, WorkspaceSource},
+    sync::{CommandRunner, RemoteCommandOutput, Syncer, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -42,6 +81,23 @@ use crate::{
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Whether a caller already resolved the request expiry for a comparison.
+///
+/// The three states are distinct: an orchestrator built without a supplied
+/// expiry must resolve it from its own clock, whereas a caller that resolved
+/// the expiry as absent must not resolve it again when the wall-clock second
+/// changes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum SuppliedRequestDeadline {
+    /// Resolve the request expiry from the orchestrator's clock.
+    #[default]
+    Unresolved,
+    /// The request declares no expiry.
+    ResolvedNone,
+    /// The request expires at this instant.
+    Resolved(Instant),
+}
 
 /// Why the step sequence stopped short of a completed remote command.
 pub(super) enum StepFailure<BackendError>
@@ -99,6 +155,12 @@ pub struct RunInputs<'a> {
     pub remote_command: &'a str,
     /// Cancellation view shared with the signal listener.
     pub cancellation: &'a Cancellation,
+    /// Whether `source` is a staged tree whose exact contents are transferred.
+    ///
+    /// A staged tree is synced exactly after the destination is checked
+    /// against the cache mount; an unstaged working tree keeps the
+    /// `.gitignore` filter.
+    pub staged: bool,
 }
 
 /// The result of a run that also ran the optional benchmark probes.
@@ -130,12 +192,12 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     access_readiness: AccessReadiness,
     /// Environment used for identity expansion.
     ///
-    /// Production constructors install [`DefaultEnv`]; a caller can inject a
-    /// fixed environment with [`Self::with_env`].
-    env: Box<dyn Env>,
+    /// Production constructors install `DefaultEnv`; a caller can inject a
+    /// fixed environment with [`RunOrchestrator::with_env`].
+    env: Arc<dyn Env>,
     /// Receives the phase timings of each run.
     ///
-    /// Defaults to [`NoopObserver`], so a caller that does not ask for
+    /// Defaults to [`crate::bench::observe::NoopObserver`], so a caller that does not ask for
     /// observation gets the same behaviour, the same return values, and the
     /// same phase order as before this field existed.
     observer: Box<dyn RunObserver>,
@@ -152,23 +214,19 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
-}
-
-impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
-where
-    B: std::fmt::Debug,
-    R: CommandRunner + std::fmt::Debug,
-{
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RunOrchestrator")
-            .field("backend", &self.backend)
-            .field("syncer", &self.syncer)
-            .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
-            .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
-            .field("access_readiness", &self.access_readiness)
-            .finish_non_exhaustive()
-    }
+    /// The declared lifetime and cancellation state for this run.
+    ///
+    /// The default gate never stops, so a benchmark or test orchestrator that
+    /// does not declare a lifetime keeps its previous behaviour.
+    gate: RunGate,
+    /// Wall-clock source for every timestamp the run records.
+    ///
+    /// Production uses the system clock; a test can supply a fixed source so
+    /// it asserts the value a manifest carries rather than only its presence.
+    clock: Arc<dyn crate::provenance::Clock>,
+    /// Request expiry resolved once for a comparison, when the caller has
+    /// already resolved it.
+    resolved_request_deadline: SuppliedRequestDeadline,
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -177,22 +235,20 @@ where
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Creates a new orchestrator.
+    /// Installs the declared lifetime and cancellation state for this run.
+    ///
+    /// For example, a gate whose deadline is ten minutes away stops the run
+    /// before the next lifecycle step once that deadline passes, and a gate
+    /// whose cancellation flag is set stops it at the same point.
     #[must_use]
-    pub fn new(backend: B, syncer: Syncer<R>) -> Self {
-        Self {
-            backend,
-            syncer,
-            cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
-            cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
-            access_readiness: AccessReadiness::default(),
-            env: Box::new(DefaultEnv),
-            observer: Box::new(NoopObserver),
-            pre_workload_command: None,
-            post_workload_command: None,
-            reporter: None,
-        }
+    pub fn with_gate(mut self, gate: RunGate) -> Self {
+        self.gate = gate;
+        self
     }
+
+    /// Returns the gate this orchestrator consults.
+    #[must_use]
+    pub const fn gate(&self) -> &RunGate { &self.gate }
 
     /// Sets a remote command to run immediately before the workload.
     ///
@@ -275,34 +331,23 @@ where
         self
     }
 
-    /// Overrides how long the workflow waits for authentication.
+    /// Returns the cancellation view a scratch run should use.
     ///
-    /// The default budget is 300 seconds, matching the Scaleway backend's TCP
-    /// readiness settings; the sync adapter supplies the probe interval. A
-    /// shorter budget is primarily useful in tests that need the gate to give
-    /// up quickly.
-    #[must_use]
-    pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
-        self.access_readiness = readiness;
-        self
-    }
-
-    /// Injects the environment used for `~/` identity expansion.
-    ///
-    /// Production constructors use [`DefaultEnv`]; tests and embedding callers
-    /// can install a fixed environment so no process-wide `HOME` is read.
-    #[must_use]
-    pub fn with_env(mut self, env: impl Env + 'static) -> Self {
-        self.env = Box::new(env);
-        self
+    /// A scratch run shares the gate's cancellation view when listeners were
+    /// installed, so a signal still stops a run that holds no durable ledger.
+    pub(super) fn scratch_cancellation(&self) -> Cancellation {
+        self.gate
+            .cancellation()
+            .cloned()
+            .unwrap_or_else(Cancellation::never)
     }
 
     /// Runs an optional hook command.
     ///
     /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. A hook that exits non-zero has not done
-    /// its job: its output may be a partial probe or no probe at all, and a
-    /// benchmark must not record a measurement the hook did not make.
+    /// command and no extra round trip. The wrapper's own outcome is checked
+    /// before the exit status, because its sentinel is not a status the hook
+    /// reported.
     fn run_hook(
         &self,
         networking: &InstanceNetworking,
@@ -315,26 +360,11 @@ where
             .syncer
             .run_remote_raw_with_env(networking, command, self.env.as_ref())
         {
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
             Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                Err(StepFailure::Error(RunError::Remote {
-                    message: err.to_string(),
-                    source: err,
-                }))
+                support::classify_hook_output(output, self.syncer.config().ssh_bin.as_str())
+                    .map_err(StepFailure::Error)
             }
-            Err(err) => Err(StepFailure::Error(RunError::Remote {
-                message: err.to_string(),
-                source: err,
-            })),
+            Err(err) => support::classify_hook_failure(err).map_err(StepFailure::Error),
         }
     }
 

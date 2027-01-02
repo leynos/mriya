@@ -88,6 +88,7 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
             source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
+            staged: false,
         }))
         .expect_err("a killed sync does not complete the run");
 
@@ -176,6 +177,7 @@ fn execute_owned_returns_the_remote_output_and_cleans_up(run_context_result: Run
             source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
+            staged: false,
         }))
         .expect("the run succeeds");
 
@@ -315,6 +317,7 @@ fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
             source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
+            staged: false,
         }))
         .expect("the run succeeds");
 
@@ -360,6 +363,7 @@ fn execute_owned_removes_the_journal_after_a_settled_run(run_context_result: Run
             source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
+            staged: false,
         }))
         .expect("the run succeeds");
 
@@ -367,34 +371,4 @@ fn execute_owned_removes_the_journal_after_a_settled_run(run_context_result: Run
         !journal.exists(),
         "verified cleanup must remove the recovery journal: {journal}"
     );
-}
-
-#[rstest]
-fn teardown_observed_reports_a_cleanup_failure(run_context_result: RunContextResult) {
-    let context = run_context_result.expect("the fixture should build");
-    context.runner.push_success();
-    context.runner.push_exit_code(0);
-    let orchestrator = orchestrator(&context).expect("the orchestrator should build");
-    let runtime = Runtime::new().expect("the async runtime should start");
-    let (handle, phases_ledger, _observed) = runtime
-        .block_on(orchestrator.execute_phases(&context.request, &context.source, "echo ok"))
-        .expect("the phases complete");
-
-    context.backend.fail_on_detach();
-    let error = runtime
-        .block_on(orchestrator.teardown_observed(handle, &phases_ledger))
-        .expect_err("an unverifiable cleanup is an error");
-
-    let RunError::Teardown {
-        completed, source, ..
-    } = &error
-    else {
-        panic!("expected a teardown failure, got {error:?}");
-    };
-    assert!(
-        completed.is_none(),
-        "the split lifecycle has no completed workload"
-    );
-    let rendered = source.to_string();
-    assert!(rendered.contains("cache detach failed"), "{rendered}");
 }

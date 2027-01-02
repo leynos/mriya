@@ -12,6 +12,7 @@ mod image_storage_details;
 mod inventory;
 mod lifecycle;
 mod ports;
+mod tags;
 mod types;
 mod unreadable_create;
 mod volume;
@@ -24,7 +25,7 @@ use backend_impl::{PROVIDER_NAME, may_have_created};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     config::ScalewayConfig,
-    janitor::{TEST_RUN_ID_ENV, TEST_RUN_TAG_PREFIX},
+    janitor::TEST_RUN_ID_ENV,
 };
 
 /// Port assumed for SSH readiness probes and the returned networking details.
@@ -99,7 +100,7 @@ impl ScalewayBackend {
     /// fails validation.
     pub fn new_with_env(
         config: ScalewayConfig,
-        env: &impl mockable::Env,
+        env: &(impl mockable::Env + ?Sized),
     ) -> Result<Self, ScalewayBackendError> {
         Self::new_with_test_run_id(config, env.string(TEST_RUN_ID_ENV))
     }
@@ -219,7 +220,7 @@ impl ScalewayBackend {
     /// fails.
     pub fn default_request_with_env(
         &self,
-        env: &impl mockable::Env,
+        env: &(impl mockable::Env + ?Sized),
     ) -> Result<InstanceRequest, ScalewayBackendError> {
         self.config
             .as_request_with_env(env)
@@ -259,91 +260,6 @@ impl ScalewayBackend {
         }
 
         Ok(())
-    }
-
-    /// Builds the `mriya`/`kind` base plus the optional correlation tags.
-    ///
-    /// A trimmed, non-blank test-run tag is appended first, followed by a
-    /// trimmed, non-blank allocation tag. The allocation tag rides on every
-    /// resource the run creates so an interrupted create can be reconciled by
-    /// tag.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A blank identifier adds nothing; a real one is appended after a trim.
-    /// assert_eq!(
-    ///     ScalewayBackend::build_tags("ephemeral", None, None),
-    ///     ["mriya", "ephemeral"]
-    /// );
-    /// assert_eq!(
-    ///     ScalewayBackend::build_tags("ephemeral", Some(" abc "), Some(" mriya-alloc-1 ")),
-    ///     ["mriya", "ephemeral", "mriya-test-run-abc", "mriya-alloc-1"]
-    /// );
-    /// ```
-    fn build_tags(
-        kind: &str,
-        test_run_id: Option<&str>,
-        allocation_tag: Option<&str>,
-    ) -> Vec<String> {
-        let mut tags = vec![String::from("mriya"), kind.to_owned()];
-        Self::push_trimmed_tag(&mut tags, test_run_id, TEST_RUN_TAG_PREFIX);
-        // The allocation tag is the durable correlation an interrupted create
-        // is reconciled by, so it must travel on every resource the run makes.
-        Self::push_trimmed_tag(&mut tags, allocation_tag, "");
-        tags
-    }
-
-    /// Appends `value`, trimmed, to `tags` with `prefix`, when non-blank.
-    fn push_trimmed_tag(tags: &mut Vec<String>, value: Option<&str>, prefix: &str) {
-        if let Some(trimmed) = value
-            .map(str::trim)
-            .filter(|candidate| !candidate.is_empty())
-        {
-            tags.push(format!("{prefix}{trimmed}"));
-        }
-    }
-
-    /// Tags applied to created instances: `mriya`, `ephemeral`, the optional
-    /// test-run tag, and then the allocation tag.
-    ///
-    /// The allocation tag follows the optional test-run tag, matching
-    /// [`ScalewayBackend::build_tags`].
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(Some("run-1"), Some("mriya-alloc-1")),
-    ///     ["mriya", "ephemeral", "mriya-test-run-run-1", "mriya-alloc-1"]
-    /// );
-    /// ```
-    pub(in crate::scaleway) fn instance_tags(
-        test_run_id: Option<&str>,
-        allocation_tag: Option<&str>,
-    ) -> Vec<String> {
-        Self::build_tags("ephemeral", test_run_id, allocation_tag)
-    }
-
-    /// Tags applied to created cache volumes: `mriya`, `cache`, the optional
-    /// test-run tag, and then the allocation tag.
-    ///
-    /// The allocation tag follows the optional test-run tag, matching
-    /// [`ScalewayBackend::build_tags`].
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// assert_eq!(
-    ///     ScalewayBackend::volume_tags(Some("run-1"), Some("mriya-alloc-1")),
-    ///     ["mriya", "cache", "mriya-test-run-run-1", "mriya-alloc-1"]
-    /// );
-    /// ```
-    pub(in crate::scaleway) fn volume_tags(
-        test_run_id: Option<&str>,
-        allocation_tag: Option<&str>,
-    ) -> Vec<String> {
-        Self::build_tags("cache", test_run_id, allocation_tag)
     }
 
     /// Creates a stopped instance and reports the outcome to the sink.

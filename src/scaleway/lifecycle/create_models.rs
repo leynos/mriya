@@ -56,6 +56,13 @@ pub(in crate::scaleway) struct CreatedServer {
     /// Actions the provider currently permits.
     #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) allowed_actions: Vec<String>,
+    /// Image the provider reports for the instance, when it echoes one.
+    #[serde(default)]
+    pub(in crate::scaleway) image: Option<CreatedImage>,
+    /// Commercial type the provider reports for the instance, when it echoes
+    /// one.
+    #[serde(default)]
+    pub(in crate::scaleway) commercial_type: Option<String>,
     /// Legacy single public IPv4 address, if one was reported.
     #[serde(default)]
     pub(in crate::scaleway) public_ip: Option<CreatedPublicIp>,
@@ -91,6 +98,16 @@ pub(in crate::scaleway) struct CreatedServer {
     /// server until every one is resolved.
     #[serde(skip)]
     pub(in crate::scaleway) unaccounted_addresses: Vec<UnaccountedPublicAddress>,
+}
+
+/// The image object the provider echoes on a created server.
+#[derive(Debug, Deserialize)]
+pub(in crate::scaleway) struct CreatedImage {
+    /// Provider image identifier.
+    pub(in crate::scaleway) id: String,
+    /// Human-readable image name, when the provider sends one.
+    #[serde(default)]
+    pub(in crate::scaleway) name: Option<String>,
 }
 
 /// The public address object the provider nests under `public_ip`.

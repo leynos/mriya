@@ -1,7 +1,5 @@
-//! Test doubles for the run orchestrator.
-//!
-//! Provides a scripted backend that records teardown attempts and allows
-//! controlled failure of the destroy phase to exercise teardown handling.
+//! Test doubles for the run orchestrator: a scripted backend that records
+//! teardown attempts and allows controlled destroy failures.
 
 use std::{
     net::{IpAddr, Ipv4Addr},
@@ -78,6 +76,8 @@ impl Failures {
 struct State {
     failures: Failures,
     wait_delay: Option<Duration>,
+    wait_calls: u32,
+    wait_entry_at: Option<std::time::Instant>,
     preflight_calls: u32,
     destroy_calls: u32,
     /// Destroys that returned success, as opposed to merely being attempted.
@@ -86,6 +86,8 @@ struct State {
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     record_boot_volume: bool,
+    /// Cancellation handle fired when the readiness wait succeeds.
+    cancel_on_ready: Option<CancelHandle>,
     /// Cancellation handle fired when cleanup starts, modelling a signal
     /// arriving after work failed but during teardown.
     cleanup_signal: Option<CancelHandle>,
@@ -115,7 +117,31 @@ impl ScriptedBackend {
     /// carries a populated record rather than only its absence.
     pub fn record_boot_volume(&self) { self.lock().record_boot_volume = true; }
 
+    /// Interrupts the run through `handle` when the readiness wait succeeds.
+    pub fn cancel_on_ready(&self, handle: CancelHandle) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancel_on_ready = Some(handle);
+    }
+
     pub fn preflight_calls(&self) -> u32 { self.lock().preflight_calls }
+
+    /// Returns when the backend readiness wait was last entered.
+    pub fn wait_entry_at(&self) -> Option<std::time::Instant> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_entry_at
+    }
+
+    /// Returns how many times the backend readiness wait was entered.
+    pub fn wait_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_calls
+    }
 
     /// Makes the scripted backend fail a cache detach.
     pub fn fail_on_detach(&self) { self.lock().failures.set(FailureMode::Detach); }
@@ -208,6 +234,7 @@ impl Backend for ScriptedBackend {
                         size_bytes: plan.size_bytes,
                     },
                 }),
+                provisioned: None,
             };
             ledger
                 .record(
@@ -225,10 +252,12 @@ impl Backend for ScriptedBackend {
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
         Box::pin(async move {
             let (delay, should_fail) = {
-                let state = self
+                let mut state = self
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.wait_calls += 1;
+                state.wait_entry_at = Some(std::time::Instant::now());
                 (state.wait_delay, state.failures.contains(FailureMode::Wait))
             };
             if let Some(pause) = delay {
@@ -236,6 +265,15 @@ impl Backend for ScriptedBackend {
             }
             if should_fail {
                 return Err(ScriptedBackendError::Wait);
+            }
+            let cancellation = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cancel_on_ready
+                .clone();
+            if let Some(handle) = cancellation {
+                handle.cancel(Signal::Interrupt);
             }
             Ok(InstanceNetworking {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -359,3 +397,4 @@ impl VolumeBackend for ScriptedBackend {
         Box::pin(async { Err(ScriptedBackendError::VolumeUnsupported) })
     }
 }
+// your resolution

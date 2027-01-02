@@ -11,7 +11,7 @@ use super::{
     backend_impl::{PROVIDER_NAME, settle_create},
 };
 use crate::{
-    backend::{InstanceHandle, InstanceRequest},
+    backend::{InstanceHandle, InstanceRequest, ProvisionedDetails},
     ownership::{ResourceKind, ResourceLedger},
     scaleway::lifecycle::{
         CreatedInstance,
@@ -138,6 +138,12 @@ impl ScalewayBackend {
             id: server.id.clone(),
             zone: request.zone.clone(),
             boot_volume: None,
+            provisioned: Some(ProvisionedDetails {
+                submitted_image_id: Some(resolved.image_id.clone()),
+                provider_image_id: server.image.as_ref().map(|image| image.id.clone()),
+                provider_image_name: server.image.as_ref().and_then(|image| image.name.clone()),
+                reported_commercial_type: server.commercial_type.clone(),
+            }),
         };
 
         if let Some(user_data) = request.cloud_init_user_data.as_deref() {

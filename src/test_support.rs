@@ -194,6 +194,21 @@ impl crate::sync::CommandRunner for ScriptedRunner {
         self.deadlines.borrow_mut().push(deadline);
         self.respond(program, args)
     }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+        deadline: Instant,
+    ) -> Result<crate::sync::CommandOutput, crate::sync::SyncError> {
+        // A quiet bounded call is the same as a forwarded one for the scripted
+        // runner, which never forwards; recording the deadline lets a test
+        // observe that a bounded transfer really supplied its bound.
+        self.deadlines.borrow_mut().push(deadline);
+        self.respond(program, args)
+    }
+
+    fn supports_deadlines(&self) -> bool { true }
 }
 
 /// Renders `(id, zone, tags)` triples as comma-separated JSON objects.
@@ -221,6 +236,29 @@ fn json_tagged_resources(items: &[(&str, &str, &[&str])]) -> String {
 #[must_use]
 pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
     let items = json_tagged_resources(servers);
+    format!(
+        "{{\"servers\":[{items}],\"total_count\":{}}}",
+        servers.len()
+    )
+}
+
+/// Produces a server-list payload whose entries may carry a lifecycle state.
+#[must_use]
+pub fn json_servers_with_state(servers: &[(&str, &str, &[&str], Option<&str>)]) -> String {
+    let items = servers
+        .iter()
+        .map(|(id, zone, tags, state)| {
+            let tags_json = tags
+                .iter()
+                .map(|tag| format!("\"{tag}\""))
+                .collect::<Vec<_>>()
+                .join(",");
+            let state_json =
+                state.map_or_else(String::new, |value| format!(",\"state\":\"{value}\""));
+            format!("{{\"id\":\"{id}\",\"zone\":\"{zone}\"{state_json},\"tags\":[{tags_json}]}}")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
         "{{\"servers\":[{items}],\"total_count\":{}}}",
         servers.len()

@@ -46,7 +46,7 @@ impl JournalStore {
     ///
     /// Returns [`JournalError::NoStateDir`] when none of the three variables
     /// yields a non-blank directory.
-    pub fn from_env(env: &impl mockable::Env) -> Result<Self, JournalError> {
+    pub fn from_env(env: &(impl mockable::Env + ?Sized)) -> Result<Self, JournalError> {
         let base = if let Some(base) = first_non_blank(env, &[STATE_DIR_ENV, XDG_STATE_HOME_ENV])? {
             base
         } else {
@@ -357,7 +357,7 @@ pub(super) fn file_name(path: &Utf8Path) -> Result<&str, JournalError> {
 /// A value that is not valid UTF-8 is an error rather than a reason to search
 /// a different directory.
 fn first_non_blank(
-    env: &impl mockable::Env,
+    env: &(impl mockable::Env + ?Sized),
     names: &[&'static str],
 ) -> Result<Option<String>, JournalError> {
     for name in names {

@@ -1,4 +1,9 @@
 //! Tests for the persisted record shapes.
+//!
+//! These unit tests exercise the benchmark record types in
+//! `src/bench/record.rs`. They pin the serialized fields and round trips for
+//! cache observations, phase records and benchmark outcomes so persisted
+//! benchmark data stays compatible.
 
 use super::super::record::{
     CacheDigest,

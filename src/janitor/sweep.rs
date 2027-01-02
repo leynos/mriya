@@ -6,7 +6,15 @@
 //! delete must not discard that identifier: the sweep still attempts every
 //! recorded root and reports each one that remains.
 
-use super::{Janitor, JanitorError, ScwServer, ScwVolume, SweepSummary, types::boot_volume_zone};
+use super::{
+    Janitor,
+    JanitorError,
+    ScwServer,
+    ScwVolume,
+    SweepSummary,
+    has_tag,
+    types::boot_volume_zone,
+};
 use crate::sync::{CommandOutput, CommandRunner};
 
 /// The list, delete and identifier operations for one resource kind.
@@ -20,7 +28,7 @@ struct TaggedOperations<T, R: CommandRunner> {
 }
 
 impl<R: CommandRunner> Janitor<R> {
-    /// Performs a sweep and returns how many resources were deleted.
+    /// Performs the test-run tag sweep.
     ///
     /// The sweep is ordered: servers are listed once and deleted first (waiting
     /// for deletion), each tagged server's untagged root volume is removed next,
@@ -35,8 +43,20 @@ impl<R: CommandRunner> Janitor<R> {
     ///
     /// Returns [`JanitorError`] when `scw` fails, output cannot be parsed, or
     /// resources remain after deletion attempts.
-    pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
+    pub(super) fn sweep_test_run(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
+        if self.config.dry_run {
+            let servers = self.list_tagged_servers(&tag)?;
+            // The listing still runs so a failing `scw` call surfaces, and its
+            // length is reported so the dry run names matching volumes too.
+            let volumes = self.list_tagged_volumes(&tag)?;
+            return Ok(SweepSummary {
+                matched_servers: servers.len(),
+                matched_volumes: volumes.len(),
+                dry_run: true,
+                ..SweepSummary::default()
+            });
+        }
         let servers = self.list_tagged_servers(&tag)?;
         // A tagged server's root volume can be the retained cache this sweep
         // must never delete, so the exclusion applies before the roots are
@@ -78,6 +98,7 @@ impl<R: CommandRunner> Janitor<R> {
         Ok(SweepSummary {
             deleted_servers,
             deleted_volumes,
+            ..SweepSummary::default()
         })
     }
 
@@ -199,15 +220,12 @@ impl<R: CommandRunner> Janitor<R> {
         })
     }
 
-    /// Reports whether `tags` contains `tag` exactly.
-    fn has_tag(tags: &[String], tag: &str) -> bool { tags.iter().any(|existing| existing == tag) }
-
     /// Lists all servers in the project, keeping those carrying `tag`.
     fn list_tagged_servers(&self, tag: &str) -> Result<Vec<ScwServer>, JanitorError> {
         Ok(self
             .list_servers()?
             .into_iter()
-            .filter(|srv| Self::has_tag(&srv.tags, tag))
+            .filter(|srv| has_tag(&srv.tags, tag))
             .collect())
     }
 
@@ -216,7 +234,7 @@ impl<R: CommandRunner> Janitor<R> {
         Ok(self
             .list_volumes()?
             .into_iter()
-            .filter(|vol| Self::has_tag(&vol.tags, tag))
+            .filter(|vol| has_tag(&vol.tags, tag))
             .filter(|vol| !self.is_excluded_volume(&vol.id))
             .collect())
     }

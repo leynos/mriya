@@ -108,21 +108,59 @@ async fn an_early_runner_deadline_reports_the_elapsed_time(
     );
 }
 
-/// A runner that ignores the deadline and reports success after the budget.
+/// A runner that claims deadline support but reports success after the budget.
 #[derive(Clone, Debug, Default)]
 struct LateSuccessRunner;
 
 impl CommandRunner for LateSuccessRunner {
     fn run(&self, _program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
         // The default `run_until` calls this method, so sleeping past the
-        // gate's budget models a runner that honours no per-call deadline and
-        // then reports success outside it.
+        // gate's budget models a runner that returns success outside the
+        // deadline despite its declaration.
         std::thread::sleep(Duration::from_millis(50));
         Ok(CommandOutput {
             code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
         })
+    }
+
+    fn supports_deadlines(&self) -> bool { true }
+}
+
+/// A runner with no deadline support whose `run` would fail if invoked.
+struct UnsupportedRunner;
+
+impl CommandRunner for UnsupportedRunner {
+    fn run(&self, program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        Err(SyncError::Spawn {
+            program: program.to_owned(),
+            message: String::from("an unsupported runner must not be invoked"),
+        })
+    }
+}
+
+/// A bounded SSH probe refuses a runner that declares no deadline support.
+#[rstest]
+#[tokio::test]
+async fn a_runner_without_deadline_support_is_refused_before_probing(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let syncer = Syncer::new(base_config, UnsupportedRunner).expect("config should validate");
+    let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_millis(20));
+
+    let err = syncer
+        .wait_for_authenticated_ssh_with_policy(&networking, policy)
+        .await
+        .expect_err("a runner that ignores deadlines must be refused");
+
+    match &err {
+        SshReadinessError::Command {
+            source: SyncError::DeadlineUnsupported { program },
+            ..
+        } => assert_eq!(program, "ssh"),
+        other => panic!("expected an unsupported-runner refusal, got {other:?}"),
     }
 }
 

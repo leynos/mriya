@@ -3,45 +3,38 @@
 //! This binary provisions a short-lived Scaleway instance, synchronizes the
 //! local workspace via `rsync`, executes a user-supplied command over SSH, and
 //! cleans the instance up. The `run` subcommand preserves remote exit codes
-//! locally and reports errors on stderr with meaningful exit statuses; `init`
-//! prepares a cache volume, and `recover` finishes any allocation an
+//! locally and reports errors on stderr with meaningful exit statuses;
+//! `compare` runs two sources alternately on one VM with a provenance manifest,
+//! `init` prepares a cache volume, and `recover` finishes any allocation an
 //! interrupted command left behind.
 
-#[cfg(test)]
-use std::{future::Future, pin::Pin};
 use std::{
+    ffi::OsString,
     io::{self, Write},
     process,
 };
 
-use clap::Parser;
+use clap::{Parser, error::Error as ClapError};
 use thiserror::Error;
-#[cfg(test)]
-use tokio::sync::Mutex;
 
 mod cli;
-
-mod cli_commands;
-
+mod cli_args;
 mod cli_state;
-
+mod commands;
+#[cfg(test)]
+mod main_compare_tests;
+#[cfg(test)]
+mod main_exit_tests;
+#[cfg(test)]
+mod main_request_tests;
+#[cfg(test)]
+mod main_tests;
+mod parse_failure;
 mod signal_handlers;
-
 #[cfg(test)]
 mod test_backdoors;
 
 use cli::{Cli, InitCommand, RecoverCommand, RunCommand};
-#[cfg(test)]
-use cli_args::{parse_override, render_remote_command, validate_command_args};
-#[cfg(test)]
-pub(crate) use cli_commands::{
-    apply_instance_overrides_with,
-    build_backend_and_request,
-    build_backend_and_request_with,
-};
-use cli_commands::{init_command, run_command};
-#[cfg(test)]
-use mriya::InstanceRequest;
 use mriya::{
     AllocationTag,
     CancelHandle,
@@ -51,17 +44,6 @@ use mriya::{
     ScalewayBackendError,
     ScalewayConfig,
 };
-
-mod cli_args;
-
-#[cfg(test)]
-mod main_request_tests;
-
-#[cfg(test)]
-mod main_exit_tests;
-
-#[cfg(test)]
-mod main_tests;
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
@@ -115,6 +97,12 @@ pub(crate) enum CliError {
     /// The `init` workflow failed.
     #[error("init failed: {0}")]
     Init(Box<InitError<ScalewayBackendError>>),
+    /// Provenance could not be collected or staged.
+    #[error("provenance error: {0}")]
+    Provenance(String),
+    /// The provenance manifest could not be written.
+    #[error("manifest error: {0}")]
+    Manifest(String),
 }
 
 impl From<RunError<ScalewayBackendError>> for CliError {
@@ -150,12 +138,19 @@ fn main() {
 /// Parses arguments, dispatches the subcommand, and maps the outcome to a
 /// process exit status.
 ///
-/// Errors are reported on stderr and become status 1.
+/// Errors are reported on stderr and become status 1, except a clean
+/// cancellation, which keeps the conventional signal status.
 ///
 /// For example, a command that exits 7 yields 7, while an `init` failure
-/// prints its message and yields 1.
+/// prints its message and yields 1. A malformed command line keeps clap's
+/// usage exit status and diagnostic, and also writes a partial failure
+/// manifest when the line names a manifest destination.
 async fn async_main() -> i32 {
-    let cli = Cli::parse();
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => return report_parse_failure(&error, &args),
+    };
     let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
     if let Err(error) = signal_handlers::install_signal_handlers(&handle) {
         writeln!(
@@ -164,9 +159,9 @@ async fn async_main() -> i32 {
         )
         .ok();
     }
-
     let result = match cli {
         Cli::Run(command) => exec_run(command, &cancellation).await,
+        Cli::Compare(command) => exec_compare(command, &cancellation).await,
         Cli::Init(command) => exec_init(command, &cancellation).await,
         Cli::Recover(command) => exec_recover(command, &cancellation).await,
     };
@@ -174,6 +169,23 @@ async fn async_main() -> i32 {
         report_error(&err);
         exit_code_for(&err)
     })
+}
+
+/// Prints clap's diagnostic, records any manifest failure beside it, and
+/// returns clap's own exit status.
+///
+/// For example, a missing command prints clap's error and yields status 2,
+/// while `--help` prints to standard output and yields status 0.
+fn report_parse_failure(error: &ClapError, args: &[OsString]) -> i32 {
+    let manifest_error = parse_failure::record_parse_failure(error, args);
+    let printed = error.print();
+    if let Some(message) = manifest_error {
+        write_error(io::stderr(), &CliError::Manifest(message));
+    }
+    if let Err(err) = printed {
+        writeln!(io::stderr(), "failed to write the CLI diagnostic: {err}").ok();
+    }
+    error.exit_code()
 }
 
 /// Maps a reported failure to the process exit status.
@@ -225,18 +237,22 @@ const fn signal_exit_code(signal: mriya::Signal) -> i32 {
 
 /// Runs the `run` subcommand.
 ///
-/// In unit tests a hook installed in `RUN_COMMAND_HOOK` takes precedence, so
-/// the dispatch can be tested without provisioning anything.
-///
-/// For example, with no hook installed the command is handed to
-/// [`run_command`], whose exit status becomes the process status.
+/// For example, the command is handed to [`commands::exec_run`], whose exit
+/// status becomes the process status. The cancellation view comes from the
+/// channel the signal handlers were installed on.
 async fn exec_run(command: RunCommand, cancellation: &Cancellation) -> Result<i32, CliError> {
-    #[cfg(test)]
-    if let Some(hook) = RUN_COMMAND_HOOK.lock().await.as_ref() {
-        return hook(command, cancellation.clone()).await;
-    }
+    commands::exec_run(command, cancellation).await
+}
 
-    run_command(command, cancellation).await
+/// Runs the `compare` subcommand.
+///
+/// For example, a clean comparison yields 0, while a failing invocation
+/// returns its own exit code.
+async fn exec_compare(
+    command: cli::CompareCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
+    commands::exec_compare(command, cancellation).await
 }
 
 /// Runs the `init` subcommand.
@@ -244,7 +260,7 @@ async fn exec_run(command: RunCommand, cancellation: &Cancellation) -> Result<i3
 /// For example, a successful init yields 0, while an invalid configuration
 /// yields [`CliError::Config`] for the caller to report.
 async fn exec_init(command: InitCommand, cancellation: &Cancellation) -> Result<i32, CliError> {
-    init_command(command, cancellation).await
+    commands::exec_init(command, cancellation).await
 }
 
 /// Runs the `recover` subcommand.
@@ -343,13 +359,3 @@ fn report_error(err: &CliError) { write_error(io::stderr(), err); }
 /// writer that fails consumes the error instead of panicking, so the caller
 /// still reports the original failure and exits 1.
 fn write_error(mut target: impl Write, err: &CliError) { writeln!(target, "{err}").ok(); }
-
-#[cfg(test)]
-type RunHook = dyn Fn(RunCommand, Cancellation) -> Pin<Box<dyn Future<Output = Result<i32, CliError>> + Send>>
-    + Send
-    + Sync;
-
-#[cfg(test)]
-static RUN_COMMAND_HOOK: Mutex<Option<Box<RunHook>>> = Mutex::const_new(None);
-// weave: run 'weave explain src/main.rs' for per-hunk detail, 'weave check' to verify your
-// resolution

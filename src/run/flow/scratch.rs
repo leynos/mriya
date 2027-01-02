@@ -14,24 +14,25 @@ use crate::{
 ///
 /// The benchmark harness and in-process tests call these entry points, so the
 /// ledger lives only for the run. The binary uses
-/// [`RunOrchestrator::execute_owned`], which takes the journal-backed ledger
-/// that `mriya recover` replays.
+/// [`RunOrchestrator::execute_owned`](crate::RunOrchestrator::execute_owned),
+/// which takes the journal-backed ledger that `mriya recover` replays.
 pub(super) struct ScratchRun {
     /// The ledger recording every resource the run creates.
     pub(super) ledger: ResourceLedger,
-    /// A view that never reports cancellation.
+    /// Cancellation view shared with the caller's gate, or one that never
+    /// reports cancellation.
     cancellation: Cancellation,
 }
 
 impl ScratchRun {
     /// Scopes a fresh in-memory ledger to the request's zone and project.
-    pub(super) fn new(request: &InstanceRequest) -> Self {
+    pub(super) fn new(request: &InstanceRequest, cancellation: Cancellation) -> Self {
         Self {
             ledger: ResourceLedger::in_memory(AllocationScope::new(
                 request.zone.clone(),
                 request.project_id.clone(),
             )),
-            cancellation: Cancellation::never(),
+            cancellation,
         }
     }
 
@@ -48,6 +49,7 @@ impl ScratchRun {
             source,
             remote_command,
             cancellation: &self.cancellation,
+            staged: false,
         }
     }
 }

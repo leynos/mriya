@@ -41,6 +41,7 @@ impl ScalewayBackend {
             id: snapshot.id.as_str().to_owned(),
             zone: zone.to_owned(),
             boot_volume: None,
+            provisioned: None,
         };
         self.send_instance_action(&handle, "poweroff").await?;
         self.wait_for_stopped_state(zone, snapshot.id.as_str(), project_id)

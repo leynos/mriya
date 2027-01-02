@@ -168,7 +168,12 @@ impl ScalewayBackend {
         };
         let url = self.instance_url(&format!("/zones/{}/servers", request.zone));
         let name = format!("mriya-{}", tag.suffix());
-        let tags = Self::instance_tags(self.test_run_id.as_deref(), Some(tag.as_str()));
+        let tags = Self::instance_tags(
+            self.test_run_id.as_deref(),
+            Some(tag.as_str()),
+            request.run_id.as_deref(),
+            request.expires_at_unix_seconds,
+        );
         let mut volumes = HashMap::new();
         volumes.insert(
             CreateBootVolume::index().to_owned(),

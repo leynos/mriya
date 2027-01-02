@@ -10,29 +10,32 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+mod outcome;
+mod provision;
 mod scratch;
 mod steps;
 
+use outcome::{OwnedScopeOutcome, compose_teardown_failure};
+use provision::CreateInstance;
 use scratch::ScratchRun;
-use steps::{RunPhase, StepFailureInputs, compose_step_failure, compose_teardown_failure};
+use steps::RunWork;
 
 use super::{
-    CleanupOutcome,
     ObservedRun,
     RunError,
     RunInputs,
     RunOrchestrator,
     RunOutcome,
+    RunRecorder,
     RunWarning,
     StepFailure,
-    finish::{RunCompletion, finish_success},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    cancel::{Cancellation, until_cancelled},
-    cleanup::{CleanupFailure, CleanupReport},
+    cancel::Cancellation,
+    cleanup::CleanupReport,
     ownership::ResourceLedger,
-    provisioned::{self, ProvisionedFailure, TeardownCause},
+    provisioned::{self, TeardownCause},
     sync::{CommandRunner, RemoteCommandOutput, WorkspaceSource},
     volume::VolumeBackend,
 };
@@ -43,19 +46,6 @@ use crate::{
 /// cleanup removes every resource the ledger recorded, so the handle is not
 /// needed to identify it. Accepting it keeps the shared scope's contract.
 type TeardownHandle = InstanceHandle;
-
-/// Why one run's provisioned teardown did not verify.
-///
-/// The verified report is recorded separately for the successful case; this
-/// type distinguishes the two ways teardown can fail so a work failure can
-/// still be composed with the residue it produced.
-#[derive(Debug)]
-enum RunTeardownError {
-    /// Ownership-aware cleanup could not verify its postconditions.
-    Failed(CleanupFailure),
-    /// A second signal stopped cleanup before it finished.
-    Interrupted,
-}
 
 /// State shared between the work and teardown closures of one run.
 ///
@@ -81,58 +71,6 @@ fn lock_state(state: &Mutex<RunScopeState>) -> std::sync::MutexGuard<'_, RunScop
 /// Takes the verified cleanup report out of its holder.
 fn take_report(report: &Mutex<Option<CleanupReport>>) -> Option<CleanupReport> {
     report.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
-
-/// A work failure with the teardown evidence gathered for it.
-struct WorkFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// The failure the work closure or a cancelled create reported.
-    error: StepFailure<BackendError>,
-    /// The teardown result the scope reported, when it did not verify.
-    teardown: Option<RunTeardownError>,
-    /// The verified report, when cleanup completed.
-    report: Option<CleanupReport>,
-    /// Notes gathered before teardown.
-    warnings: Vec<super::error::RunWarning>,
-}
-
-/// Composes a resolved work failure with the cleanup outcome it produced.
-fn compose_work_failure<BackendError>(
-    ledger: &ResourceLedger,
-    failure: WorkFailure<BackendError>,
-    cancellation: &Cancellation,
-) -> RunError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    let WorkFailure {
-        error,
-        teardown,
-        report,
-        warnings,
-    } = failure;
-    let outcome = cleanup_outcome(teardown, report);
-    compose_step_failure(StepFailureInputs {
-        ledger,
-        error,
-        warnings,
-        cancellation,
-        outcome,
-    })
-}
-
-/// Converts the scope's teardown result into the cleanup outcome to compose.
-fn cleanup_outcome(
-    teardown: Option<RunTeardownError>,
-    report: Option<CleanupReport>,
-) -> CleanupOutcome {
-    match teardown {
-        Some(RunTeardownError::Failed(failure)) => CleanupOutcome::Failed(failure),
-        Some(RunTeardownError::Interrupted) => CleanupOutcome::Interrupted,
-        None => CleanupOutcome::Completed(report.unwrap_or_default()),
-    }
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -207,9 +145,9 @@ where
         source: impl Into<WorkspaceSource<'a>>,
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        let scratch = ScratchRun::new(request);
+        let scratch = ScratchRun::new(request, self.scratch_cancellation());
         let inputs = scratch.inputs(request, source.into(), remote_command);
-        let (observed, _warnings) = self.execute_owned_observed(inputs).await?;
+        let (observed, _warnings) = self.execute_owned_observed(inputs, None).await?;
         Ok(observed)
     }
 
@@ -276,9 +214,24 @@ where
         ledger: &ResourceLedger,
     ) -> Result<(), RunError<B::Error>> {
         let cancellation = Cancellation::never();
+        self.teardown_with_cancellation(handle, ledger, &cancellation)
+            .await
+    }
+
+    /// Tears down an allocation whose phases completed, honouring `cancellation`.
+    ///
+    /// A second signal during cleanup aborts it as an interrupted cleanup, so
+    /// a comparison does not hang in teardown after the operator asked twice
+    /// to stop.
+    pub(super) async fn teardown_with_cancellation(
+        &self,
+        handle: InstanceHandle,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+    ) -> Result<(), RunError<B::Error>> {
         let report = Mutex::new(None);
         let mut teardown =
-            async |_instance, _cause| self.teardown_step(ledger, &cancellation, &report).await;
+            async |_instance, _cause| self.teardown_step(ledger, cancellation, &report).await;
         provisioned::release(handle, &mut teardown)
             .await
             .map_err(|failure| {
@@ -313,7 +266,7 @@ where
         &self,
         inputs: RunInputs<'_>,
     ) -> Result<RunOutcome, RunError<B::Error>> {
-        let (observed, warnings) = self.execute_owned_observed(inputs).await?;
+        let (observed, warnings) = self.execute_owned_observed(inputs, None).await?;
         Ok(RunOutcome {
             output: observed.output,
             warnings,
@@ -321,9 +274,14 @@ where
     }
 
     /// Runs the workflow and returns the observed run plus its notes.
-    async fn execute_owned_observed(
+    ///
+    /// A recording caller passes its recorder so the created instance, host
+    /// probe, workload invocation and teardown outcome land in the manifest.
+    /// Ordinary callers pass `None` and make exactly the same remote calls.
+    pub(super) async fn execute_owned_observed(
         &self,
         inputs: RunInputs<'_>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(ObservedRun, Vec<RunWarning>), RunError<B::Error>> {
         let RunInputs {
             request,
@@ -331,64 +289,58 @@ where
             source,
             remote_command,
             cancellation,
+            staged,
         } = inputs;
-        let handle = self.create_instance(request, ledger, cancellation).await?;
+        self.check_before_provisioning(request, staged)?;
+        let handle = self
+            .create_instance(
+                CreateInstance {
+                    request,
+                    ledger,
+                    cancellation,
+                },
+                recorder.as_deref_mut(),
+            )
+            .await?;
 
         let state = Mutex::new(RunScopeState::default());
         let report = Mutex::new(None);
         let work = async |instance: &InstanceHandle| -> Result<ObservedRun, StepFailure<B::Error>> {
-            let networking = until_cancelled(self.wait_for_ready(instance), cancellation)
-                .await
-                .transpose()
-                .map_err(|error| StepFailure::Error(error).classify(cancellation))?
-                .ok_or(StepFailure::Cancelled)?;
-            lock_state(&state).networking = Some(networking.clone());
-            let phase = RunPhase {
-                networking: &networking,
-                request,
-                source,
-                remote_command,
-            };
-            self.prepare_and_run(&phase, cancellation)
-                .await
-                .map_err(|failure| failure.classify(cancellation))
+            self.run_phases(
+                RunWork {
+                    instance,
+                    request,
+                    source,
+                    remote_command,
+                    cancellation,
+                    staged,
+                },
+                &state,
+                recorder.as_deref_mut(),
+            )
+            .await
+            .map_err(|failure| failure.classify(cancellation))
         };
-        let teardown = async |_instance: TeardownHandle,
-                              _cause: TeardownCause|
-               -> Result<(), RunTeardownError> {
+        let release = async |_instance: TeardownHandle,
+                             _cause: TeardownCause|
+               -> Result<(), outcome::RunTeardownError> {
             let networking = lock_state(&state).networking.clone();
             let mut warnings = self.release_cache(request, networking.as_ref());
             let result = self.teardown_step(ledger, cancellation, &report).await;
             lock_state(&state).warnings.append(&mut warnings);
             result
         };
-
-        let scope = provisioned::with_provisioned(handle, work, teardown).await;
+        let scope = provisioned::with_provisioned(handle, work, release).await;
         let warnings = std::mem::take(&mut lock_state(&state).warnings);
-        let verified_report = take_report(&report);
-        match scope {
-            Ok(observed) => finish_success(
+        self.finish_owned_scope(
+            OwnedScopeOutcome {
                 ledger,
-                RunCompletion { observed, warnings },
                 cancellation,
-                cleanup_outcome(None, verified_report),
-            ),
-            Err(ProvisionedFailure::WorkFailed {
-                error,
-                teardown: teardown_result,
-            }) => Err(compose_work_failure(
-                ledger,
-                WorkFailure {
-                    error,
-                    teardown: teardown_result,
-                    report: verified_report,
-                    warnings,
-                },
-                cancellation,
-            )),
-            Err(ProvisionedFailure::TeardownFailed { completed, error }) => Err(
-                compose_teardown_failure(ledger, error, Some(completed), warnings),
-            ),
-        }
+                report: take_report(&report),
+                warnings,
+                scope,
+            },
+            recorder,
+        )
     }
 }

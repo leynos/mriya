@@ -15,6 +15,18 @@ use ortho_config::MergeComposer;
 /// The user guide as shipped.
 const USER_GUIDE: &str = include_str!("../docs/users-guide.md");
 
+#[path = "common/isolated_binary.rs"]
+mod isolated_binary;
+
+#[path = "common/test_binary.rs"]
+mod test_binary;
+
+#[path = "common/test_constants.rs"]
+mod test_constants;
+
+#[path = "doc_examples/commands.rs"]
+mod commands;
+
 /// One fenced example preceded by a `tested-example` marker.
 struct Example {
     /// Stable identifier from the marker comment.
@@ -134,6 +146,7 @@ fn blank_secret_key_config() -> ScalewayConfig {
         default_volume_id: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -196,6 +209,53 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
         sync.ssh_known_hosts_file == "\"/home/me/known hosts/mriya_known_hosts\"",
         "the example should keep the inner quotes OpenSSH needs, got {:?}",
         sync.ssh_known_hosts_file
+    );
+
+    check_lifetime_example(&examples)?;
+    commands::check_manifest_examples(&examples)?;
+    commands::check_janitor_expired_example(&examples)?;
+    Ok(())
+}
+
+/// The documented Scaleway defaults, so a one-key fragment can be merged.
+fn scaleway_defaults() -> serde_json::Value {
+    serde_json::json!({
+        "secret_key": "secret",
+        "default_project_id": "project",
+        "default_zone": "fr-par-1",
+        "default_instance_type": "DEV1-S",
+        "default_image": "Ubuntu 24.04 Noble Numbat",
+        "default_architecture": "x86_64",
+        "max_lifetime_minutes": 120,
+    })
+}
+
+/// Checks the bounded-lifetime example through the real configuration loader.
+///
+/// Kept out of the main test so the shared checklist stays under the line
+/// limit and the two `layer` bindings are not mistaken for one another.
+fn check_lifetime_example(examples: &[Example]) -> anyhow::Result<()> {
+    let lifetime = example(examples, "users-lifetime-max-minutes")?;
+    ensure!(
+        lifetime.language == "toml",
+        "the lifetime example should be TOML, got {:?}",
+        lifetime.language
+    );
+    let layer: serde_json::Value = ortho_config::toml::from_str(&lifetime.body)
+        .context("the lifetime example should parse as TOML")?;
+    let mut composer = MergeComposer::new();
+    composer.push_defaults(scaleway_defaults());
+    composer.push_file(layer, None);
+    let config = ScalewayConfig::merge_from_layers(composer.layers())
+        .context("the lifetime fragment should merge over the Scaleway defaults")?;
+    ensure!(
+        config.max_lifetime_minutes == 60,
+        "the example should set the root-level max_lifetime_minutes to 60, got {}",
+        config.max_lifetime_minutes
+    );
+    ensure!(
+        config.validate().is_ok(),
+        "the documented lifetime should validate"
     );
     Ok(())
 }

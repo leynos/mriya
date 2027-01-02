@@ -91,8 +91,8 @@ fn with_forwarder_cleanup(mut err: SyncError, notes: [Option<&str>; 2]) -> SyncE
     err
 }
 
-/// Merges a cancellation-time group-stop note into an error that can carry it.
-fn merge_stop_note(mut err: SyncError, note: &str) -> SyncError {
+/// Merges a stop-time group-stop note into an error that can carry it.
+pub(super) fn merge_stop_note(mut err: SyncError, note: &str) -> SyncError {
     if let Some(stop_note) = stop_note_mut(&mut err)
         && should_merge_note(note, stop_note)
     {

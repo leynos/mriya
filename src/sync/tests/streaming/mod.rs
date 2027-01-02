@@ -152,7 +152,7 @@ fn deadline_runner_kills_the_descendant_it_detaches_from() {
 /// Only compiled on Linux, where `/proc` exists; its only caller is gated the
 /// same way.
 #[cfg(target_os = "linux")]
-fn process_is_alive(pid: u32) -> std::io::Result<bool> {
+pub(super) fn process_is_alive(pid: u32) -> std::io::Result<bool> {
     let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())?;
     match proc_dir.read_to_string(format!("{pid}/stat")) {
         Ok(_) => Ok(true),
@@ -315,9 +315,11 @@ fn bounded_calls_stop_a_child_at_their_earliest_deadline(#[case] call: BoundedCa
 }
 
 #[rstest]
-fn deadline_runner_returns_when_a_descendant_holds_the_output_pipe() {
+fn deadline_runner_stops_a_descendant_that_holds_the_pipe_after_the_leader_exits() {
     // The shell exits immediately but leaves `sleep` holding the inherited
-    // pipe. Joining the forwarders without a bound would wait for it.
+    // pipe in the isolated group. The waiter observes the leader's exit
+    // without reaping it, so the group ID stays reserved and the deadline can
+    // stop the descendant before the leader is reaped.
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
     let started = Instant::now();
     let result = runner.run(
@@ -327,8 +329,8 @@ fn deadline_runner_returns_when_a_descendant_holds_the_output_pipe() {
 
     match result {
         Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
-            stop_note.contains("descendant may remain alive"),
-            "detaching the forwarder must report the possible survivor: {stop_note:?}"
+            !stop_note.contains("descendant may remain alive"),
+            "the isolated descendant must be stopped, not left behind: {stop_note:?}"
         ),
         other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
     }

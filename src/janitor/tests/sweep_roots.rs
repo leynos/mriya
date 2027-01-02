@@ -76,6 +76,7 @@ fn a_sweep_never_deletes_the_tagged_root_that_is_the_retained_volume() {
         SweepSummary {
             deleted_servers: 2,
             deleted_volumes: 0,
+            ..SweepSummary::default()
         }
     );
     let invocations = runner.invocations();

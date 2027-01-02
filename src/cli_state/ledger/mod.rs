@@ -35,7 +35,7 @@ use crate::CliError;
 /// Returns [`CliError::Config`] when the state directory cannot be resolved.
 pub(crate) fn open_ledger(
     scope: AllocationScope,
-    env: &impl mockable::Env,
+    env: &(impl mockable::Env + ?Sized),
 ) -> Result<ResourceLedger, CliError> {
     let store = JournalStore::from_env(env).map_err(|error| CliError::Config(error.to_string()))?;
     open_ledger_with(&store, scope, &mriya::recovery::AmbientIdentity)
@@ -76,7 +76,7 @@ pub(crate) fn open_ledger_with(
 /// clean run while leaving resources recovery has not reconciled; the caller
 /// decides whether that is fatal or only a warning.
 pub(crate) fn warn_about_pending_journals(
-    env: &impl mockable::Env,
+    env: &(impl mockable::Env + ?Sized),
 ) -> Result<Option<PendingJournals>, JournalError> {
     let store = JournalStore::from_env(env)?;
     warn_about_pending_journals_with(&store)

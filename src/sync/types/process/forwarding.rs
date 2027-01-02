@@ -16,6 +16,9 @@ use crate::sync::{SyncError, registry::scope_cancelled};
 /// Spawns a thread that copies `reader` to this process's stderr (or stdout)
 /// as it arrives while also capturing it.
 ///
+/// When `forward` is false the bytes are captured without being written to
+/// this process's streams, so a probe whose output is parsed stays quiet.
+///
 /// The thread returns the captured text, decoded lossily as UTF-8, or a
 /// [`SyncError::Forwarding`] error naming `program` when reading or writing
 /// fails.
@@ -28,6 +31,7 @@ pub(crate) fn forward_stream(
     reader: impl Read + Send + 'static,
     is_stderr: bool,
     program: &str,
+    forward: bool,
 ) -> thread::JoinHandle<Result<String, SyncError>> {
     let program_name = program.to_owned();
     thread::spawn(move || {
@@ -48,7 +52,9 @@ pub(crate) fn forward_stream(
             }
 
             let (chunk, _) = buffer.split_at(read);
-            write_chunk(chunk, is_stderr, &program_name)?;
+            if forward {
+                write_chunk(chunk, is_stderr, &program_name)?;
+            }
             captured.extend_from_slice(chunk);
         }
 

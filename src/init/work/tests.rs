@@ -93,6 +93,7 @@ async fn run_failure(case: FormatFailure) -> (ResourceLedger, StepFailure<FakeEr
         id: String::from("srv-1"),
         zone: String::from("fr-par-1"),
         boot_volume: None,
+        provisioned: None,
     };
     let volume = volume();
     let cancellation = Cancellation::never();
@@ -187,6 +188,7 @@ async fn a_successful_format_leaves_the_marker_for_the_success_teardown() {
         id: String::from("srv-1"),
         zone: String::from("fr-par-1"),
         boot_volume: None,
+        provisioned: None,
     };
     let volume = volume();
     let cancellation = Cancellation::never();

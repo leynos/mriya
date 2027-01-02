@@ -6,7 +6,14 @@ mod test_constants;
 use camino::Utf8PathBuf;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use mockable::MockEnv;
-use mriya::{ScalewayConfig, config::ConfigError};
+use mriya::{
+    InitConfig,
+    InitRequest,
+    InitRequestInputs,
+    ScalewayConfig,
+    VolumeIdSource,
+    config::ConfigError,
+};
 use rstest::*;
 use tempfile::TempDir;
 use test_constants::DEFAULT_INSTANCE_TYPE;
@@ -44,6 +51,7 @@ fn valid_config() -> ScalewayConfig {
         boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -304,5 +312,40 @@ fn config_expands_tilde_for_cloud_init_user_data_file(valid_config: ScalewayConf
     assert_eq!(
         request.cloud_init_user_data,
         Some(String::from("tilde-user-data"))
+    );
+}
+
+/// `max_lifetime_minutes` governs `run` and `compare`, not `init`.
+///
+/// Init never sets or enforces a run deadline, so shared configuration
+/// validation must accept an out-of-range lifetime rather than blocking cache
+/// volume initialization. The run command validates the value itself.
+#[rstest]
+#[case::zero(0)]
+#[case::above_the_run_range(1441)]
+fn init_accepts_an_out_of_range_run_lifetime(valid_config: ScalewayConfig, #[case] lifetime: u32) {
+    let config = ScalewayConfig {
+        max_lifetime_minutes: lifetime,
+        ..valid_config
+    };
+    let init_config = InitConfig { volume_size_gb: 20 };
+
+    config
+        .validate()
+        .expect("init does not enforce the run lifetime range");
+    let request = InitRequest::from_config_with_source(
+        InitRequestInputs {
+            scaleway: &config,
+            init_config: &init_config,
+            project_name: "demo",
+            overwrite_existing_volume_id: false,
+        },
+        VolumeIdSource::None,
+    )
+    .expect("init should build its request despite the run-only lifetime");
+
+    assert_eq!(
+        request.instance_request.expires_at_unix_seconds, None,
+        "init never declares a bounded run lifetime"
     );
 }

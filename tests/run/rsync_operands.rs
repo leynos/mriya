@@ -35,8 +35,21 @@ fn run_passes_an_option_shaped_source_to_rsync_after_the_terminator() {
     let request = request().expect("the base request should build");
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
 
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
+    let inputs = mriya::RunInputs {
+        request: &request,
+        ledger: &ledger,
+        source: source.name().into(),
+        remote_command: "echo ok",
+        cancellation: &cancellation,
+        staged: false,
+    };
     let output = runtime
-        .block_on(orchestrator.execute(&request, source.name(), "echo ok"))
+        .block_on(orchestrator.execute_inputs(&inputs))
         .expect("the scripted run should succeed");
 
     assert_eq!(

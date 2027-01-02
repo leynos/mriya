@@ -33,6 +33,14 @@ cap-std = { version = "4.0.2", features = ["fs_utf8"] }
 # `cap_std` handle directly.
 rustix = { version = "1.1", features = ["fs", "process"] }
 mockable = { version = "3.0.0", default-features = false }
+# Provenance needs a cryptographic tree digest, a private staging directory and
+# RFC 3339 timestamps the manifest can be read back with. The Git blob hash of
+# a materialized ref is SHA-1, so verifying the extracted bytes against the
+# committed blobs needs the matching hash implementation.
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3.14"
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 
 [build-dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -48,7 +56,6 @@ rstest = "0.29"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = "0.6.0"
 assert_cmd = "2.0"
-tempfile = "3.14"
 predicates = "3.1.0"
 proptest = "1.11"
 regex = "1.11"

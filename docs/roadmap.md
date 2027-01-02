@@ -184,20 +184,23 @@ turned into a new unticked task or a reversed tick.
 
 ### 6.2. Timeouts and cancellation
 
-- [x] Add configurable timeouts for VM creation, SSH readiness, and remote
-  command execution, plus SIGINT/SIGTERM handling that aborts the remote job
-  and destroys the VM; acceptance: manual Ctrl+C leaves no orphaned instances
-  or volumes.
-  - Evidence: SIGINT and SIGTERM are handled. They stop the SSH children the
-    run started, run the same ownership-aware cleanup as a successful exit, and
-    exit 130 or 143; a second signal stops cleanup and leaves the journal for
-    `mriya recover`. The remote-job abort and cleanup ordering are scripted,
-    including a descendant that outlives its launcher. The timeout clause is
-    **not** met as written: the cloud-init budget, readiness interval, and
-    bootstrap budget are settings on the orchestrators and environment-driven
-    where they exist, but there is no general per-run override for creation,
-    readiness, and remote-command execution. No recorded manual Ctrl+C run
-    against live Scaleway exists.
+- [ ] Add configurable per-phase timeouts for VM creation, SSH readiness, and
+  remote command execution, with `SIGINT`/`SIGTERM` handling that aborts the
+  remote job between lifecycle steps and destroys the VM; acceptance: manual
+  Ctrl+C leaves no orphaned instances or volumes, and each phase honours its
+  configured bound.
+  - Evidence: SIGINT and SIGTERM are handled between lifecycle steps, as
+    recorded under [§8.3](#83-bounded-lifetimes). They stop the SSH children
+    the run started, run the same ownership-aware cleanup as a successful exit,
+    and exit 130 or 143; a second signal stops cleanup and leaves the journal
+    for `mriya recover`. The remote-job abort and cleanup ordering are scripted,
+    including a descendant that outlives its launcher. The configurable
+    per-phase timeout clause is **not** met as written: the cloud-init budget,
+    readiness interval, and bootstrap budget are settings on the orchestrators
+    and environment-driven where they exist, but there is no general per-run
+    override for creation, readiness, and remote-command execution. No recorded
+    manual Ctrl+C run against live Scaleway exists. The item therefore remains
+    open for the per-phase timeouts.
 
 ### 6.3. Progress visibility
 
@@ -246,3 +249,38 @@ turned into a new unticked task or a reversed tick.
   and a dated price sheet. This depends on
   [#153](https://github.com/leynos/mriya/issues/153)–[#155](https://github.com/leynos/mriya/issues/155)
   landing for honest Scaleway storage measurements.
+
+## 8. Run provenance and paired comparisons
+
+### 8.1. Provenance manifest
+
+- [x] Stage each source into a private tree, hash it canonically, and record
+  the source commit, dirty state, tree digest, pinned inputs, requested and
+  provider-reported instance identity, host facts, invocations, outcome and
+  teardown in an atomic, owner-only JSON manifest; acceptance: a recorded run
+  writes the manifest on success and on failure, and a dirty tree is visible
+  from it.
+
+### 8.2. One-VM paired comparison
+
+- [x] Add `mriya compare` with two named ref or working-tree arms, stage each
+  arm once, run at least five alternating A/B pairs on one instance, record
+  every invocation's round, arm, position and exit code, and stop on the first
+  non-zero exit; acceptance: the comparison creates one instance, uses distinct
+  arm destinations, and tears the instance down on success and failure.
+
+### 8.3. Bounded lifetimes
+
+- [x] Add a run deadline, `Ctrl-C`/`SIGTERM` checks between lifecycle steps,
+  `timeout` bounds on remote invocations, and `mriya-run-<id>` /
+  `mriya-expires-<unix-seconds>` tags; acceptance: an expired or interrupted
+  run records its status and tears down, and a killed process leaves an
+  instance the janitor can find.
+
+### 8.4. Expiry sweep
+
+- [x] Add `mriya-janitor --expired` and `--dry-run`: select past-expiry Mriya
+  instances, detach non-root volumes so retained caches survive, delete the
+  server, re-list servers and root volumes, and exit non-zero on residual
+  resources; acceptance: the sweep preserves cache volumes and reports a server
+  whose cache cannot be detached.

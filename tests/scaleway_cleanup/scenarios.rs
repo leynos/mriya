@@ -157,6 +157,7 @@ fn cleanup_after_failing_runs_leaves_no_residue() {
                     source: (&source).into(),
                     remote_command: case.command(),
                     cancellation: &cancellation,
+                    staged: false,
                 }));
                 (result, Some(canceller_thread))
             } else {
@@ -167,6 +168,7 @@ fn cleanup_after_failing_runs_leaves_no_residue() {
                     source: (&source).into(),
                     remote_command: case.command(),
                     cancellation: &cancellation,
+                    staged: false,
                 }));
                 (result, None)
             };

@@ -122,6 +122,7 @@ fn seeded_handle() -> InstanceHandle {
                 size_bytes: 20_000_000_000,
             },
         }),
+        provisioned: None,
     }
 }
 

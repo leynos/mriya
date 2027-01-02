@@ -23,6 +23,7 @@ pub mod recovery;
 mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
+pub mod provenance;
 mod provisioned;
 pub mod provisioning;
 pub mod readiness;
@@ -41,6 +42,7 @@ pub use backend::{
     InstanceNetworking,
     InstanceRequest,
     InstanceRequestBuilder,
+    ProvisionedDetails,
 };
 pub use boot_volume::{
     BootVolumeAllocation,
@@ -78,9 +80,11 @@ pub use init_composition::{
     request_from_loaded_config,
 };
 pub use janitor::{
+    EXPIRY_TAG_PREFIX,
     Janitor,
     JanitorConfig,
     JanitorError,
+    RUN_TAG_PREFIX,
     SweepSummary,
     TEST_RUN_ID_ENV,
     TEST_RUN_TAG_PREFIX,
@@ -97,17 +101,52 @@ pub use ownership::{
     ResourceRef,
     StorageFamily,
 };
+pub use provenance::{
+    CacheRecord,
+    CacheSettings,
+    CloudInitRecord,
+    GitIdentity,
+    HostRecord,
+    InstanceRecord,
+    InvocationRecord,
+    ManifestMode,
+    ManifestWriter,
+    OutcomeRecord,
+    ProvenanceError,
+    RequestRecord,
+    RunManifest,
+    RunStatus,
+    SourceEnvironment,
+    SourceIdentity,
+    SourceInput,
+    TeardownRecord,
+};
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use recovery::{JournalError, JournalRecord, JournalStore, RecoveryJournal};
 pub use run::{
+    MonotonicClock,
     ObservedRun,
+    PairedArm,
+    PairedArmSchedule,
+    PairedOutcome,
+    PairedRequest,
+    RequestDeadlineError,
     RunCancellation,
     RunCleanupFailure,
     RunError,
+    RunGate,
+    RunInputs,
     RunOrchestrator,
     RunOutcome,
+    RunRecorder,
+    RunStop,
     RunWarning,
+    SYSTEM_MONOTONIC_CLOCK,
+    ScheduledInvocation,
+    SystemMonotonicClock,
+    default_command_deadline,
+    request_deadline,
 };
 pub use scaleway::{
     ResourceInventory,
@@ -120,6 +159,9 @@ pub use sync::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
+    HOST_PROBE_COMMAND,
+    HostProbe,
+    HostProbeError,
     ProcessCommandRunner,
     RemoteCommandOutput,
     SshReadinessError,
@@ -131,5 +173,9 @@ pub use sync::{
     SyncDestination,
     SyncError,
     Syncer,
+    WrapperOutcome,
+    parse_host_probe,
+    probe_host,
+    probe_host_with_env,
 };
 pub use volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest};

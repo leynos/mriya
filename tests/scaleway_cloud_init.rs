@@ -172,9 +172,21 @@ fn provision_with_cloud_init_and_run(
             message: format!("tokio runtime should start for integration tests: {err}"),
         })
     })?;
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
+    let cancellation = mriya::Cancellation::never();
     runtime.block_on(async {
         orchestrator
-            .execute(&request, &source, command.as_str())
+            .execute_inputs(&mriya::RunInputs {
+                request: &request,
+                ledger: &ledger,
+                source: (&source).into(),
+                remote_command: command.as_str(),
+                cancellation: &cancellation,
+                staged: false,
+            })
             .await
     })
 }

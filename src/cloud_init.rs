@@ -75,7 +75,7 @@ pub fn resolve_cloud_init_user_data(
 pub fn resolve_cloud_init_user_data_with_env(
     inline: Option<&str>,
     file: Option<&str>,
-    env: &impl mockable::Env,
+    env: &(impl mockable::Env + ?Sized),
 ) -> Result<Option<String>, CloudInitError> {
     if inline.is_some() && file.is_some() {
         return Err(CloudInitError::BothProvided);
@@ -164,7 +164,10 @@ fn read_to_string_ambient(path: &str) -> Result<String, String> {
 /// For example, `~/user-data.yaml` with `HOME=/home/ada` expands to
 /// `/home/ada/user-data.yaml`, while a `HOME` that is not valid Unicode
 /// reports the error naming `~/user-data.yaml` rather than `HOME`.
-fn expand_cloud_init_path(path: &str, env: &impl mockable::Env) -> Result<String, CloudInitError> {
+fn expand_cloud_init_path(
+    path: &str,
+    env: &(impl mockable::Env + ?Sized),
+) -> Result<String, CloudInitError> {
     let home = home_from_env(env, path).map_err(|_| CloudInitError::HomeUnavailable {
         path: path.to_owned(),
     })?;

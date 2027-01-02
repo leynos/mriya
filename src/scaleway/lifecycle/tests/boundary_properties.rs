@@ -32,6 +32,7 @@ fn cleanup_handle() -> InstanceHandle {
         id: String::from("srv-1"),
         zone: String::from("zone"),
         boot_volume: None,
+        provisioned: None,
     }
 }
 

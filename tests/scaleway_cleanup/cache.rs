@@ -109,6 +109,7 @@ fn run_with_cache(
             source: (&source).into(),
             remote_command: command,
             cancellation: &cancellation,
+            staged: false,
         }));
         let cleanup = block_on(backend.cleanup(&ledger)).err();
         captured = Some((result, cleanup));

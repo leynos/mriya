@@ -211,7 +211,13 @@ fn carries_cleanup(error: &mriya::RunError<ScalewayBackendError>) -> bool {
         | mriya::RunError::Sync { .. }
         | mriya::RunError::Mount { .. }
         | mriya::RunError::CacheMount { .. }
-        | mriya::RunError::Remote { .. } => false,
+        | mriya::RunError::Remote { .. }
+        | mriya::RunError::WrapperFailed { .. }
+        | mriya::RunError::InvalidCompare { .. }
+        | mriya::RunError::InvalidDestination { .. }
+        | mriya::RunError::DeadlineUnresolved { .. }
+        | mriya::RunError::Interrupted { .. }
+        | mriya::RunError::Expired { .. } => false,
     }
 }
 
